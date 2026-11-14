@@ -17,6 +17,18 @@ export const MessagePayload = z.object({
   approval: z
     .object({ id: z.uuid(), actionId: z.uuid(), ttlMinutes: z.number().int().positive() })
     .optional(),
+  /**
+   * Set for the text that shows her open times. Its offers count as shown to her only once
+   * this text is recorded as sent, and only then does it retire the older lists: "retires"
+   * holds the offers that were still standing when this text was written. If this text
+   * never reaches her, the list she did get stays good.
+   */
+  options: z.object({ retires: z.array(z.uuid()).max(500) }).optional(),
+  /**
+   * Set on a text that tells her how a booking went: the booking's action. Until one such
+   * text is recorded as sent, the result counts as not told, and code sends it again.
+   */
+  about: z.uuid().optional(),
 });
 export type MessagePayload = z.infer<typeof MessagePayload>;
 
@@ -46,3 +58,28 @@ export const PaymentPayload = z.object({
   repeatAfterUnknown: z.boolean().optional(),
 });
 export type PaymentPayload = z.infer<typeof PaymentPayload>;
+
+/**
+ * A booking made straight into a connected business's calendar. Every field is copied by
+ * code from one stored offer: the model names the offer and describes nothing. Her approval,
+ * when one is needed, covers exactly these values.
+ */
+export const BookingPayload = z.object({
+  offerId: z.uuid(),
+  connectedBusinessId: z.uuid(),
+  businessName: z.string().min(1),
+  serviceId: z.string().min(1),
+  serviceName: z.string().min(1),
+  staffId: z.string().min(1),
+  staffName: z.string().min(1),
+  startsAt: z.iso.datetime(),
+  endsAt: z.iso.datetime(),
+  /** The business's own timezone, so every text about this booking reads the same clock. */
+  timezone: z.string().min(1),
+  priceCents: z.number().int().nonnegative().nullable(),
+  depositCents: z.number().int().nonnegative(),
+  cancellationFeeCents: z.number().int().nonnegative(),
+  /** Set by code when an earlier booking at this business could not be confirmed. Shown on the approval page. */
+  repeatAfterUnknown: z.boolean().optional(),
+});
+export type BookingPayload = z.infer<typeof BookingPayload>;

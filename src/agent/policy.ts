@@ -1,3 +1,4 @@
+import { whenParts } from "../booking/wording.js";
 import type { ActionKind, Trust } from "../db/schema.js";
 
 /**
@@ -310,4 +311,796 @@ export function decidePayment(input: {
     return allow("within a standing permission she set on an approval page");
   }
   return { decision: "needs_approval", reason: "anything that costs money needs her approval" };
+}
+
+/** How long an offer can be booked after she was shown it, unless its time comes first. */
+export const OFFER_LIFE_MS = 24 * 60 * 60_000;
+
+/** What the reader of her words needs to know about one offer she was shown. */
+export interface OfferFacts {
+  id: string;
+  optionNumber: number;
+  connectedBusinessId: string;
+  businessName: string;
+  businessAlsoCalled: string | null;
+  staffName: string;
+  serviceName: string;
+  startsAt: Date;
+  /** The business's timezone, the one the text she was shown was written in. */
+  timezone: string;
+}
+
+/** A whole message that is one of these, once normalised, accepts the one offer she was shown. */
+const PLAIN_YES = new Set([
+  "yes",
+  "yes please",
+  "yes thanks",
+  "yep",
+  "yeah",
+  "ok",
+  "okay",
+  "sure",
+  "book it",
+  "yes book it",
+  "please book it",
+  "go ahead",
+  "sounds good",
+  "perfect",
+  "that works",
+  "do it",
+]);
+
+/**
+ * The whole message must be the option reference and nothing else. A number is read in no
+ * other place, because a number inside a sentence is as likely a time, a date or a price.
+ */
+const OPTION_ALONE =
+  /^(?:(?:option|number)\s+|#\s?)?([1-9]\d?)(?:\s+(?:please|pls|thanks|thank you))?[.!]*$/i;
+
+/**
+ * A message that holds one of these is not read as a yes or by names, whatever else is in
+ * it, even when the word is part of a place's own name. A salon called "No Way" or "Maybe"
+ * would otherwise turn "no way" and "maybe" into a booking. Such a place can still be
+ * picked by its number, or by her tap.
+ */
+const REFUSING_WORDS = new Set([
+  "no",
+  "nope",
+  "nah",
+  "not",
+  "never",
+  "none",
+  "neither",
+  "nor",
+  "nothing",
+  "maybe",
+  "perhaps",
+  "cancel",
+  "stop",
+  "wait",
+  "dont",
+  "don",
+  "cant",
+  "wont",
+  "without",
+  "except",
+  "instead",
+  "unless",
+  "if",
+  "or",
+  "but",
+  "either",
+  "other",
+  "another",
+  "else",
+  "later",
+  "sorry",
+  "skip",
+  "pass",
+  "hold",
+  "forget",
+  "nevermind",
+  "nvm",
+  "changed",
+  "mind",
+  "rather",
+  "unsure",
+  "idk",
+  "hmm",
+  // What is left of "can't", "won't", "isn't" and every other n't once the apostrophe is
+  // gone, so that none of them can hide inside a name.
+  "t",
+  "cannot",
+]);
+
+/** Stands in the list of her words where she wrote a comma or ended a sentence. No name holds it. */
+const BREAK = "|";
+
+/** A question is not a choice. The question marks of other alphabets count too. */
+const QUESTION_MARK = /[?\uff1f\u061f\u037e\u00bf]/;
+
+/**
+ * The characters a message may hold if it is to be read as a yes or by names: letters,
+ * digits, spaces, a little punctuation, the apostrophe phones type, and a colon inside a
+ * time. An emoji, a word in another script or ":(" can turn a choice into its opposite, and
+ * the word check below would not even see them. A slash is not here: "11/15" is a date,
+ * and with the slash dropped it would read as the time 11:15.
+ */
+const PLAIN_CHARACTERS = /^(?:[A-Za-z0-9 .,!'\u2019-]|(?<=[0-9]):(?=[0-9]))*$/;
+
+/**
+ * Where her message is cut before names and times are looked for: at every comma, full
+ * stop and exclamation mark, and at a hyphen or an apostrophe unless it joins two letters
+ * ("Dana-Lee" and "I'll" are one word each; "Dana - Lee", "11-15" and 'Dana' 'Lee' in
+ * quotation marks are two things).
+ */
+const BREAKS = /[,.!]|(?<![A-Za-z])[-'\u2019]|[-'\u2019](?![A-Za-z])/;
+
+/** The characters a name may hold if it is to be looked for in her words. */
+const NAME_CHARACTERS = /^[A-Za-z0-9 '&.,()/+-]*$/;
+
+/**
+ * The words that may stand round the names in a message that is nothing but a choice. The
+ * list is fixed and very short on purpose: any other word stops the pick, unless it is
+ * part of a phrase for that offer's own time. So "not", "maybe", "for", "ok", "do you like"
+ * and a stranger's name all stop it. "one" is not here either: "at one" is a time.
+ */
+const JOINING_WORDS = new Set([
+  "at",
+  "with",
+  "on",
+  "the",
+  "please",
+  "pls",
+  "thanks",
+  "book",
+  "i",
+  "ll",
+  "take",
+  "want",
+]);
+
+/** A day or a month in full, and the short forms it is written in. */
+const SHORT_FORMS = new Map<string, readonly string[]>([
+  ["monday", ["mon"]],
+  ["tuesday", ["tue", "tues"]],
+  ["wednesday", ["wed"]],
+  ["thursday", ["thu", "thur", "thurs"]],
+  ["friday", ["fri"]],
+  ["saturday", ["sat"]],
+  ["sunday", ["sun"]],
+  ["january", ["jan"]],
+  ["february", ["feb"]],
+  ["march", ["mar"]],
+  ["april", ["apr"]],
+  ["june", ["jun"]],
+  ["july", ["jul"]],
+  ["august", ["aug"]],
+  ["september", ["sep", "sept"]],
+  ["october", ["oct"]],
+  ["november", ["nov"]],
+  ["december", ["dec"]],
+]);
+
+/** Words for a day, a month or a time of day. A name that holds one is never matched. */
+const CALENDAR_WORDS = new Set([
+  "am",
+  "pm",
+  "noon",
+  "midnight",
+  "morning",
+  "afternoon",
+  "evening",
+  "night",
+  "today",
+  "tomorrow",
+  "tonight",
+  "may",
+  ...SHORT_FORMS.keys(),
+  ...[...SHORT_FORMS.values()].flat(),
+]);
+
+/**
+ * Words too ordinary to be a name on their own. A person called "Morning" or a place also
+ * called "Thanks" would turn "in the morning" or "ok thanks" into a choice.
+ */
+const COMMON_WORDS = new Set([
+  ...JOINING_WORDS,
+  "for",
+  "a",
+  "an",
+  "one",
+  // Words that answer "which one" without naming anything. The list cannot be complete:
+  // a platform could still call a person by some other ordinary word.
+  "either",
+  "neither",
+  "none",
+  "no",
+  "not",
+  "any",
+  "anyone",
+  "anybody",
+  "whoever",
+  "whichever",
+  "whenever",
+  "later",
+  "earlier",
+  "sooner",
+  "first",
+  "second",
+  "third",
+  "last",
+  "next",
+  "other",
+  "another",
+  "same",
+  "both",
+  "all",
+  "early",
+  "late",
+  ...[...SHORT_FORMS.keys()].filter((name) => name.endsWith("day")).map((name) => `${name}s`),
+  ...[...PLAIN_YES].flatMap((phrase) => phrase.split(" ")),
+  "am",
+  "pm",
+  "noon",
+  "morning",
+  "afternoon",
+  "evening",
+  "today",
+  "tomorrow",
+  "tonight",
+  "may",
+  ...SHORT_FORMS.keys(),
+  ...[...SHORT_FORMS.values()].flat(),
+]);
+
+/**
+ * A name as the words to look for in her message, or nothing when it cannot be used: it
+ * holds an accent or another script (her typing of it cannot be matched safely), it is one
+ * character or has no letter (it would match a stray "a" or a time), one of its words holds
+ * a digit (a person called "11am" or "14th" would be taken for a time or a date), or it is
+ * made only of common words. An offer whose name cannot be used can still be picked by
+ * number or by tap.
+ */
+function wordsToLookFor(name: string | null): string[] | undefined {
+  if (name === null || !NAME_CHARACTERS.test(name)) {
+    return undefined;
+  }
+  const normalised = normaliseName(name);
+  if (normalised.length < 2 || !/[a-z]/.test(normalised)) {
+    return undefined;
+  }
+  const words = normalised.split(" ");
+  if (words.some((word) => /[0-9]/.test(word))) {
+    return undefined;
+  }
+  // "Dana May" would swallow the month out of "Dana, May 14th".
+  if (words.some((word) => CALENDAR_WORDS.has(word))) {
+    return undefined;
+  }
+  return words.some((word) => !COMMON_WORDS.has(word)) ? words : undefined;
+}
+
+/** The words of a stored name or label, lower-case, with nothing empty among them. */
+function wordsIn(text: string): string[] {
+  return normaliseName(text)
+    .split(" ")
+    .filter((word) => word !== "");
+}
+
+/**
+ * The ways a stored name may be written in plain letters: as it is, and with wide forms
+ * and accents folded away ("Luna S\u00fcn" as "luna sun"). Used only to stop a pick, never to
+ * make one: a name she would type without its accent must still be able to say "she may
+ * have meant me".
+ */
+function waysToWrite(text: string): string[][] {
+  const folded = text.normalize("NFKD").replace(/\p{M}/gu, "");
+  const ways = [wordsIn(text), wordsIn(folded)].filter((words) => words.length > 0);
+  return ways.filter((words, i) => ways.findIndex((w) => w.join(" ") === words.join(" ")) === i);
+}
+
+/** Where a name's words stand in her message, next to each other and in order. */
+function runsOf(tokens: readonly string[], words: readonly string[]): number[] {
+  const starts: number[] = [];
+  for (let at = 0; at + words.length <= tokens.length; at += 1) {
+    if (words.every((word, i) => tokens[at + i] === word)) {
+      starts.push(at);
+    }
+  }
+  return starts;
+}
+
+/**
+ * Takes for this name or phrase every run of its words that nothing else has taken yet,
+ * and says whether there was one. A word belongs to one name only.
+ */
+function claim(
+  tokens: readonly string[],
+  used: boolean[],
+  words: readonly string[],
+  /** When given, the run counts only where this word stands directly before it. */
+  after?: string,
+  /**
+   * For a time: the run does not count where a number stands right before or right after
+   * it. "11:11 am" is not the 11:00, though "11 am" is in it.
+   */
+  apartFromNumbers = false,
+): boolean {
+  let found = false;
+  for (const at of runsOf(tokens, words)) {
+    if (after !== undefined && tokens[at - 1] !== after) {
+      continue;
+    }
+    if (apartFromNumbers) {
+      // The nearest word on each side, looking past any comma or full stop: "11.11 am"
+      // is cut at the stop, and is still not the 11:00.
+      let before = at - 1;
+      while (tokens[before] === BREAK) {
+        before -= 1;
+      }
+      let behind = at + words.length;
+      while (tokens[behind] === BREAK) {
+        behind += 1;
+      }
+      if (/^[0-9]/.test(tokens[before] ?? "") || /^[0-9]/.test(tokens[behind] ?? "")) {
+        continue;
+      }
+    }
+    if (words.every((_, i) => !used[at + i])) {
+      for (let i = 0; i < words.length; i += 1) {
+        used[at + i] = true;
+      }
+      found = true;
+    }
+  }
+  return found;
+}
+
+/** Longer names are looked for first, so "Dana Lee" is not taken for "Dana". */
+function longerFirst(a: readonly string[], b: readonly string[]): number {
+  const one = a.join(" ");
+  const other = b.join(" ");
+  return b.length - a.length || other.length - one.length || (one < other ? -1 : 1);
+}
+
+/** "14th", "21st", "22nd", "23rd", with 11th, 12th and 13th as the exceptions. */
+function ordinal(day: string): string {
+  const n = Number(day);
+  const teens = n % 100 >= 11 && n % 100 <= 13;
+  const ending = teens ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th");
+  return `${day}${ending}`;
+}
+
+/**
+ * The ways she may write this offer's own time, each as a run of words. Code writes them
+ * out from the stored start time, with the same pieces the text she was shown was built
+ * from, and her words are only compared with them. Nothing is read out of her message: a
+ * digit of hers counts only as part of one of these phrases, so "at 3pm" or "on the 15th"
+ * does not pick an offer on the 14th at 11.
+ *
+ * A time written without am or pm counts only straight after "at". "Luna on the 11" or
+ * "Luna 11/15" is a date, not the 11:00 or the 11:15.
+ */
+interface TimePhrase {
+  words: string[];
+  after?: "at";
+}
+
+function timePhrases(offer: OfferFacts): TimePhrase[] {
+  let when: ReturnType<typeof whenParts>;
+  try {
+    when = whenParts(offer.startsAt, offer.timezone);
+  } catch {
+    // A start time that cannot be read has no words.
+    return [];
+  }
+  // With an unreadable timezone the text showed her UTC, which is not a time she would echo.
+  if (when.utc) {
+    return [];
+  }
+  const weekday = when.weekday.toLowerCase();
+  const month = when.month.toLowerCase();
+  const period = when.period.toLowerCase();
+  const { day, hour, minute } = when;
+  const pieces = [weekday, month, period, day, hour, minute];
+  if (!pieces.every((piece) => /^[a-z0-9]+$/.test(piece))) {
+    return [];
+  }
+  const shortAndFull = (short: string): string[] => {
+    const full = [...SHORT_FORMS].find(([, shorts]) => shorts.includes(short))?.[0];
+    return full === undefined ? [short] : [short, full];
+  };
+  const days = shortAndFull(weekday);
+  const months = shortAndFull(month);
+  // A bare "14" is not a date and, with minutes, a bare "2" is not a time.
+  const bare = minute === "00" ? [[hour], [hour, "00"]] : [[hour, minute]];
+  const withPeriod =
+    minute === "00"
+      ? [[hour, period], [`${hour}${period}`], [hour, "00", period], [hour, `00${period}`]]
+      : [
+          [hour, minute, period],
+          [hour, `${minute}${period}`],
+        ];
+  return [
+    ...days.map((name) => ({ words: [name] })),
+    ...months.flatMap((name) => [{ words: [name, day] }, { words: [name, ordinal(day)] }]),
+    { words: [ordinal(day)] },
+    ...withPeriod.map((words) => ({ words })),
+    ...bare.map((words) => ({ words, after: "at" as const })),
+  ];
+}
+
+/**
+ * Which offer this one message of hers picks, if it plainly picks one. `offers` are all the
+ * offers the options text showed.
+ *
+ * This is a deliberately small reader. When it picks nothing she is sent a link to tap, so
+ * a miss costs her a tap. Picking an offer she did not choose is the failure to avoid, so
+ * a message picks only when it is nothing but a choice: the option's number alone, a plain
+ * yes to the one offer shown, or that offer's names with nothing round them but a few
+ * joining words and that offer's own time.
+ */
+export function readHerPick(herAnswer: string, offers: readonly OfferFacts[]): string | undefined {
+  if (offers.length === 0 || QUESTION_MARK.test(herAnswer)) {
+    return undefined;
+  }
+  // An id that two offers share could not say which of them she picked.
+  if (new Set(offers.map((offer) => offer.id)).size !== offers.length) {
+    return undefined;
+  }
+
+  const option = OPTION_ALONE.exec(herAnswer.trim());
+  if (option) {
+    // A message that is an option reference is read as that and nothing else: no other rule
+    // gets a try at it. If a place is itself called "Number 3" or "7" she may mean the place,
+    // so then no option reference picks anything.
+    // Compatibility forms are folded first, so a place whose name is a full-width "2"
+    // counts as a place called 2.
+    const looksLikeAnOption = (name: string | null) => {
+      const folded = name?.normalize("NFKC") ?? "";
+      return OPTION_ALONE.test(folded.trim()) || OPTION_ALONE.test(normaliseName(folded));
+    };
+    if (
+      offers.some(
+        (offer) =>
+          looksLikeAnOption(offer.businessName) || looksLikeAnOption(offer.businessAlsoCalled),
+      )
+    ) {
+      return undefined;
+    }
+    const wanted = Number(option[1]);
+    const numbered = offers.filter((offer) => offer.optionNumber === wanted);
+    return numbered.length === 1 ? numbered[0]?.id : undefined;
+  }
+
+  if (!PLAIN_CHARACTERS.test(herAnswer)) {
+    return undefined;
+  }
+  const plain = normaliseName(herAnswer);
+  if (plain.split(" ").some((word) => REFUSING_WORDS.has(word))) {
+    return undefined;
+  }
+
+  if (PLAIN_YES.has(plain)) {
+    // "yes" says which offer only when there was one to say yes to. With more it picks
+    // nothing, even if a business happens to be called "Perfect".
+    return offers.length === 1 ? offers[0]?.id : undefined;
+  }
+
+  const namesByBusiness = new Map<string, string[][]>();
+  // Every name a business has on file, as words, whether or not it can be used to pick.
+  // A name that cannot authorise a pick must still be able to stop one: with a "Luna Sun"
+  // on the list, her "Luna Sun" names that place, and is not Luna on a Sunday.
+  const everyNameByBusiness = new Map<string, string[][]>();
+  const otherWords = new Set<string>();
+  const staff = new Map<string, string[]>();
+  // One business has one name and one short name. If two offers of one business disagree,
+  // the list is not what it should be, and nothing in it is picked by names.
+  const calledBy = new Map<string, string>();
+  for (const offer of offers) {
+    const called = `${offer.businessName}\n${offer.businessAlsoCalled ?? ""}`;
+    if ((calledBy.get(offer.connectedBusinessId) ?? called) !== called) {
+      return undefined;
+    }
+    calledBy.set(offer.connectedBusinessId, called);
+  }
+  for (const offer of offers) {
+    const names = namesByBusiness.get(offer.connectedBusinessId) ?? [];
+    const full = wordsToLookFor(offer.businessName);
+    if (full) {
+      names.push(full);
+    }
+    // A short name is one word ("NJN"), or a shortening made of the full name's own
+    // words ("Luna" for "Luna Salon"). A short name that is some other phrase, such as
+    // "I changed my mind", is not one, whoever put it on file.
+    const short = wordsToLookFor(offer.businessAlsoCalled);
+    const fullWords = new Set(normaliseName(offer.businessName).split(" "));
+    if (short && (short.length === 1 || short.every((word) => fullWords.has(word)))) {
+      names.push(short);
+    }
+    namesByBusiness.set(offer.connectedBusinessId, names);
+    everyNameByBusiness.set(
+      offer.connectedBusinessId,
+      [offer.businessName, offer.businessAlsoCalled ?? ""].flatMap((name) => waysToWrite(name)),
+    );
+    for (const text of [offer.businessName, offer.businessAlsoCalled ?? "", offer.serviceName]) {
+      for (const word of waysToWrite(text).flat()) {
+        otherWords.add(word);
+      }
+    }
+    // People are looked for across every offer, not only one business's, so that a person
+    // she names who works somewhere else stops the pick.
+    const words = wordsToLookFor(offer.staffName);
+    if (words) {
+      staff.set(words.join(" "), words);
+    }
+  }
+  // A person whose name holds a word of a place's name or of a service ("Luna" at another
+  // salon, a stylist called "Gel"): her word for one cannot be told from her word for the
+  // other, so nothing is picked by names in this batch.
+  // Every person's name counts here, including one that is never matched: "Luna Sun"
+  // the stylist is still what her "Luna Sun" may mean.
+  if (
+    offers.some((offer) =>
+      waysToWrite(offer.staffName)
+        .flat()
+        .some((word) => otherWords.has(word)),
+    )
+  ) {
+    return undefined;
+  }
+  // The same goes for two people who share a word of their names: "Dana" and "Dana Sun",
+  // "Dana" and "Dana Please", "Dana K" and "Dana M". Every name counts here, including
+  // the ones that are never matched, because "Dana Sun" is still what she may have
+  // written. Which Dana she means is then for a number or a tap to say.
+  const wordsOfPeople = new Map<string, string>();
+  for (const offer of offers) {
+    const name = normaliseName(offer.staffName);
+    for (const word of name.split(" ")) {
+      if ((wordsOfPeople.get(word) ?? name) !== name) {
+        return undefined;
+      }
+      wordsOfPeople.set(word, name);
+    }
+  }
+
+  // The words of her message, with a mark wherever she put a comma or ended a sentence.
+  // A name or a time is looked for as words standing next to each other, so it cannot be
+  // put together across such a mark: "Dana, Lee" names two people, not Dana Lee.
+  const tokens = herAnswer.split(BREAKS).flatMap((part, i) => [
+    ...(i > 0 ? [BREAK] : []),
+    ...normaliseName(part)
+      .split(" ")
+      .filter((token) => token !== ""),
+  ]);
+
+  // A person's name alone is not enough, and nor are two businesses. Which businesses
+  // she named is asked of every name on file. Whether the one she named may be picked is
+  // asked of its usable names only.
+  // For this question her commas and full stops are ignored: a place called "Luna, Sun"
+  // is named by "Luna, Sun", though no name is ever matched across a comma for a pick.
+  const unbroken = tokens.filter((token) => token !== BREAK);
+  const named = [...everyNameByBusiness].filter(([, every]) =>
+    every.some((words) => runsOf(unbroken, words).length > 0),
+  );
+  const business = named.length === 1 ? named[0]?.[0] : undefined;
+  const names = business === undefined ? [] : (namesByBusiness.get(business) ?? []);
+  if (business === undefined || !names.some((words) => runsOf(tokens, words).length > 0)) {
+    return undefined;
+  }
+
+  const used = tokens.map(() => false);
+  for (const words of [...names].sort(longerFirst)) {
+    claim(tokens, used, words);
+  }
+  const people: string[] = [];
+  for (const [person, words] of [...staff].sort((a, b) => longerFirst(a[1], b[1]))) {
+    if (claim(tokens, used, words)) {
+      people.push(person);
+    }
+  }
+  if (people.length > 1) {
+    return undefined;
+  }
+
+  let candidates = offers.filter((offer) => offer.connectedBusinessId === business);
+  const [person] = people;
+  if (person !== undefined) {
+    candidates = candidates.filter(
+      (offer) => wordsToLookFor(offer.staffName)?.join(" ") === person,
+    );
+  }
+  const candidate = candidates.length === 1 ? candidates[0] : undefined;
+  if (!candidate) {
+    return undefined;
+  }
+
+  // Whatever is left may be this offer's own time, written as code would write it, and a
+  // few joining words. One other word or number, and it is not plainly a choice of it:
+  // "not Luna", "Luna with Zoe", "Luna at 3pm".
+  for (const phrase of timePhrases(candidate).sort((a, b) => longerFirst(a.words, b.words))) {
+    claim(tokens, used, phrase.words, phrase.after, true);
+  }
+  // Three joining words can also be things: "the book on Luna", "the take on Luna".
+  // "book" joins only as the first word, "take" only in "I'll take" and "want" only in
+  // "I want".
+  const joins = (token: string, i: number): boolean => {
+    if (!JOINING_WORDS.has(token)) {
+      return false;
+    }
+    if (token === "book") {
+      return i === 0;
+    }
+    if (token === "take") {
+      return tokens[i - 1] === "ll" && tokens[i - 2] === "i";
+    }
+    if (token === "want") {
+      return tokens[i - 1] === "i";
+    }
+    return true;
+  };
+  const plainChoice = tokens.every((token, i) => used[i] || token === BREAK || joins(token, i));
+  return plainChoice ? candidate.id : undefined;
+}
+
+export type EarlierBooking = Earlier | "already_booked";
+
+export interface BookingFacts extends OfferFacts {
+  depositCents: number;
+  cancellationFeeCents: number;
+  expiresAt: Date;
+  retiredAt: Date | null;
+  /** Where the options text sits in the stored order of messages. Null until it is recorded as sent. */
+  shownSeq: number | null;
+  /** When the options text was recorded as sent. */
+  shownAt: Date | null;
+}
+
+/** A booking made straight into a business's calendar, from an offer she was shown. */
+export function decideBooking(input: {
+  trust: Trust;
+  /** The offer the model named, if it is one of hers. */
+  offer: BookingFacts | undefined;
+  /** Every offer the same options text showed, the named one included. */
+  shownWith: readonly OfferFacts[];
+  /** What became of the options text. */
+  textStatus: import("../db/schema.js").ActionStatus | undefined;
+  /** Where the message that started this run sits in the stored order of messages. */
+  herMessageSeq: number | undefined;
+  /** When that message arrived, which can be well before the run that handles it. */
+  herMessageAt: Date | undefined;
+  /** The message that started this run, as stored, when it came after the options text. Only this message can pick an offer. */
+  herAnswer: string | undefined;
+  herName: string | undefined;
+  herPhone: string | undefined;
+  now: Date;
+  earlier: EarlierBooking;
+}): Decision {
+  if (!mayStartOutsideActions(input.trust)) {
+    return deny("only her own message can start a booking");
+  }
+  const offer = input.offer;
+  if (!offer || typeof offer.id !== "string" || offer.id === "") {
+    return deny("that offer is not one of hers. Look for open times again");
+  }
+  // Every comparison below is written so that a value that cannot be read (a missing
+  // number, an invalid date, a state this code does not know) refuses the booking. A
+  // comparison with such a value is false, and "false" must never mean "go ahead".
+  const place = (value: unknown): value is number =>
+    typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+  const instant = (value: unknown): number =>
+    value instanceof Date ? value.getTime() : Number.NaN;
+  if (offer.retiredAt) {
+    return deny(
+      "those times were replaced by a newer list or are no longer on offer. Look for open times again",
+    );
+  }
+  // She can only have picked from a text that reached her.
+  if (input.textStatus !== "sent" || !place(offer.shownSeq)) {
+    return deny(
+      "the text that showed her these times is not recorded as sent, so she may not have seen them. Look for open times again",
+    );
+  }
+  // The stored end of its life is not taken on trust: an offer never outlasts its own
+  // start, or the day after it was shown.
+  const ends = Math.min(
+    instant(offer.expiresAt),
+    instant(offer.startsAt),
+    instant(offer.shownAt) + OFFER_LIFE_MS,
+  );
+  if (!(instant(input.now) < ends)) {
+    return deny("that offer has expired. Look for open times again");
+  }
+  // A message from before the options text cannot be an answer to it. Both orders are
+  // checked: a message is stored when its run starts, so one that arrived while the text
+  // was still going out is stored after it, and only its time of arrival shows the truth.
+  if (
+    !place(input.herMessageSeq) ||
+    !(input.herMessageSeq > offer.shownSeq) ||
+    // Strictly after. A message that arrived in the same instant the text was sent
+    // cannot be an answer to it. And not from the future.
+    !(instant(input.herMessageAt) > instant(offer.shownAt)) ||
+    !(instant(input.herMessageAt) <= instant(input.now))
+  ) {
+    return deny("she has not answered since these times were shown. Wait for her reply");
+  }
+  if (!place(offer.depositCents) || !place(offer.cancellationFeeCents)) {
+    return deny("what this time costs could not be read, so it is not booked");
+  }
+  if (offer.depositCents > 0) {
+    return deny(
+      "this time needs a deposit, and Metis cannot pay one yet. She can book it with the business herself, or pick another time",
+    );
+  }
+  // A name is something with a letter in it. A space that cannot be seen is not a name.
+  if (
+    typeof input.herName !== "string" ||
+    !/\p{L}/u.test(input.herName.replace(/\p{Default_Ignorable_Code_Point}/gu, ""))
+  ) {
+    return deny(
+      "her name is not known, and the business needs it. Ask her name, save it with update_card under the field name, then book",
+    );
+  }
+  if (typeof input.herPhone !== "string" || !/^\+[1-9]\d{6,14}$/.test(input.herPhone)) {
+    return deny("she has no verified phone number to give the business");
+  }
+  if (input.earlier === "already_booked") {
+    return deny("she already has this time booked");
+  }
+  if (input.earlier === "in_flight") {
+    return deny("a booking at this business is already going through");
+  }
+  if (input.earlier === "unknown_this_event") {
+    return deny(
+      "an earlier booking at this business could not be confirmed. It is not tried again. She has been told",
+    );
+  }
+  if (input.earlier === "unknown_recently") {
+    return {
+      decision: "needs_approval",
+      reason:
+        "an earlier booking at this business could not be confirmed, so booking again needs her approval",
+    };
+  }
+  if (input.earlier !== "none") {
+    return deny("what happened before at this business could not be read, so nothing is booked");
+  }
+  if (offer.cancellationFeeCents > 0) {
+    return {
+      decision: "needs_approval",
+      reason: "this time has a cancellation fee, so it needs her approval",
+    };
+  }
+  // The offer must be on the list her answer is read against, once, and as the same time
+  // at the same place with the same person. An id alone could match some other record.
+  const listed = input.shownWith.filter((candidate) => candidate.id === offer.id);
+  const [same] = listed;
+  if (
+    listed.length !== 1 ||
+    same === undefined ||
+    same.optionNumber !== offer.optionNumber ||
+    same.connectedBusinessId !== offer.connectedBusinessId ||
+    same.businessName !== offer.businessName ||
+    same.businessAlsoCalled !== offer.businessAlsoCalled ||
+    same.staffName !== offer.staffName ||
+    same.serviceName !== offer.serviceName ||
+    same.timezone !== offer.timezone ||
+    instant(same.startsAt) !== instant(offer.startsAt)
+  ) {
+    return {
+      decision: "needs_approval",
+      reason: "this offer is not on the list she was answering, so it needs her approval",
+    };
+  }
+  // Code's own reading of her words and the model's choice must be the same offer.
+  const pick =
+    typeof input.herAnswer === "string" ? readHerPick(input.herAnswer, input.shownWith) : undefined;
+  if (pick === undefined || pick !== offer.id) {
+    return {
+      decision: "needs_approval",
+      reason: "her own words do not single out this offer, so it needs her approval",
+    };
+  }
+  return allow("she picked this offer in her own words");
 }

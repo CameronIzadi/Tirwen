@@ -1,6 +1,13 @@
-import { and, desc, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
 import type { Tx } from "./client.js";
-import { approvals, type Channel, conversations, customerIdentities, messages } from "./schema.js";
+import {
+  actions,
+  approvals,
+  type Channel,
+  conversations,
+  customerIdentities,
+  messages,
+} from "./schema.js";
 
 /** Ends every unused approval link for an action, so it can no longer be approved. */
 export async function endApprovals(tx: Tx, actionId: string, now: Date): Promise<void> {
@@ -84,4 +91,57 @@ export async function ensureCustomerConversation(
     throw new Error("could not create the customer conversation");
   }
   return raced.id;
+}
+
+/** A booking whose result has not reached her, with the stored words that say it. */
+export interface UntoldBookingResult {
+  bookingActionId: string;
+  body: string;
+}
+
+/** The most texts about bookings read when asking which results she has not been told. */
+const RESULT_TEXTS_READ = 5000;
+
+/**
+ * The bookings that are over, one way or another, and that she has not been told about: a
+ * text about the booking exists, none is recorded as sent, and none is on its way. Each
+ * comes with the fixed words code wrote for it when it happened, oldest first. This is not
+ * bounded by age or by how many bookings came after: a result she was never told stays
+ * here until a text carrying it has gone out. Call inside her scope.
+ */
+export async function untoldBookingResults(
+  tx: Tx,
+  onlyBookingActionId?: string,
+): Promise<UntoldBookingResult[]> {
+  const about = sql<string | null>`${actions.payload}->>'about'`;
+  // Every text about a booking is read, and only then is it asked which bookings have no
+  // sent one. Cutting the list of bookings first would hide an old untold result behind
+  // newer ones that went well.
+  const texts = await tx
+    .select({ about, status: actions.status, body: sql<string>`${actions.payload}->>'body'` })
+    .from(actions)
+    .where(
+      and(
+        eq(actions.kind, "message.send"),
+        onlyBookingActionId ? eq(about, onlyBookingActionId) : isNotNull(about),
+      ),
+    )
+    .orderBy(asc(actions.createdAt))
+    .limit(RESULT_TEXTS_READ);
+  const byBooking = new Map<string, typeof texts>();
+  for (const text of texts) {
+    if (text.about !== null) {
+      byBooking.set(text.about, [...(byBooking.get(text.about) ?? []), text]);
+    }
+  }
+  const untold: UntoldBookingResult[] = [];
+  for (const [bookingActionId, mine] of byBooking) {
+    const first = mine[0];
+    const told = mine.some((text) => text.status === "sent");
+    const onItsWay = mine.some((text) => text.status === "approved" || text.status === "sending");
+    if (first && !told && !onItsWay) {
+      untold.push({ bookingActionId, body: first.body });
+    }
+  }
+  return untold;
 }

@@ -1,6 +1,7 @@
 import { and, eq, inArray, isNotNull, lt, or, sql } from "drizzle-orm";
 import type { Outbox } from "../actions/outbox.js";
 import type { Approvals } from "../approvals/service.js";
+import type { BookingDesk } from "../booking/desk.js";
 import type { Clock } from "../core/clock.js";
 import { idempotencyKey } from "../core/ids.js";
 import type { Db } from "../db/client.js";
@@ -13,7 +14,14 @@ import { safeErrorText } from "../secrets/redact.js";
 import { buildContext } from "./context.js";
 import type { ModelClient, ModelMessage, ReasoningEffort } from "./model.js";
 import { allowMessageToCustomer } from "./policy.js";
-import { executeTool, herRecentWords, keyMaker, type ToolContext, toolsFor } from "./tools.js";
+import {
+  executeTool,
+  herRecentWords,
+  keyMaker,
+  type ToolContext,
+  tellBookingResults,
+  toolsFor,
+} from "./tools.js";
 
 export interface RunnerDeps {
   db: Db;
@@ -24,6 +32,8 @@ export interface RunnerDeps {
   efforts?: { main: ReasoningEffort; routine: ReasoningEffort };
   outbox: Outbox;
   approvals: Approvals;
+  /** Asks connected businesses what is open. Tools reach booking platforms only through it. */
+  booking: BookingDesk;
   clock: Clock;
   /** The most model turns one event may take. */
   maxSteps?: number;
@@ -288,12 +298,6 @@ export class Runner {
       throw new Error("could not record the run");
     }
 
-    const context = await buildContext(scope, {
-      trust: input.trust,
-      clock,
-      conversationId: input.conversationId,
-      eventNote: input.eventNote,
-    });
     const tools = toolsFor(input.trust);
     const toolContext: ToolContext = {
       scope,
@@ -304,14 +308,25 @@ export class Runner {
       clock,
       outbox: this.deps.outbox,
       approvals: this.deps.approvals,
+      booking: this.deps.booking,
       herWords: input.herWords,
       nextKey: keyMaker(input.eventId),
       replied: false,
       textsTried: 0,
       textUnconfirmed: false,
       approvalsAsked: 0,
+      looksTried: 0,
       toolErrors: [],
     };
+    // A booking result she was never told goes out first, in its stored words, before the
+    // model is asked anything. The context is built after it, so it shows what is true now.
+    await tellBookingResults(toolContext);
+    const context = await buildContext(scope, {
+      trust: input.trust,
+      clock,
+      conversationId: input.conversationId,
+      eventNote: input.eventNote,
+    });
 
     const transcript: ModelMessage[] = [...context.messages];
     const toolsUsed: string[] = [];

@@ -1,25 +1,33 @@
-// A walk through the whole loop on one machine, with nothing connected:
-// an in-memory database, stand-in texting and voice providers, and the scripted demo model.
+// A walk through the whole loop on one machine, with nothing connected: an in-memory
+// database, stand-in texting, voice and booking providers, and the scripted demo model.
+// Part one books straight into a salon's calendar, with no call. Part two is the fallback:
+// a phone call to a business she names.
 //
 // Usage: npm run demo
 
+import { comingSaturday } from "../src/agent/models/demo.js";
 import { createMetis } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 
 const config = loadConfig({ METIS_ENV: "development" } as NodeJS.ProcessEnv);
 const metis = createMetis(config);
 await metis.migrate();
-if (!metis.fakes) {
+if (!metis.fakes || !metis.fakeBooking) {
   throw new Error("the demo expects the stand-in providers");
 }
 const { messaging, voice } = metis.fakes;
+const calendar = metis.fakeBooking;
 
 const HER_NUMBER = "+15550100111";
 let shown = 0;
 
 function showNewTexts(): void {
   for (const entry of messaging.sent.slice(shown)) {
-    console.log(`  Metis -> her:  ${entry.message.body}`);
+    const [first, ...rest] = entry.message.body.split("\n");
+    console.log(`  Metis -> her:  ${first}`);
+    for (const line of rest) {
+      console.log(`                 ${line}`);
+    }
   }
   shown = messaging.sent.length;
 }
@@ -37,7 +45,49 @@ async function sheTexts(body: string): Promise<void> {
   showNewTexts();
 }
 
+// Two made-up salons that have approved Metis on their booking platform, with open times
+// on the coming Saturday. The stand-in calendar holds them in memory.
+await metis.directory.connect({
+  platform: calendar.platform,
+  externalRef: "luna-salon",
+  name: "Luna Salon",
+  alsoCalled: "Luna",
+});
+await metis.directory.connect({
+  platform: calendar.platform,
+  externalRef: "studio-nine",
+  name: "Studio Nine",
+});
+calendar.seedDemoSalons(comingSaturday(new Date(), "America/New_York").from);
+
+console.log("\nPART ONE. Booking directly, with no call.");
+
 console.log("\n1. She texts Metis for the first time. That text creates her account.\n");
+await sheTexts("Hi, I'm Maya");
+
+console.log("\n2. She asks. Code looks in the connected salons' calendars and writes the text.\n");
+await sheTexts("Can you get me a haircut this Saturday?");
+
+console.log("\n3. She answers in her own words. Code checks them against the stored time.\n");
+await sheTexts("Luna at 11 with Dana");
+
+const booked = calendar.bookings[0];
+if (!booked) {
+  throw new Error("the demo expected a booking in the stand-in calendar");
+}
+if (voice.calls.length !== 0) {
+  throw new Error("the demo expected no call in part one");
+}
+console.log("\n   No call was placed. This is what the stand-in calendar received:\n");
+console.log(`  Business:      ${booked.connection.externalRef}`);
+console.log(`  Service:       ${booked.request.serviceId}`);
+console.log(`  Person:        ${booked.request.staffId}`);
+console.log(`  Start:         ${booked.request.startsAt.toISOString()}`);
+console.log(`  Client:        ${booked.request.client.name}, ${booked.request.client.phone}`);
+
+console.log("\nPART TWO. The fallback: a phone call to a business she names.");
+
+console.log("\n1. She names a business that is not connected, and gives its number.\n");
 await sheTexts(
   "Can you get me a gel mani at Halo Nails this week? After 5 works. Their number is +15550100199",
 );
@@ -67,5 +117,7 @@ await metis.router.ingestExternal({
 });
 showNewTexts();
 
-console.log("\nNothing left this machine: the texting and voice providers here are stand-ins.\n");
+console.log(
+  "\nNothing left this machine: the texting, voice and booking providers here are stand-ins.\n",
+);
 await metis.close();

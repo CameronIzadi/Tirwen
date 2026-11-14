@@ -1,26 +1,37 @@
-import { and, eq, gt, gte, isNull, lt } from "drizzle-orm";
-import { allowMessageToCustomer, type Grant } from "../agent/policy.js";
+import { and, eq, gt, gte, inArray, isNull, lt } from "drizzle-orm";
+import { allowMessageToCustomer, type Grant, OFFER_LIFE_MS } from "../agent/policy.js";
+import { cleanClientName } from "../booking/clean.js";
+import type { BookingDesk } from "../booking/desk.js";
+import { bookedText, bookingNoticeText, type SlotWords } from "../booking/wording.js";
 import { type Adapters, DefiniteFailure } from "../channels/types.js";
 import { buildCallBrief, OPENING_LINE_VERSION } from "../channels/voice-brief.js";
 import type { Clock } from "../core/clock.js";
 import { idempotencyKey } from "../core/ids.js";
 import type { Db, Tx } from "../db/client.js";
-import { customerPhone, ensureCustomerConversation, lockCustomer } from "../db/queries.js";
+import {
+  customerPhone,
+  ensureCustomerConversation,
+  lockCustomer,
+  untoldBookingResults,
+} from "../db/queries.js";
 import {
   type ActionKind,
   actions,
+  appointments,
   approvals,
   businesses,
   calls,
+  connectedBusinesses,
   conversations,
   customerCards,
   messages,
+  offers,
   sensitiveDetails,
 } from "../db/schema.js";
 import { customerScope, type Scope, systemRun } from "../db/scope.js";
 import { safeErrorText } from "../secrets/redact.js";
 import { insertSecrets, type Vault } from "../secrets/vault.js";
-import { CallPayload, MessagePayload } from "./payloads.js";
+import { BookingPayload, CallPayload, MessagePayload } from "./payloads.js";
 
 export type ActionRow = typeof actions.$inferSelect;
 
@@ -38,7 +49,8 @@ export type NewAction = {
 } & ({ status: "approved"; grant: Grant } | { status: "awaiting_approval"; reason: string });
 
 export type DispatchResult =
-  | { status: "sent"; providerRef: string }
+  // "notice" is set when sending the action also sent her a text, such as a confirmation.
+  | { status: "sent"; providerRef: string; notice?: NoticeOutcome }
   | { status: "failed" | "unknown"; error: string; notice?: NoticeOutcome }
   | { status: "skipped" };
 
@@ -48,15 +60,26 @@ export type NoticeOutcome = "sent" | "failed" | "unknown" | "skipped";
 export interface OutboxDeps {
   db: Db;
   adapters: Adapters;
+  /** The way to connected businesses' calendars. A booking is sent through it. */
+  booking: BookingDesk;
   vault: Vault;
   clock: Clock;
 }
 
-/** What a send hands back: the provider's reference, and what to save in the same step as "sent". */
+/**
+ * What a send hands back: the provider's reference, and what to save in the same step as
+ * "sent". That step may write down a text for her, which is then sent straight after.
+ */
 interface Sent {
   providerRef: string;
-  finalize?: (tx: Tx) => Promise<void>;
+  finalize?: (tx: Tx) => Promise<ActionRow | undefined>;
 }
+
+/**
+ * A definite failure that came from the provider itself: it answered, and the answer was
+ * no. For a booking that nearly always means the time has gone, and she is told so.
+ */
+class RefusedByProvider extends DefiniteFailure {}
 
 /**
  * Wraps the work done before a provider is reached. Whatever goes wrong there, nothing has
@@ -93,7 +116,7 @@ async function atProvider<T>(secrets: string[], work: () => Promise<T>): Promise
     return await Promise.race([work(), tooLong]);
   } catch (error) {
     const text = safeErrorText(error, secrets);
-    throw error instanceof DefiniteFailure ? new DefiniteFailure(text) : new Error(text);
+    throw error instanceof DefiniteFailure ? new RefusedByProvider(text) : new Error(text);
   } finally {
     clearTimeout(timer);
   }
@@ -104,6 +127,12 @@ const STALE_APPROVED_MS = 6 * 60 * 60_000;
 const STALE_REASON = "it waited too long to be sent";
 /** How long a provider may take to answer one request. */
 const PROVIDER_TIMEOUT_MS = 60_000;
+
+/** The words about one booking, read from its stored payload. Undefined if it cannot be read. */
+function bookingWords(action: ActionRow): SlotWords | undefined {
+  const payload = BookingPayload.safeParse(action.payload);
+  return payload.success ? payload.data : undefined;
+}
 
 /** The text that tells her a call or payment failed or could not be confirmed. Written by code. */
 function noticeText(kind: ActionKind, outcome: "failed" | "unknown", who: string): string {
@@ -229,6 +258,7 @@ export class Outbox {
     } catch (error) {
       const message = safeErrorText(error);
       const status = error instanceof DefiniteFailure ? "failed" : "unknown";
+      const refused = error instanceof RefusedByProvider;
       // One step: mark the outcome and write the notice. A crash cannot separate them.
       const notice = await scope.run(async (tx) => {
         await lockCustomer(tx, claimed.customerId);
@@ -236,7 +266,7 @@ export class Outbox {
           .update(actions)
           .set({ status, error: message, updatedAt: this.deps.clock.now() })
           .where(eq(actions.id, claimed.id));
-        return this.settleFailure(tx, claimed, status);
+        return this.settleFailure(tx, claimed, status, refused);
       });
       // The caller is told what became of the notice. If it could not be confirmed either,
       // a run must stop texting her, the same as after any text that could not be confirmed.
@@ -244,8 +274,9 @@ export class Outbox {
       return { status, error: message, ...(told ? { notice: told.status } : {}) };
     }
 
-    await scope.run(async (tx) => {
-      await sent.finalize?.(tx);
+    // One step: what the send changed, the text that tells her, and the mark "sent".
+    const followUp = await scope.run(async (tx) => {
+      const text = await sent.finalize?.(tx);
       await tx
         .update(actions)
         .set({
@@ -255,8 +286,54 @@ export class Outbox {
           updatedAt: this.deps.clock.now(),
         })
         .where(eq(actions.id, claimed.id));
+      return text;
     });
-    return { status: "sent", providerRef: sent.providerRef };
+    // If this send does not happen now, housekeeping sends the recorded text later.
+    const told = followUp ? await this.dispatch(scope, followUp.id) : undefined;
+    return {
+      status: "sent",
+      providerRef: sent.providerRef,
+      ...(told ? { notice: told.status } : {}),
+    };
+  }
+
+  /**
+   * Sends her the result of a booking again, in the words code stored for it, if no text
+   * about that booking is recorded as sent. One recorded text per `occasion`, so the same
+   * occasion never sends twice. She must not stay booked and untold because one text
+   * failed, and telling her must not hang on what the model then says.
+   */
+  async tellBookingResult(
+    scope: Scope,
+    bookingActionId: string,
+    occasion: string,
+  ): Promise<NoticeOutcome> {
+    const text = await scope.run(async (tx) => {
+      await lockCustomer(tx, scope.customerId);
+      const [untold] = await untoldBookingResults(tx, bookingActionId);
+      if (!untold) {
+        return undefined;
+      }
+      const { action, created } = await this.record(tx, {
+        customerId: scope.customerId,
+        kind: "message.send",
+        idempotencyKey: idempotencyKey("booking-result", bookingActionId, occasion),
+        payload: {
+          conversationId: await ensureCustomerConversation(tx, scope.customerId),
+          body: untold.body,
+          notice: true,
+          about: bookingActionId,
+        },
+        status: "approved",
+        grant: allowMessageToCustomer(`the result of booking ${bookingActionId}, sent again`),
+      });
+      return created ? action : undefined;
+    });
+    if (!text) {
+      return "skipped";
+    }
+    const result = await this.dispatch(scope, text.id);
+    return result.status;
   }
 
   /**
@@ -328,9 +405,27 @@ export class Outbox {
     tx: Tx,
     action: ActionRow,
     outcome: "failed" | "unknown",
+    /** True when the provider itself answered no. Only then is a booking's time said to have gone. */
+    refused = false,
   ): Promise<ActionRow | undefined> {
     if (outcome === "failed" && action.kind === "call.place") {
       await tx.update(calls).set({ status: "failed" }).where(eq(calls.actionId, action.id));
+    }
+    if (action.kind === "booking.make") {
+      // The booking's own row follows the action. There is none yet if the send was stopped
+      // before the request was written down.
+      await tx
+        .update(appointments)
+        .set({ status: outcome })
+        .where(and(eq(appointments.actionId, action.id), eq(appointments.status, "requested")));
+      const payload = BookingPayload.safeParse(action.payload);
+      if (refused && payload.success) {
+        // The business turned this time down, so it is no longer on offer.
+        await tx
+          .update(offers)
+          .set({ retiredAt: this.deps.clock.now() })
+          .where(and(eq(offers.id, payload.data.offerId), isNull(offers.retiredAt)));
+      }
     }
     if (outcome === "failed" && action.kind === "message.send") {
       const carried = MessagePayload.safeParse(action.payload);
@@ -365,7 +460,7 @@ export class Outbox {
         }
       }
     }
-    return this.recordNotice(tx, action, outcome);
+    return this.recordNotice(tx, action, outcome, refused);
   }
 
   /**
@@ -419,6 +514,8 @@ export class Outbox {
         return this.placeCall(scope, action);
       case "payment.make":
         throw new DefiniteFailure("payments are not connected yet");
+      case "booking.make":
+        return this.makeBooking(scope, action);
     }
   }
 
@@ -428,6 +525,18 @@ export class Outbox {
       const target = await scope.run(async (tx) => {
         if (payload.approval) {
           await this.startApprovalClock(tx, action.customerId, payload.approval);
+        }
+        if (payload.options) {
+          // A list of times that a newer list has already replaced is not sent, however
+          // late this send is. She must never get an old list after a newer one.
+          const [live] = await tx
+            .select({ id: offers.id })
+            .from(offers)
+            .where(and(eq(offers.textActionId, action.id), isNull(offers.retiredAt)))
+            .limit(1);
+          if (!live) {
+            throw new DefiniteFailure("these times were replaced by a newer list");
+          }
         }
         const [conversation] = await tx
           .select({ channel: conversations.channel })
@@ -461,15 +570,182 @@ export class Outbox {
           // case the provider was slow, so "expires in N minutes" is true when she reads it.
           await this.armApproval(tx, action.customerId, payload.approval);
         }
-        await tx.insert(messages).values({
-          customerId: scope.customerId,
-          conversationId: payload.conversationId,
-          direction: "out",
-          senderKind: "metis",
-          body: payload.body,
-          externalId: `${this.deps.adapters.messaging.name}:${providerRef}`,
-          createdAt: this.deps.clock.now(),
+        const now = this.deps.clock.now();
+        const [stored] = await tx
+          .insert(messages)
+          .values({
+            customerId: scope.customerId,
+            conversationId: payload.conversationId,
+            direction: "out",
+            senderKind: "metis",
+            body: payload.body,
+            externalId: `${this.deps.adapters.messaging.name}:${providerRef}`,
+            createdAt: now,
+          })
+          .returning({ seq: messages.seq });
+        if (payload.options && stored) {
+          // Only now have these times been shown to her. Each offer is marked with where
+          // this text sits among her messages, so her answer can be told from what she
+          // wrote before it, and its day starts now, however late the text went out.
+          const shown = await tx
+            .select({ id: offers.id, startsAt: offers.startsAt })
+            .from(offers)
+            .where(eq(offers.textActionId, action.id));
+          for (const offer of shown) {
+            const ends = Math.min(offer.startsAt.getTime(), now.getTime() + OFFER_LIFE_MS);
+            await tx
+              .update(offers)
+              .set({ shownAt: now, shownSeq: stored.seq, expiresAt: new Date(ends) })
+              .where(eq(offers.id, offer.id));
+          }
+          // Now that she has this list, the lists before it are done with.
+          if (payload.options.retires.length > 0) {
+            await tx
+              .update(offers)
+              .set({ retiredAt: now })
+              .where(and(inArray(offers.id, payload.options.retires), isNull(offers.retiredAt)));
+          }
+        }
+        return undefined;
+      },
+    };
+  }
+
+  /**
+   * Books one time straight into a business's calendar. Everything sent is read from the
+   * stored action, which code copied from a stored offer. The business is given her name
+   * and her phone number and nothing else about her.
+   */
+  private async makeBooking(scope: Scope, action: ActionRow): Promise<Sent> {
+    const payload = await beforeSending(async () => BookingPayload.parse(action.payload));
+    const prepared = await beforeSending(() =>
+      scope.run(async (tx) => {
+        // Checked again here, at send time, whatever policy said when the action was recorded.
+        if (payload.depositCents > 0) {
+          throw new DefiniteFailure("this time needs a deposit, and payments are not built");
+        }
+        if (new Date(payload.startsAt) <= this.deps.clock.now()) {
+          throw new DefiniteFailure("that time has already passed");
+        }
+        // An offer that has been retired since is not booked, however the action came to
+        // be approved: she has answered that list already, or a newer list replaced it.
+        const [offer] = await tx
+          .select({ retiredAt: offers.retiredAt, expiresAt: offers.expiresAt })
+          .from(offers)
+          .where(eq(offers.id, payload.offerId))
+          .limit(1);
+        if (!offer || offer.retiredAt || offer.expiresAt <= this.deps.clock.now()) {
+          throw new DefiniteFailure("that time is no longer on offer");
+        }
+        const [business] = await tx
+          .select()
+          .from(connectedBusinesses)
+          .where(eq(connectedBusinesses.id, payload.connectedBusinessId))
+          .limit(1);
+        if (!business || business.disconnectedAt || !this.deps.booking.canBook(business)) {
+          throw new DefiniteFailure("the business is not connected for bookings");
+        }
+        const [card] = await tx
+          .select()
+          .from(customerCards)
+          .where(eq(customerCards.customerId, scope.customerId))
+          .limit(1);
+        const name = cleanClientName(card?.data.name);
+        if (!name) {
+          throw new DefiniteFailure("her name is not known, and the business needs it");
+        }
+        const phone = await customerPhone(tx);
+        if (!phone) {
+          throw new DefiniteFailure("she has no verified phone number to give the business");
+        }
+        // The booking is written down before it is requested. Its id travels with the
+        // request, so a result can be matched however it arrives.
+        await tx
+          .insert(appointments)
+          .values({
+            customerId: scope.customerId,
+            actionId: action.id,
+            offerId: payload.offerId,
+            connectedBusinessId: payload.connectedBusinessId,
+            businessName: payload.businessName,
+            serviceId: payload.serviceId,
+            serviceName: payload.serviceName,
+            staffId: payload.staffId,
+            staffName: payload.staffName,
+            startsAt: new Date(payload.startsAt),
+            endsAt: new Date(payload.endsAt),
+            timezone: payload.timezone,
+            priceCents: payload.priceCents,
+            cancellationFeeCents: payload.cancellationFeeCents,
+            status: "requested",
+            createdAt: this.deps.clock.now(),
+          })
+          .onConflictDoNothing({ target: appointments.actionId });
+        const [appointment] = await tx
+          .select({ id: appointments.id })
+          .from(appointments)
+          .where(eq(appointments.actionId, action.id))
+          .limit(1);
+        if (!appointment) {
+          throw new DefiniteFailure("the booking could not be recorded");
+        }
+        return {
+          business,
+          request: {
+            bookingId: appointment.id,
+            serviceId: payload.serviceId,
+            staffId: payload.staffId,
+            startsAt: new Date(payload.startsAt),
+            endsAt: new Date(payload.endsAt),
+            client: { name, phone },
+          },
+          secrets: this.deps.booking.secretsFor(business),
+        };
+      }),
+    );
+
+    const { providerRef } = await atProvider(prepared.secrets, () =>
+      this.deps.booking.book(prepared.business, prepared.request, action.idempotencyKey),
+    );
+    return {
+      providerRef,
+      finalize: async (tx) => {
+        await lockCustomer(tx, action.customerId);
+        const now = this.deps.clock.now();
+        await tx
+          .update(appointments)
+          .set({ status: "booked", providerRef })
+          .where(eq(appointments.actionId, action.id));
+        // She has chosen. The other times in that text are done with: a later "yes" or
+        // "2" must not be read against a list she has already answered.
+        const [offer] = await tx
+          .select({ textActionId: offers.textActionId })
+          .from(offers)
+          .where(eq(offers.id, payload.offerId))
+          .limit(1);
+        if (offer) {
+          await tx
+            .update(offers)
+            .set({ retiredAt: now })
+            .where(and(eq(offers.textActionId, offer.textActionId), isNull(offers.retiredAt)));
+        }
+        // The confirmation is written in the same step that records the booking, so a
+        // crash cannot leave her booked and never told.
+        const { action: text } = await this.record(tx, {
+          customerId: action.customerId,
+          runId: action.runId ?? undefined,
+          kind: "message.send",
+          idempotencyKey: idempotencyKey("booked", action.id),
+          payload: {
+            conversationId: await ensureCustomerConversation(tx, action.customerId),
+            body: bookedText(payload),
+            notice: true,
+            about: action.id,
+          },
+          status: "approved",
+          grant: allowMessageToCustomer(`the confirmation of booking ${action.id}`),
         });
+        return text;
       },
     };
   }
@@ -574,6 +850,7 @@ export class Outbox {
           .update(calls)
           .set({ status: "in_progress" })
           .where(and(eq(calls.id, brief.callId), eq(calls.status, "queued")));
+        return undefined;
       },
     };
   }
@@ -587,26 +864,38 @@ export class Outbox {
     tx: Tx,
     action: ActionRow,
     outcome: "failed" | "unknown",
+    refused = false,
   ): Promise<ActionRow | undefined> {
     if (action.kind === "message.send") {
       return undefined;
     }
-    const [business] = action.businessId
-      ? await tx
-          .select({ name: businesses.name })
-          .from(businesses)
-          .where(eq(businesses.id, action.businessId))
-          .limit(1)
-      : [];
-    const who = business?.name ?? "the business";
-    const body = noticeText(action.kind, outcome, who);
+    let body: string;
+    if (action.kind === "booking.make") {
+      // A booking names a connected business, not one in her own list. Its words come
+      // from the stored action.
+      body = bookingNoticeText(outcome, refused, bookingWords(action));
+    } else {
+      const [business] = action.businessId
+        ? await tx
+            .select({ name: businesses.name })
+            .from(businesses)
+            .where(eq(businesses.id, action.businessId))
+            .limit(1)
+        : [];
+      body = noticeText(action.kind, outcome, business?.name ?? "the business");
+    }
     const conversationId = await ensureCustomerConversation(tx, action.customerId);
     const { action: notice } = await this.record(tx, {
       customerId: action.customerId,
       runId: action.runId ?? undefined,
       kind: "message.send",
       idempotencyKey: idempotencyKey("notice", action.id),
-      payload: { conversationId, body, notice: true },
+      payload: {
+        conversationId,
+        body,
+        notice: true,
+        ...(action.kind === "booking.make" ? { about: action.id } : {}),
+      },
       status: "approved",
       grant: allowMessageToCustomer(`a notice about action ${action.id}`),
     });

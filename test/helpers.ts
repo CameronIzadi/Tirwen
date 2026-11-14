@@ -1,15 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import postgres from "postgres";
-import type { ModelRequest } from "../src/agent/model.js";
+import type { ModelRequest, ModelResponse } from "../src/agent/model.js";
 import { type Script, ScriptedModel } from "../src/agent/models/scripted.js";
 import { decideCall, type Grant } from "../src/agent/policy.js";
 import { createMetis, type Metis } from "../src/app.js";
+import type { BookingAdapters } from "../src/booking/types.js";
 import type { FakeMessaging, FakeVoice } from "../src/channels/fake.js";
 import { loadConfig } from "../src/config.js";
 import { ManualClock } from "../src/core/clock.js";
 import { createDatabase, type Database } from "../src/db/client.js";
-import { businesses, customerIdentities, events } from "../src/db/schema.js";
+import { businesses, customerCards, customerIdentities, events } from "../src/db/schema.js";
 import { customerScope, type Scope, systemRun } from "../src/db/scope.js";
 import type { IngestResult } from "../src/events/router.js";
 import { Vault } from "../src/secrets/vault.js";
@@ -168,7 +169,14 @@ let textCounter = 0;
 
 export function harness(
   database: Database,
-  options: { script?: Script; queueMode?: "immediate" | "manual" } = {},
+  options: {
+    script?: Script;
+    queueMode?: "immediate" | "manual";
+    /** Booking platforms to wire in, in place of the one stand-in. `metis.fakeBooking` is then undefined. */
+    bookingAdapters?: BookingAdapters;
+    /** How long a booking platform may take to say what is open. */
+    bookingReadTimeoutMs?: number;
+  } = {},
 ): Harness {
   const clock = new ManualClock();
   const model = new ScriptedModel(options.script ?? []);
@@ -182,6 +190,10 @@ export function harness(
     clock,
     vault: Vault.ephemeral(),
     inlineQueueMode: options.queueMode ?? "immediate",
+    ...(options.bookingAdapters ? { bookingAdapters: options.bookingAdapters } : {}),
+    ...(options.bookingReadTimeoutMs === undefined
+      ? {}
+      : { bookingReadTimeoutMs: options.bookingReadTimeoutMs }),
   });
   if (!metis.fakes) {
     throw new Error("the test harness expects the stand-in providers");
@@ -320,4 +332,81 @@ export function knownBusinessId(request: ModelRequest): string | undefined {
 /** Everything the model was shown across a whole test, as one string, for "never saw X" checks. */
 export function everythingTheModelSaw(model: ScriptedModel): string {
   return JSON.stringify(model.requests);
+}
+
+/** What a run was told it knows: the JSON that follows "What you know, as JSON:" in its system prompt. */
+export function whatTheModelKnows(request: ModelRequest): Record<string, unknown> {
+  const marker = "What you know, as JSON:";
+  const at = request.system.indexOf(marker);
+  if (at < 0) {
+    throw new Error("the system prompt holds no JSON of what the model knows");
+  }
+  return JSON.parse(request.system.slice(at + marker.length)) as Record<string, unknown>;
+}
+
+/** One open time as the model is shown it, in a tool's output or in its context. */
+export interface ShownOffer {
+  offer_id: string;
+  option: number;
+  business: string;
+  service: string;
+  person: string;
+  starts_at: string;
+  when: string;
+  price_cents: number | null;
+  [more: string]: unknown;
+}
+
+/** The open times a run's context says she was shown and can still pick from. */
+export function shownOffers(request: ModelRequest): ShownOffer[] {
+  return (whatTheModelKnows(request).open_times_she_was_shown ?? []) as ShownOffer[];
+}
+
+/** The text that started this run: her message, or the note about a report or a timer. */
+export function startedBy(request: ModelRequest): string {
+  for (let i = request.messages.length - 1; i >= 0; i -= 1) {
+    const message = request.messages[i];
+    if (message?.role === "user") {
+      return message.content;
+    }
+  }
+  return "";
+}
+
+/** What a scripted model does on one turn of a run. Nothing returned ends the run. */
+export type Turn = (
+  request: ModelRequest,
+  /** The outputs of the tools this run has used so far, oldest first. */
+  outputs: Record<string, unknown>[],
+) => ModelResponse["toolCalls"] | undefined;
+
+/**
+ * A script that picks what to do from the text that started the run. A run started by a
+ * text that is not listed does nothing, as a model with nothing to do would.
+ */
+export function byHerText(turns: Record<string, Turn>, otherwise?: Turn): Script {
+  return (request) => {
+    const turn = turns[startedBy(request)] ?? otherwise;
+    return { toolCalls: turn?.(request, toolOutputs(request)) ?? [] };
+  };
+}
+
+/** Sets facts on her card, as update_card would, keeping what is there. */
+export async function setCard(scope: Scope, facts: Record<string, string>): Promise<void> {
+  await scope.run(async (tx) => {
+    const [card] = await tx
+      .select()
+      .from(customerCards)
+      .where(eq(customerCards.customerId, scope.customerId))
+      .limit(1);
+    const data = { ...(card?.data ?? {}), ...facts };
+    if (card) {
+      await tx
+        .update(customerCards)
+        .set({ data })
+        .where(eq(customerCards.customerId, scope.customerId));
+    } else {
+      await tx.insert(customerCards).values({ customerId: scope.customerId, data });
+    }
+  });
 }
