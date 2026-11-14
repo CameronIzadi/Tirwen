@@ -141,7 +141,8 @@ export function wroteNumber(text: string, wanted: string): boolean {
       continue;
     }
     const plus = hasPlus(cleaned, start.start);
-    // Ten digits that follow another country's code are that country's number, not a US one.
+    // Digits that follow another country's code are that country's number, not a US one,
+    // whether they read as ten digits or as eleven with a leading 1.
     const before = groups[first - 1];
     const afterForeignCode =
       before !== undefined &&
@@ -166,7 +167,7 @@ export function wroteNumber(text: string, wanted: string): boolean {
       }
       const layout = sizes.join("-");
       if (usa) {
-        if (joined === digits && US_LAYOUTS_WITH_CODE.has(layout)) {
+        if (joined === digits && US_LAYOUTS_WITH_CODE.has(layout) && !afterForeignCode) {
           return true;
         }
         if (joined === digits.slice(1) && US_LAYOUTS.has(layout) && !afterForeignCode) {
