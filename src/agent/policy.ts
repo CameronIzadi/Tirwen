@@ -93,6 +93,16 @@ const DIGIT = /\d/;
 const PRICE_BEFORE = /\p{Sc}\+?$|(?<!\d[ \u00a0]?)\p{Sc}[ \u00a0]$/u;
 const PRICE_AFTER = /^\p{Sc}|^[ \u00a0]\p{Sc}(?![ \u00a0]?\d)/u;
 
+/**
+ * Digits inside a link are an address or an order number, never a phone number. A link is a
+ * run of characters with no space in it that holds "://" or starts with "www.". Each of its
+ * characters becomes an "x" before anything else is read, so the text keeps its length and
+ * the link holds no digit and no plus sign for a later rule to trip over.
+ */
+function withoutLinks(text: string): string {
+  return text.replace(/\S*:\/\/\S*|(?<!\S)www\.\S*/gi, (link) => "x".repeat(link.length));
+}
+
 /** Whether the digits that start at this place have a plus sign in front of them. */
 function hasPlus(text: string, at: number): boolean {
   return /\+\(?$/.test(text.slice(Math.max(0, at - 2), at));
@@ -144,7 +154,7 @@ export function wroteNumber(text: string, wanted: string): boolean {
   const usa = digits.length === 11 && digits.startsWith("1");
   // "(0)" after a country code is a trunk digit that is not dialled from abroad. Anywhere
   // else a bracketed zero is a digit she wrote, and stays.
-  const cleaned = text.replace(/(\+\d{1,3}) ?\(0\)\s*/g, "$1 ");
+  const cleaned = withoutLinks(text).replace(/(\+\d{1,3}) ?\(0\)\s*/g, "$1 ");
   const groups = [...cleaned.matchAll(/\d+/g)]
     .map((match) => ({
       digits: match[0],
@@ -166,15 +176,6 @@ export function wroteNumber(text: string, wanted: string): boolean {
         (MARKS_AFTER.test(cleaned.charAt(group.end)) &&
           (!COLON.test(cleaned.charAt(group.end)) || DIGIT.test(cleaned.charAt(group.end + 1)))),
     }));
-  // Digits inside a link are an address or an order number, never a phone number. A link
-  // is a run of characters with no space in it that holds "://".
-  for (const link of cleaned.matchAll(/\S*:\/\/\S*/g)) {
-    for (const group of groups) {
-      if (group.start >= link.index && group.end <= link.index + link[0].length) {
-        group.other = true;
-      }
-    }
-  }
   // A decimal amount is one amount. The group that a single dot joins to a priced group, on
   // the side away from the currency sign, is part of the same price (4155552671.00$).
   for (let at = 0; at < groups.length; at += 1) {

@@ -1142,6 +1142,18 @@ describe("what a check of her own words accepts", () => {
     expect(wroteNumber("+49 (0) 30 12345678", "+493012345678")).toBe(true);
   });
 
+  it("V1: blanks every link before anything else is read", () => {
+    const wanted = "+15550100199";
+    expect(wroteNumber("https://shop.test/?order=+44(0)5550100199", wanted)).toBe(false);
+    expect(wroteNumber("https://shop.test/?order=+1(0)5550100199", wanted)).toBe(false);
+    expect(wroteNumber("https://shop.test/?order=5550100199", wanted)).toBe(false);
+    expect(wroteNumber("www.shop.test/?order=5550100199", wanted)).toBe(false);
+    expect(wroteNumber("http://4155552671/", "+14155552671")).toBe(false);
+    expect(wroteNumber("https://halo.test call 555 010 0199", wanted)).toBe(true);
+    // A link does not stand between a country code and the digits after it.
+    expect(wroteNumber("+44 20 https://halo.test 555 010 0199", wanted)).toBe(true);
+  });
+
   it("finds the number in 900 generated texts, with other numbers on both sides", () => {
     const random = seededRandom(7);
     const pick = (n: number) => Math.floor(random() * n);
