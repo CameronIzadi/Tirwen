@@ -184,7 +184,8 @@ function removeCards(text: string): string {
       .slice(index, cardEnd + 1)
       .reduce((sum, group) => sum + group.digits.length, 0);
     const following = groups.slice(cardEnd + 1, chainEnd + 1).map((group) => group.digits.length);
-    const phoneFollows = following[0] === 3 && following[1] === 3 && following[2] === 4;
+    const phoneFollows =
+      following[0] === 3 && ((following[1] === 3 && following[2] === 4) || following[1] === 7);
     // Four digits after an American Express card may be the start of the next card.
     const cardFollows = after !== undefined && cardFrom(cardEnd + 1).cardEnd !== -1;
     const securityCode =
