@@ -901,6 +901,110 @@ describe("reading which offer she picked", () => {
   });
 });
 
+describe("a refusing word stops the reader, even inside a place's name", () => {
+  // Found by the second model's review: a salon called "No Way", also called "No Way",
+  // turned her "no way" into a booking, and one called "Maybe" did the same for "maybe".
+  const noWay = [offer(1, "No Way Salon", "Dana", { businessAlsoCalled: "No Way" })];
+  const maybe = [offer(1, "Maybe Salon", "Dana", { businessAlsoCalled: "Maybe" })];
+
+  it("picks nothing from no way, maybe and their like", () => {
+    for (const message of [
+      "no way",
+      "No way!",
+      "no way thanks",
+      "No Way Salon",
+      "No Way with Dana",
+    ]) {
+      expect(pick(message, noWay), message).toBeUndefined();
+    }
+    for (const message of ["maybe", "Maybe.", "maybe thanks", "Maybe Salon please"]) {
+      expect(pick(message, maybe), message).toBeUndefined();
+    }
+    for (const word of [
+      "not",
+      "never",
+      "cancel",
+      "stop",
+      "wait",
+      "instead",
+      "unless",
+      "or",
+      "but",
+    ]) {
+      expect(pick(`${word} Luna`), word).toBeUndefined();
+      expect(pick(`Luna ${word}`), word).toBeUndefined();
+    }
+    // With one offer shown, a yes that carries a refusing word is no yes.
+    expect(pick("ok but later", noWay)).toBeUndefined();
+  });
+
+  it("still lets such a place be picked by its number", () => {
+    expect(pick("1", noWay)).toBe("offer-1");
+    expect(pick("option 1 please", maybe)).toBe("offer-1");
+  });
+});
+
+describe("what the probe of the reader found", () => {
+  // GPT-6 Astra ran about 177,000 messages against the reader. These are its findings.
+  it("does not take 11:11 for 11:00", () => {
+    for (const message of [
+      "Luna at 11:11 am",
+      "Luna at 11:11am",
+      "Luna at 11.11 am",
+      "Luna at 11 11",
+      "Luna 11 11am",
+      "Luna at 11:00:30",
+      "Luna at 3 11am",
+    ]) {
+      expect(pick(message), message).toBeUndefined();
+    }
+    expect(pick("Luna at 11:00 am")).toBe("offer-1");
+    expect(pick("Luna Nov 14 at 11am")).toBe("offer-1");
+  });
+
+  it("does not let a name swallow a refusal", () => {
+    const alias = [offer(1, "Luna Salon", "Dana", { businessAlsoCalled: "I don't want Luna" })];
+    expect(pick("I don't want Luna", alias)).toBeUndefined();
+    const person = [offer(1, "Luna Salon", "Not Dana", { businessAlsoCalled: "Luna" })];
+    expect(pick("Luna not Dana", person)).toBeUndefined();
+  });
+
+  it("takes book as a joining word only at the start", () => {
+    expect(pick("I want the book on Luna")).toBeUndefined();
+    expect(pick("the book at Luna")).toBeUndefined();
+    expect(pick("book Luna with Dana")).toBe("offer-1");
+    expect(pick("Book Luna please")).toBe("offer-1");
+  });
+
+  it("sees a place called by a full-width number as a place called by a number", () => {
+    const wide2 = String.fromCodePoint(0xff12);
+    const wide1 = String.fromCodePoint(0xff11);
+    expect(pick("2", [offer(1, wide2, "Dana"), offer(2, "Studio Nine", "Jo")])).toBeUndefined();
+    expect(
+      pick("option 1", [offer(1, "Luna Salon", "Dana"), offer(2, `Option ${wide1}`, "Jo")]),
+    ).toBeUndefined();
+  });
+
+  it("picks nothing by names when two offers of one business are called differently", () => {
+    const mixed = [
+      offer(1, "Luna Salon", "Dana", { businessAlsoCalled: "Luna", connectedBusinessId: "b1" }),
+      offer(2, "Studio Nine", "Jo", { connectedBusinessId: "b1" }),
+    ];
+    expect(pick("Luna with Jo", mixed)).toBeUndefined();
+    expect(pick("Studio Nine", mixed)).toBeUndefined();
+    expect(pick("2", mixed)).toBe("offer-2");
+  });
+
+  it("picks nothing when two offers share an id", () => {
+    const same = [
+      { ...offer(1, "Luna Salon", "Dana"), id: "same" },
+      { ...offer(2, "Studio Nine", "Jo"), id: "same" },
+    ];
+    expect(pick("1", same)).toBeUndefined();
+    expect(pick("Studio Nine", same)).toBeUndefined();
+  });
+});
+
 describe("direct booking policy", () => {
   const now = new Date("2026-11-14T15:00:00.000Z");
   const later = new Date("2026-11-15T15:00:00.000Z");
@@ -913,6 +1017,7 @@ describe("direct booking policy", () => {
     expiresAt: later,
     retiredAt: null,
     shownSeq: 10,
+    shownAt: before,
   };
   const base = {
     trust: "customer" as const,
@@ -920,6 +1025,7 @@ describe("direct booking policy", () => {
     shownWith: shown,
     textStatus: "sent" as const,
     herMessageSeq: 11,
+    herMessageAt: now as Date | undefined,
     herAnswer: "Luna at 11 with Dana" as string | undefined,
     herName: "Ava",
     herPhone: "+15550100123",
@@ -1005,6 +1111,24 @@ describe("direct booking policy", () => {
     expect(
       decideBooking({ ...base, offer: { ...named, shownSeq: 0 }, herMessageSeq: 1 }).decision,
     ).toBe("allow");
+  });
+
+  // Found by the second model's review: a message is stored when its run starts, so one
+  // that arrived while the options text was still going out is stored after it.
+  it("a message that arrived before the options text was sent cannot book, even if it was stored after it", () => {
+    const sentLater = { ...named, shownAt: new Date(now.getTime() + 6_000) };
+    const verdict = decideBooking({ ...base, offer: sentLater });
+    expect(verdict.decision).toBe("deny");
+    expect(verdict.reason).toContain("she has not answered since these times were shown");
+    for (const change of [
+      { herMessageAt: undefined },
+      { offer: { ...named, shownAt: null } },
+      { herMessageAt: new Date(before.getTime() - 1) },
+    ]) {
+      expect(decideBooking({ ...base, ...change }).decision, JSON.stringify(change)).toBe("deny");
+    }
+    // Arriving at the very moment it was sent counts as after.
+    expect(decideBooking({ ...base, herMessageAt: before }).decision).toBe("allow");
   });
 
   it("a deposit is refused even when her words pick it", () => {

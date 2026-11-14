@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, isNull, or } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, max, or } from "drizzle-orm";
 import { z } from "zod";
 import { type ActionRow, OFFER_LIFE_MS, type Outbox } from "../actions/outbox.js";
 import {
@@ -12,7 +12,13 @@ import { cleanClientName, cleanLabel } from "../booking/clean.js";
 import type { BookingDesk } from "../booking/desk.js";
 import { chooseSlots, matchesService } from "../booking/search.js";
 import type { OpenSlot } from "../booking/types.js";
-import { bookingSummary, offerForModel, offerLine, optionsText } from "../booking/wording.js";
+import {
+  bookingSummary,
+  offerForModel,
+  offerLine,
+  optionsText,
+  whenText,
+} from "../booking/wording.js";
 import type { Clock } from "../core/clock.js";
 import { idempotencyKey } from "../core/ids.js";
 import type { Tx } from "../db/client.js";
@@ -78,6 +84,8 @@ export interface ToolContext {
   textUnconfirmed: boolean;
   /** How many approval links this run has sent her. Capped too. */
   approvalsAsked: number;
+  /** How many times this run has asked businesses what is open. Capped, so their calendars are not hammered. */
+  looksTried: number;
   /** Tool failures, kept for the run's record. The model is told only that the tool failed. */
   toolErrors: string[];
 }
@@ -90,6 +98,8 @@ export const MAX_APPROVALS_PER_RUN = 2;
 const UNCONFIRMED_WINDOW_MS = 24 * 60 * 60_000;
 /** How long a call with no result yet is taken to be still under way. */
 const CALL_UNDER_WAY_MS = 30 * 60_000;
+/** The most times one run may ask the connected businesses what is open. */
+const MAX_LOOKS_PER_RUN = 2;
 /** The most open times one text shows her, and the most from one place. */
 const MAX_OFFERS = 6;
 const MAX_OFFERS_PER_PLACE = 3;
@@ -647,7 +657,11 @@ async function carryOut(ctx: ToolContext, proposal: Proposal): Promise<ToolOutpu
   switch (result.status) {
     case "sent":
       // A booking's confirmation is a text from code. It counts as her answer for this
-      // run, and if it could not be confirmed the run texts no more, as after any text.
+      // run and as one of the run's texts, and if it could not be confirmed the run texts
+      // no more, as after any text.
+      if (result.notice !== undefined && result.notice !== "skipped") {
+        ctx.textsTried += 1;
+      }
       if (result.notice === "sent") {
         ctx.replied = true;
       } else if (result.notice === "unknown") {
@@ -947,6 +961,15 @@ async function reportOptions(
       note: "The text with the open times could not be confirmed. She may not have it, so none of these times can be booked. Do not send it again.",
     };
   }
+  if (status === "in_progress") {
+    // The text is written down and not yet recorded as sent, so nothing in it can be
+    // booked yet. The model is not handed times that she may never be shown.
+    return {
+      ok: false,
+      status: "pending",
+      note: "The text with the open times is still going out. Do not describe the times yourself, and do not look again in this run.",
+    };
+  }
   const shown = await ctx.scope.run((tx) =>
     tx
       .select()
@@ -999,6 +1022,11 @@ const findOpenTimes = tool({
     if (before) {
       return reportOptions(ctx, before, await dispatchText(ctx, before));
     }
+    // Every look that reaches the businesses counts, whether or not it finds anything.
+    if (ctx.looksTried >= MAX_LOOKS_PER_RUN) {
+      return { ok: false, error: "this run has already looked for open times enough. Stop here." };
+    }
+    ctx.looksTried += 1;
 
     const places = await ctx.scope.run(async (tx) => {
       const listed = await tx
@@ -1093,7 +1121,24 @@ const findOpenTimes = tool({
         }
       }),
     );
-    const chosen = chooseSlots(found, MAX_OFFERS, MAX_OFFERS_PER_PLACE);
+    // Two different times that would read the same to her are never both shown: on the
+    // night the clocks go back, 1:30 comes twice. The earlier one is kept.
+    const reads = new Set<string>();
+    const distinct = [...found]
+      .sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime())
+      .filter((entry) => {
+        const words = [
+          entry.businessId,
+          entry.staffName,
+          whenText(entry.startsAt, entry.timezone),
+        ].join("|");
+        if (reads.has(words)) {
+          return false;
+        }
+        reads.add(words);
+        return true;
+      });
+    const chosen = chooseSlots(distinct, MAX_OFFERS, MAX_OFFERS_PER_PLACE);
     const reach = unreachable > 0 ? { businesses_not_reached: unreachable } : {};
     if (chosen.length === 0) {
       return {
@@ -1142,11 +1187,11 @@ const findOpenTimes = tool({
       // The numbers carry on from her last list instead of starting at 1 again. Two lists
       // can reach her out of order, or she can scroll back to an old one. A number then
       // belongs to one offer only, so "2" can never be read against the wrong list.
-      const recent = await tx
-        .select({ optionNumber: offers.optionNumber })
+      const [recent] = await tx
+        .select({ highest: max(offers.optionNumber) })
         .from(offers)
         .where(gt(offers.createdAt, new Date(now.getTime() - 2 * OFFER_LIFE_MS)));
-      const highest = Math.max(0, ...recent.map((row) => row.optionNumber));
+      const highest = recent?.highest ?? 0;
       const rows = numbered(highest + chosen.length > MAX_OPTION_NUMBER ? 1 : highest + 1);
       // Code writes the text from the rows it is about to store, one numbered line each.
       // The model's words are not in it, so what she sees and what is stored cannot differ.
@@ -1183,14 +1228,14 @@ const findOpenTimes = tool({
 async function startingMessage(
   tx: Tx,
   eventId: string,
-): Promise<{ seq: number; body: string } | undefined> {
+): Promise<{ seq: number; body: string; receivedAt: Date } | undefined> {
   const [event] = await tx
-    .select({ payload: events.payload })
+    .select({ payload: events.payload, receivedAt: events.receivedAt })
     .from(events)
     .where(eq(events.id, eventId))
     .limit(1);
   const received = MessageReceived.safeParse(event?.payload);
-  if (!received.success) {
+  if (!event || !received.success) {
     return undefined;
   }
   const [stored] = await tx
@@ -1203,7 +1248,7 @@ async function startingMessage(
       ),
     )
     .limit(1);
-  return stored;
+  return stored ? { ...stored, receivedAt: event.receivedAt } : undefined;
 }
 
 /**
@@ -1287,6 +1332,7 @@ async function bookingSubject(
           shownWith: [],
           textStatus: undefined,
           herMessageSeq: undefined,
+          herMessageAt: undefined,
           herAnswer: undefined,
           herName: undefined,
           herPhone: undefined,
@@ -1312,7 +1358,11 @@ async function bookingSubject(
   // an older answer is not read again once she has written something newer.
   const started = await startingMessage(tx, ctx.eventId);
   const herAnswer =
-    started !== undefined && offer.shownSeq !== null && started.seq > offer.shownSeq
+    started !== undefined &&
+    offer.shownSeq !== null &&
+    offer.shownAt !== null &&
+    started.seq > offer.shownSeq &&
+    started.receivedAt.getTime() >= offer.shownAt.getTime()
       ? started.body
       : undefined;
   const [card] = await tx
@@ -1332,6 +1382,7 @@ async function bookingSubject(
         shownWith,
         textStatus: text?.status,
         herMessageSeq: started?.seq,
+        herMessageAt: started?.receivedAt,
         herAnswer,
         herName: herName || undefined,
         herPhone,
@@ -1366,6 +1417,15 @@ const bookOffer = tool({
   args: z.strictObject({ offer_id: z.uuid() }),
   trust: HER_WORDS_ONLY,
   async run(ctx, args) {
+    // She is told how a booking went by a text from code, and that text is one of the
+    // run's three. A run that has none left does not book.
+    if (!mayText(ctx)) {
+      return {
+        ok: false,
+        error:
+          "no more texts can go to her in this run, so she could not be told how the booking went. Stop here.",
+      };
+    }
     const proposal = await propose(ctx, {
       kind: "booking.make",
       // One key per offer per event, not per position in the run. A re-run that asks for a

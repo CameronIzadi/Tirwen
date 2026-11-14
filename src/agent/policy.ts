@@ -354,6 +354,46 @@ const PLAIN_YES = new Set([
 const OPTION_ALONE =
   /^(?:(?:option|number)\s+|#\s?)?([1-9]\d?)(?:\s+(?:please|pls|thanks|thank you))?[.!]*$/i;
 
+/**
+ * A message that holds one of these is not read as a yes or by names, whatever else is in
+ * it, even when the word is part of a place's own name. A salon called "No Way" or "Maybe"
+ * would otherwise turn "no way" and "maybe" into a booking. Such a place can still be
+ * picked by its number, or by her tap.
+ */
+const REFUSING_WORDS = new Set([
+  "no",
+  "nope",
+  "nah",
+  "not",
+  "never",
+  "none",
+  "neither",
+  "nor",
+  "nothing",
+  "maybe",
+  "perhaps",
+  "cancel",
+  "stop",
+  "wait",
+  "dont",
+  "don",
+  "cant",
+  "wont",
+  "without",
+  "except",
+  "instead",
+  "unless",
+  "if",
+  "or",
+  "but",
+  "either",
+  "other",
+  "another",
+  "else",
+  "later",
+  "sorry",
+]);
+
 /** A question is not a choice. The question marks of other alphabets count too. */
 const QUESTION_MARK = /[?\uff1f\u061f\u037e\u00bf]/;
 
@@ -509,10 +549,21 @@ function claim(
   words: readonly string[],
   /** When given, the run counts only where this word stands directly before it. */
   after?: string,
+  /**
+   * For a time: the run does not count where a number stands right before or right after
+   * it. "11:11 am" is not the 11:00, though "11 am" is in it.
+   */
+  apartFromNumbers = false,
 ): boolean {
   let found = false;
   for (const at of runsOf(tokens, words)) {
     if (after !== undefined && tokens[at - 1] !== after) {
+      continue;
+    }
+    if (
+      apartFromNumbers &&
+      (/^[0-9]/.test(tokens[at - 1] ?? "") || /^[0-9]/.test(tokens[at + words.length] ?? ""))
+    ) {
       continue;
     }
     if (words.every((_, i) => !used[at + i])) {
@@ -613,14 +664,22 @@ export function readHerPick(herAnswer: string, offers: readonly OfferFacts[]): s
   if (offers.length === 0 || QUESTION_MARK.test(herAnswer)) {
     return undefined;
   }
+  // An id that two offers share could not say which of them she picked.
+  if (new Set(offers.map((offer) => offer.id)).size !== offers.length) {
+    return undefined;
+  }
 
   const option = OPTION_ALONE.exec(herAnswer.trim());
   if (option) {
     // A message that is an option reference is read as that and nothing else: no other rule
     // gets a try at it. If a place is itself called "Number 3" or "7" she may mean the place,
     // so then no option reference picks anything.
-    const looksLikeAnOption = (name: string | null) =>
-      name !== null && (OPTION_ALONE.test(name.trim()) || OPTION_ALONE.test(normaliseName(name)));
+    // Compatibility forms are folded first, so a place whose name is a full-width "2"
+    // counts as a place called 2.
+    const looksLikeAnOption = (name: string | null) => {
+      const folded = name?.normalize("NFKC") ?? "";
+      return OPTION_ALONE.test(folded.trim()) || OPTION_ALONE.test(normaliseName(folded));
+    };
     if (
       offers.some(
         (offer) =>
@@ -638,6 +697,9 @@ export function readHerPick(herAnswer: string, offers: readonly OfferFacts[]): s
     return undefined;
   }
   const plain = normaliseName(herAnswer);
+  if (plain.split(" ").some((word) => REFUSING_WORDS.has(word))) {
+    return undefined;
+  }
 
   if (PLAIN_YES.has(plain)) {
     // "yes" says which offer only when there was one to say yes to. With more it picks
@@ -648,6 +710,16 @@ export function readHerPick(herAnswer: string, offers: readonly OfferFacts[]): s
   const namesByBusiness = new Map<string, string[][]>();
   const otherWords = new Set<string>();
   const staff = new Map<string, string[]>();
+  // One business has one name and one short name. If two offers of one business disagree,
+  // the list is not what it should be, and nothing in it is picked by names.
+  const calledBy = new Map<string, string>();
+  for (const offer of offers) {
+    const called = `${offer.businessName}\n${offer.businessAlsoCalled ?? ""}`;
+    if ((calledBy.get(offer.connectedBusinessId) ?? called) !== called) {
+      return undefined;
+    }
+    calledBy.set(offer.connectedBusinessId, called);
+  }
   for (const offer of offers) {
     const names = namesByBusiness.get(offer.connectedBusinessId) ?? [];
     for (const name of [offer.businessName, offer.businessAlsoCalled]) {
@@ -718,9 +790,13 @@ export function readHerPick(herAnswer: string, offers: readonly OfferFacts[]): s
   // few joining words. One other word or number, and it is not plainly a choice of it:
   // "not Luna", "Luna with Zoe", "Luna at 3pm".
   for (const phrase of timePhrases(candidate).sort((a, b) => longerFirst(a.words, b.words))) {
-    claim(tokens, used, phrase.words, phrase.after);
+    claim(tokens, used, phrase.words, phrase.after, true);
   }
-  const plainChoice = tokens.every((token, i) => used[i] || JOINING_WORDS.has(token));
+  // "book" joins only as the first word: "book Luna with Dana". Further in it is a
+  // thing ("I want the book on Luna"), not a request.
+  const plainChoice = tokens.every(
+    (token, i) => used[i] || (JOINING_WORDS.has(token) && (token !== "book" || i === 0)),
+  );
   return plainChoice ? candidate.id : undefined;
 }
 
@@ -733,6 +809,8 @@ export interface BookingFacts extends OfferFacts {
   retiredAt: Date | null;
   /** Where the options text sits in the stored order of messages. Null until it is recorded as sent. */
   shownSeq: number | null;
+  /** When the options text was recorded as sent. */
+  shownAt: Date | null;
 }
 
 /** A booking made straight into a business's calendar, from an offer she was shown. */
@@ -746,6 +824,8 @@ export function decideBooking(input: {
   textStatus: import("../db/schema.js").ActionStatus | undefined;
   /** Where the message that started this run sits in the stored order of messages. */
   herMessageSeq: number | undefined;
+  /** When that message arrived, which can be well before the run that handles it. */
+  herMessageAt: Date | undefined;
   /** The message that started this run, as stored, when it came after the options text. Only this message can pick an offer. */
   herAnswer: string | undefined;
   herName: string | undefined;
@@ -774,8 +854,16 @@ export function decideBooking(input: {
   if (input.now >= offer.expiresAt) {
     return deny("that offer has expired. Look for open times again");
   }
-  // A message from before the options text cannot be an answer to it.
-  if (input.herMessageSeq === undefined || input.herMessageSeq <= offer.shownSeq) {
+  // A message from before the options text cannot be an answer to it. Both orders are
+  // checked: a message is stored when its run starts, so one that arrived while the text
+  // was still going out is stored after it, and only its time of arrival shows the truth.
+  if (
+    input.herMessageSeq === undefined ||
+    input.herMessageSeq <= offer.shownSeq ||
+    offer.shownAt === null ||
+    input.herMessageAt === undefined ||
+    input.herMessageAt.getTime() < offer.shownAt.getTime()
+  ) {
     return deny("she has not answered since these times were shown. Wait for her reply");
   }
   if (offer.depositCents > 0) {

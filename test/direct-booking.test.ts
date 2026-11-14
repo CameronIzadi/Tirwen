@@ -12,6 +12,7 @@ import type { Database } from "../src/db/client.js";
 import {
   actions,
   appointments,
+  connectedBusinesses,
   events,
   messages,
   offers,
@@ -1943,5 +1944,204 @@ describe("context", () => {
     h.clock.advanceMinutes(1);
     const ranOut = await contextAfter(h, phone, "ok now");
     expect(ranOut.open_times_she_was_shown).toEqual([]);
+  });
+});
+
+// Each test here is one finding of the second model's review of the flow (see docs/reviews.md),
+// reproduced before it was fixed.
+describe("what the review of the flow found", () => {
+  const db = useDatabase();
+
+  it("does not book from a reply that arrived while the options text was still going out", async () => {
+    const { h, phone, scope } = await start(db(), { [ASK]: look(), "1": bookOption(1) });
+    let early: Promise<unknown> | undefined;
+    h.messaging.whileSending = async (message) => {
+      if (!early && message.body.startsWith("Here is what I found open")) {
+        // Her "1" reaches Metis now, before she can have seen the list. Its run comes
+        // later, so it is stored after the list.
+        early = h.text(phone, "1");
+        await early;
+        h.clock.advanceMinutes(1);
+      }
+    };
+    await h.text(phone, ASK);
+    h.messaging.whileSending = undefined;
+    await h.metis.inlineQueue?.drain();
+
+    expect(early).toBeDefined();
+    const [offer] = await offersOf(scope);
+    expect(offer?.shownSeq).not.toBeNull();
+    await expectNothingBooked(h, scope);
+    expect(await bookingActionsOf(scope)).toEqual([]);
+    expect(JSON.stringify(lastOutputs(h))).toContain("she has not answered since these times");
+  });
+
+  it("does not let a tap book an offer that has run out since the link was sent", async () => {
+    const { h, phone, scope } = await start(db(), { [ASK]: look(), [VAGUE]: bookOption(1) });
+    await h.text(phone, ASK);
+    // Ten minutes before the offer's day is up she answers vaguely and is sent a link.
+    h.clock.advanceMinutes(24 * 60 - 10);
+    await h.text(phone, VAGUE);
+    const token = h.lastApprovalToken();
+    expect((await bookingActionsOf(scope)).map((row) => row.status)).toEqual(["awaiting_approval"]);
+
+    // The link has fifteen minutes left. The offer has none.
+    h.clock.advanceMinutes(15);
+    const response = await tap(h, token);
+    expect(response.status).toBe(409);
+    await expectNothingBooked(h, scope);
+    expect((await bookingActionsOf(scope)).map((row) => row.status)).toEqual(["awaiting_approval"]);
+  });
+
+  it("does not send a booking that was approved before its offer ran out", async () => {
+    const { h, phone, scope } = await start(db(), { [ASK]: look(), [VAGUE]: bookOption(1) });
+    await h.text(phone, ASK);
+    h.clock.advanceMinutes(24 * 60 - 10);
+    await h.text(phone, VAGUE);
+    const [waiting] = await bookingActionsOf(scope);
+    // Approved in time, as by a tap whose release was then lost, and sent too late.
+    await systemRun(h.metis.db, (tx) =>
+      tx
+        .update(actions)
+        .set({ status: "approved" })
+        .where(eq(actions.id, waiting?.id ?? "")),
+    );
+    h.clock.advanceMinutes(15);
+    await h.metis.outbox.dispatch(scope, waiting?.id ?? "");
+
+    await expectNothingBooked(h, scope);
+    expect((await bookingActionsOf(scope)).map((row) => row.status)).toEqual(["failed"]);
+    expect(h.messaging.bodies(phone).at(-1)).toContain("Nothing was booked.");
+  });
+
+  it("does not tell her it is booked when the platform's answer names no booking", async () => {
+    const { h, phone, scope, calendar } = await start(db(), { [ASK]: look(), "1": bookOption(1) });
+    await h.text(phone, ASK);
+    // The platform answers, and the answer is empty.
+    calendar.book = (async () => ({})) as unknown as FakeBooking["book"];
+    await h.text(phone, "1");
+
+    expect((await bookingActionsOf(scope)).map((row) => row.status)).toEqual(["unknown"]);
+    expect((await appointmentsOf(scope)).map((row) => row.status)).toEqual(["unknown"]);
+    const texts = h.messaging.bodies(phone);
+    expect(texts.at(-1)).toBe(UNCONFIRMED_LUNA);
+    expect(texts.some((text) => text.startsWith("Booked."))).toBe(false);
+  });
+
+  it("shows only one of two times that would read the same to her, on the night the clocks go back", async () => {
+    const window = { from: "2027-11-07T00:00:00-04:00", to: "2027-11-08T00:00:00-05:00" };
+    const { h, phone, scope } = await start(db(), { [ASK]: look(window) });
+    await h.metis.directory.connect({
+      platform: "fake",
+      externalRef: "night-owl",
+      name: "Night Owl Cuts",
+    });
+    // 1:30 AM comes twice in New York on 7 November 2027: once at 05:30 UTC, once at 06:30.
+    calendarOf(h).addBusiness("night-owl", {
+      services: [{ serviceId: "haircut", name: "Haircut", durationMinutes: 30, priceCents: 4000 }],
+      slots: ["2027-11-07T05:30:00Z", "2027-11-07T06:30:00Z"].map((at) => ({
+        serviceId: "haircut",
+        staffId: "sam",
+        staffName: "Sam",
+        startsAt: new Date(at),
+      })),
+    });
+    h.clock.advanceMinutes(353 * 24 * 60);
+    await h.text(phone, ASK);
+
+    const stored = await offersOf(scope);
+    expect(stored.map((offer) => offer.startsAt.toISOString())).toEqual([
+      "2027-11-07T05:30:00.000Z",
+    ]);
+    const text = h.messaging.bodies(phone).at(-1) ?? "";
+    expect(text.split("\n").filter((line) => line.includes("Night Owl Cuts"))).toEqual([
+      "1. Night Owl Cuts: Sun, Nov 7 at 1:30 AM with Sam. Haircut, $40.",
+    ]);
+  });
+
+  it("counts the confirmation as one of the run's three texts", async () => {
+    const { h, phone, scope } = await start(db(), {
+      [ASK]: look(),
+      "1": (request, outputs) =>
+        outputs.length === 0
+          ? [
+              ...(bookOption(1)(request, outputs) ?? []),
+              call("reply_to_customer", { text: "a" }),
+              call("reply_to_customer", { text: "b" }),
+              call("reply_to_customer", { text: "c" }),
+            ]
+          : undefined,
+    });
+    await h.text(phone, ASK);
+    await h.text(phone, "1");
+
+    expect(h.messaging.bodies(phone)).toEqual([OPTIONS_TEXT, BOOKED_LUNA, "a", "b"]);
+    expect((await appointmentsOf(scope)).map((row) => row.status)).toEqual(["booked"]);
+  });
+
+  it("does not book in a run that has no text left to tell her how it went", async () => {
+    const { h, phone, scope } = await start(db(), {
+      [ASK]: look(),
+      "1": (request, outputs) =>
+        outputs.length === 0
+          ? [
+              call("reply_to_customer", { text: "a" }),
+              call("reply_to_customer", { text: "b" }),
+              call("reply_to_customer", { text: "c" }),
+              ...(bookOption(1)(request, outputs) ?? []),
+            ]
+          : undefined,
+    });
+    await h.text(phone, ASK);
+    await h.text(phone, "1");
+
+    expect(h.messaging.bodies(phone)).toEqual([OPTIONS_TEXT, "a", "b", "c"]);
+    await expectNothingBooked(h, scope);
+    expect(await bookingActionsOf(scope)).toEqual([]);
+  });
+
+  it("asks the businesses what is open at most twice in one run", async () => {
+    const empty = day("2026-11-18");
+    const { h, phone, calendar } = await start(db(), {
+      [ASK]: (_request, outputs) =>
+        outputs.length === 0
+          ? [1, 2, 3, 4].map(() => call("find_open_times", { service: "haircut", ...empty }))
+          : undefined,
+    });
+    const asked = vi.spyOn(calendar, "listServices");
+    const before = asked.mock.calls.length;
+    await h.text(phone, ASK);
+
+    const connected = await systemRun(h.metis.db, (tx) => tx.select().from(connectedBusinesses));
+    expect(asked.mock.calls.length - before).toBe(2 * connected.length);
+    const told = lastOutputs(h);
+    expect(told.map((output) => output.status ?? output.error)).toEqual([
+      "nothing_open",
+      "nothing_open",
+      "this run has already looked for open times enough. Stop here.",
+      "this run has already looked for open times enough. Stop here.",
+    ]);
+    asked.mockRestore();
+  });
+
+  it("does not report times as shown while their text is still going out", async () => {
+    const { h, phone, scope } = await start(db(), { [ASK]: look() });
+    const eventId = accepted(await h.text(phone, ASK));
+    const [first] = await offersOf(scope);
+    // As after a crash between the provider's answer and the record of it: the text is
+    // left "sending", and the event is run again.
+    await systemRun(h.metis.db, async (tx) => {
+      await tx
+        .update(actions)
+        .set({ status: "sending" })
+        .where(eq(actions.id, first?.textActionId ?? ""));
+      await tx.update(events).set({ status: "received" }).where(eq(events.id, eventId));
+    });
+    await h.metis.runner.processEvent(eventId);
+
+    const [told] = lastOutputs(h);
+    expect(told).toMatchObject({ ok: false, status: "pending" });
+    expect(told).not.toHaveProperty("offers");
+    expect(h.messaging.bodies(phone)).toEqual([OPTIONS_TEXT]);
   });
 });

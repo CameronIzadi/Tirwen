@@ -829,15 +829,18 @@ describe("BookingDesk, the one place that talks to booking adapters", () => {
     expect(unknown).not.toBeInstanceOf(DefiniteFailure);
   });
 
-  it("does not pass on a booking reference that is not a usable id", async () => {
+  it("does not take an answer with no usable booking reference for a booking", async () => {
     for (const providerRef of [undefined, "", 12, "appt\n1", "x".repeat(500)]) {
       const desk = new BookingDesk({
         adapters: { fake: scriptedPlatform({ providerRef }) },
         vault,
       });
-      expect(await desk.book(business(), request(), "key-1")).toEqual({
-        providerRef: "unknown-ref",
-      });
+      // An ordinary error, not a DefiniteFailure: the platform may have booked.
+      const outcome = await desk.book(business(), request(), "key-1").then(
+        () => "booked",
+        (error: unknown) => (error instanceof DefiniteFailure ? "refused" : "unknown"),
+      );
+      expect(outcome).toBe("unknown");
     }
   });
 

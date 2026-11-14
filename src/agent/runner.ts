@@ -308,6 +308,7 @@ export class Runner {
       textsTried: 0,
       textUnconfirmed: false,
       approvalsAsked: 0,
+      looksTried: 0,
       toolErrors: [],
     };
 

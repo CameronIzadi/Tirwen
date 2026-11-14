@@ -588,11 +588,11 @@ export class Outbox {
         // An offer that has been retired since is not booked, however the action came to
         // be approved: she has answered that list already, or a newer list replaced it.
         const [offer] = await tx
-          .select({ retiredAt: offers.retiredAt })
+          .select({ retiredAt: offers.retiredAt, expiresAt: offers.expiresAt })
           .from(offers)
           .where(eq(offers.id, payload.offerId))
           .limit(1);
-        if (!offer || offer.retiredAt) {
+        if (!offer || offer.retiredAt || offer.expiresAt <= this.deps.clock.now()) {
           throw new DefiniteFailure("that time is no longer on offer");
         }
         const [business] = await tx

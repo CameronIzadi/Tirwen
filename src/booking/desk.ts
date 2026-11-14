@@ -184,7 +184,14 @@ export class BookingDesk {
       throw new DefiniteFailure("the credentials for this business could not be opened");
     }
     const result = await adapter.book(connection, request, idempotencyKey);
-    return { providerRef: cleanRef(result?.providerRef) ?? "unknown-ref" };
+    const providerRef = cleanRef(result?.providerRef);
+    if (providerRef === undefined) {
+      // The platform answered, but not with a booking we can point at. Whether it booked
+      // is not known, so this is an ordinary error: the outcome is unknown, she is told to
+      // check, and nothing is tried again. It is never reported to her as booked.
+      throw new Error("the booking platform's answer held no usable booking reference");
+    }
+    return { providerRef };
   }
 
   private connectionFor(business: ConnectedBusinessRow): BookingConnection {

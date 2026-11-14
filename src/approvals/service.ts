@@ -217,14 +217,15 @@ export class Approvals {
           if (new Date(payload.startsAt) <= now) {
             throw new Refused("no_longer_waiting");
           }
-          // Nor is there once the offer has been retired: she has since booked another
-          // time from that list, or been sent a newer list.
+          // Nor is there once the offer has been retired or has run out: she has since
+          // booked another time from that list, been sent a newer list, or the day the
+          // offer stood for is over. A link never outlives the offer it was made for.
           const [offer] = await tx
-            .select({ retiredAt: offers.retiredAt })
+            .select({ retiredAt: offers.retiredAt, expiresAt: offers.expiresAt })
             .from(offers)
             .where(eq(offers.id, payload.offerId))
             .limit(1);
-          if (!offer || offer.retiredAt) {
+          if (!offer || offer.retiredAt || offer.expiresAt <= now) {
             throw new Refused("no_longer_waiting");
           }
         }
