@@ -77,6 +77,8 @@ const PHONE_GAP =
 /** A slash, a colon or a currency sign next to digits marks a date, a time or a price. */
 const MARKS_BEFORE = /[/:$\u20ac\u00a3]/;
 const MARKS_AFTER = /[/:$\u20ac\u00a3]/;
+const COLON_OR_SLASH = /[/:]/;
+const DIGIT = /\d/;
 
 /** Whether the digits that start at this place have a plus sign in front of them. */
 function hasPlus(text: string, at: number): boolean {
@@ -130,9 +132,15 @@ export function wroteNumber(text: string, wanted: string): boolean {
     .map((group) => ({
       ...group,
       // Part of a date, a time or a price, so not part of any phone number.
+      // A colon or a slash counts only with a digit on its far side as well ("10:30",
+      // "11/14"). After a label ("Phone:415...") or before words it is punctuation.
       other:
-        MARKS_BEFORE.test(cleaned.charAt(group.start - 1)) ||
-        MARKS_AFTER.test(cleaned.charAt(group.end)),
+        (MARKS_BEFORE.test(cleaned.charAt(group.start - 1)) &&
+          (!COLON_OR_SLASH.test(cleaned.charAt(group.start - 1)) ||
+            DIGIT.test(cleaned.charAt(group.start - 2)))) ||
+        (MARKS_AFTER.test(cleaned.charAt(group.end)) &&
+          (!COLON_OR_SLASH.test(cleaned.charAt(group.end)) ||
+            DIGIT.test(cleaned.charAt(group.end + 1)))),
     }));
 
   for (let first = 0; first < groups.length; first += 1) {
@@ -143,12 +151,28 @@ export function wroteNumber(text: string, wanted: string): boolean {
     const plus = hasPlus(cleaned, start.start);
     // Digits that follow another country's code are that country's number, not a US one,
     // whether they read as ten digits or as eleven with a leading 1.
-    const before = groups[first - 1];
-    const afterForeignCode =
-      before !== undefined &&
-      !before.other &&
-      hasPlus(cleaned, before.start) &&
-      PHONE_GAP.test(cleaned.slice(before.end, start.start));
+    // The code may stand several groups back (+49 30 415 555 2671), so walk back through the
+    // groups this one is joined to. One earlier number does not count: a complete US number
+    // (+1 and ten digits) that ended before this group.
+    let afterForeignCode = false;
+    let between = "";
+    for (let back = first - 1; back >= 0; back -= 1) {
+      const earlier = groups[back];
+      const later = groups[back + 1];
+      if (
+        !earlier ||
+        !later ||
+        earlier.other ||
+        !PHONE_GAP.test(cleaned.slice(earlier.end, later.start))
+      ) {
+        break;
+      }
+      between = earlier.digits + between;
+      if (hasPlus(cleaned, earlier.start)) {
+        afterForeignCode = !(between.startsWith("1") && between.length === 11);
+        break;
+      }
+    }
     let joined = "";
     const sizes: number[] = [];
     for (let last = first; last < groups.length; last += 1) {

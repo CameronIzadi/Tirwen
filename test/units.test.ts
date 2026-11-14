@@ -523,6 +523,39 @@ describe("what a check of her own words accepts", () => {
     expect(wroteNumber("+44 20 7946 0958 5:30", "+4420794609585")).toBe(false);
   });
 
+  it("P1: does not take the tail of a foreign number for a US number with its country code", () => {
+    expect(wroteNumber("+49 1512 3456789", "+15123456789")).toBe(false);
+    expect(wroteNumber("+49 1512 3456789", "+4915123456789")).toBe(true);
+  });
+
+  it("P2: remembers a foreign country code across several groups, and lets a complete US number end", () => {
+    const wanted = "+14155552671";
+    expect(wroteNumber("+49 30 415 555 2671", wanted)).toBe(false);
+    expect(wroteNumber("+49 30 415 555 2671", "+49304155552671")).toBe(true);
+    for (const text of [
+      "+1 415 555 2671",
+      "+1415 555 2671",
+      "+1 212 555 0000\n415 555 2671",
+      "+1 212 555 0000 415 555 2671",
+    ]) {
+      expect(wroteNumber(text, wanted), JSON.stringify(text)).toBe(true);
+    }
+  });
+
+  it("P3: reads a number beside a colon or a slash that is not part of a time or a date", () => {
+    const wanted = "+14155552671";
+    expect(wroteNumber("Phone:415-555-2671", wanted)).toBe(true);
+    expect(wroteNumber("Call 415-555-2671: ask for Kim", wanted)).toBe(true);
+    // A digit on both sides of the mark still makes a time or a date.
+    expect(wroteNumber("at 10:30", "+1415555103")).toBe(false);
+    expect(wroteNumber("+44 20 7946 0958 10:30", "+44207946095810")).toBe(false);
+    expect(wroteNumber("+44 20 7946 0958 11/14/2026", "+44207946095811")).toBe(false);
+    expect(wroteNumber("415 555 10:30", "+14155551030")).toBe(false);
+    expect(wroteNumber("415 555 11/14/2026", "+14155551114")).toBe(false);
+    // A known limit: two numbers joined by a slash are not read.
+    expect(wroteNumber("Call 415-555-2671/415-555-2672", wanted)).toBe(false);
+  });
+
   it("finds the number in 900 generated texts, with other numbers on both sides", () => {
     const random = seededRandom(7);
     const pick = (n: number) => Math.floor(random() * n);
