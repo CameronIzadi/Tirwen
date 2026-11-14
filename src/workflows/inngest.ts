@@ -1,5 +1,6 @@
 import { Inngest } from "inngest";
 import { serve } from "inngest/hono";
+import { SettingsError } from "../config.js";
 import type { EventQueue, Job } from "./queue.js";
 
 export const EVENT_RECEIVED = "metis/event.received";
@@ -87,7 +88,7 @@ export function createWorkflows(deps: WorkflowDeps, options: WorkflowOptions) {
     const set = REDIRECTING_SETTINGS.filter((name) => process.env[name]);
     if (set.length > 0) {
       // Names only: a value here may be an address with a key in it.
-      throw new Error(
+      throw new SettingsError(
         `production must not have these settings in the environment, because the Inngest SDK reads them and would send events and keys elsewhere: ${set.join(", ")}`,
       );
     }

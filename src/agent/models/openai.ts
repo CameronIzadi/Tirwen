@@ -36,9 +36,12 @@ const KNOWN_STATUSES = ["completed", "failed", "in_progress", "cancelled", "queu
  *
  * NOT run against the live API: a cut-off response (`incomplete`), a failed status, a
  * timeout, the checks added after that commit (only a `completed` response is acted on;
- * transport and parser errors get fixed wording; an unfinished or malformed output item, or
- * a token count that is not a whole number, refuses the whole response), the app's own
- * server, and any other effort.
+ * transport and parser errors get fixed wording; the whole response is refused when a
+ * function call is not finished, has a name or id that is not shaped like one, repeats
+ * another call's id or has arguments that are not a string, when a message is not finished,
+ * is not the assistant's or has text that is not a string, when an item is not an object
+ * with a type, or when a token count is not a whole number from 0 to 1,000,000,000), the
+ * app's own server, and any other effort. Items of other types are not checked.
  *
  * The effort and output cap parameters (`reasoning.effort`, `max_output_tokens`) and the
  * `incomplete` status follow OpenAI's reference as read on 2026-11-14.
@@ -165,6 +168,7 @@ export class OpenAIModel implements ModelClient {
     // whatever comes later) is skipped untouched.
     const toolCalls: ToolCall[] = [];
     const texts: string[] = [];
+    const seen = new Set<string>();
     for (const item of data.output as unknown[]) {
       if (!isRecord(item) || typeof item.type !== "string") {
         throw new Error(MALFORMED_ITEM);
@@ -172,20 +176,30 @@ export class OpenAIModel implements ModelClient {
       if (item.type === "function_call") {
         // The whole response can be completed while one call in it is marked unfinished.
         const finished = item.status === undefined || item.status === "completed";
+        // The name and the id are stored on the run and handed back to the API, so each
+        // must look like one. A name the database cannot hold would otherwise come back
+        // inside the database's own error.
         if (
           !finished ||
           typeof item.call_id !== "string" ||
-          item.call_id === "" ||
+          !CALL_ID.test(item.call_id) ||
           typeof item.name !== "string" ||
-          item.name === "" ||
+          !TOOL_NAME.test(item.name) ||
           typeof item.arguments !== "string"
         ) {
           throw new Error(MALFORMED_ITEM);
         }
+        // Two calls under one id could not be told apart when their outputs go back.
+        if (seen.has(item.call_id)) {
+          throw new Error(MALFORMED_ITEM);
+        }
+        seen.add(item.call_id);
         toolCalls.push({ id: item.call_id, name: item.name, arguments: item.arguments });
       } else if (item.type === "message") {
         const finished = item.status === undefined || item.status === "completed";
-        if (!finished || (item.content !== undefined && !Array.isArray(item.content))) {
+        // A message that is not the assistant's is not the model's answer.
+        const ours = item.role === undefined || item.role === "assistant";
+        if (!finished || !ours || (item.content !== undefined && !Array.isArray(item.content))) {
           throw new Error(MALFORMED_ITEM);
         }
         for (const part of (item.content ?? []) as unknown[]) {
@@ -215,6 +229,17 @@ export class OpenAIModel implements ModelClient {
 
 const MALFORMED_ITEM = "the model's response had an output item that was unfinished or malformed";
 
+/** OpenAI's own rule for a function's name. */
+const TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
+/** Visible ASCII with no spaces. The ids the live API sent were far shorter than 200. */
+const CALL_ID = /^[!-~]{1,200}$/;
+/**
+ * The most tokens one response may report on either side. No real response comes near it.
+ * It keeps the runner's sum over a run's turns exact, which a few counts near the largest
+ * safe integer would not.
+ */
+const MAX_TOKEN_COUNT = 1_000_000_000;
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -240,7 +265,12 @@ function count(value: unknown): number {
   if (value === undefined) {
     return 0;
   }
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+  if (
+    typeof value !== "number" ||
+    !Number.isSafeInteger(value) ||
+    value < 0 ||
+    value > MAX_TOKEN_COUNT
+  ) {
     throw new Error(MALFORMED_USAGE);
   }
   return value;

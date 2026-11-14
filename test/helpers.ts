@@ -34,11 +34,11 @@ export async function freshDatabase(): Promise<Database> {
 const MIGRATE_LOCK = 4_815_162_342;
 
 /**
- * The settings after the ? that the tests' address may carry. The postgres driver uses
- * these itself. Every other one it copies into the message that opens the connection,
- * after the user and the database, so it replaces them: ?database=x or ?user=y would run
- * the migrations in another database or as another user, and ?options=, ?role= or
- * ?search_path= would change who or where from inside the session.
+ * The settings after the ? that the tests' address may carry: a short list of ones known
+ * to be safe. Every other setting is refused, because the postgres driver forwards
+ * whatever it does not use itself in the message that opens the connection, after the
+ * user and the database, and some forwarded names change the database, the user, the
+ * role or the search path (?database=x, ?user=y, ?options=, ?role=, ?search_path=).
  */
 const SAFE_ADDRESS_SETTINGS = new Set([
   "sslmode",
@@ -58,13 +58,17 @@ const SAFE_ADDRESS_SETTINGS = new Set([
  * use fixed words, because the address holds a password.
  */
 export function testDatabaseUrl(serverUrl: string, name: string): string {
+  // A fresh error with no cause each time: the parser's own error carries the whole
+  // address, password included.
+  const invalid = () => new Error("TEST_DATABASE_URL is not a valid connection address");
   let url: URL;
   try {
     url = new URL(serverUrl);
   } catch {
-    // A fresh error with no cause: the parser's own error carries the whole address,
-    // password included.
-    throw new Error("TEST_DATABASE_URL is not a valid connection address");
+    throw invalid();
+  }
+  if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") {
+    throw invalid();
   }
   for (const setting of url.searchParams.keys()) {
     if (!SAFE_ADDRESS_SETTINGS.has(setting)) {
@@ -74,6 +78,11 @@ export function testDatabaseUrl(serverUrl: string, name: string): string {
     }
   }
   url.pathname = `/${name}`;
+  // An address with no // after the scheme keeps its old path without complaint, and
+  // the driver would then read the database from it.
+  if (url.pathname !== `/${name}`) {
+    throw invalid();
+  }
   return url.href;
 }
 

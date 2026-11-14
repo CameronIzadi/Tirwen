@@ -870,3 +870,147 @@ describe("the token counts of a completed response", () => {
     expect(after.error + after.failures).not.toContain("Bearer");
   });
 });
+
+// Made up. The reviewer's name for a tool: something key-like, too long, ending in a NUL.
+const HOSTILE_NAME = `Bearer PLACEHOLDER-KEY|${"x".repeat(600)}\u0000`;
+
+describe("names, ids and roles in a completed response", () => {
+  async function refused(output: unknown[]): Promise<void> {
+    const { fn } = fakeFetch(() => completed(output));
+    const model = new OpenAIModel({ apiKey: DUMMY_KEY, fetch: fn });
+    const { said, error } = await whatItSays(model.respond(request));
+    expect(error.message).toBe(ITEM_ERROR);
+    expect(said).not.toContain("PLACEHOLDER-KEY");
+    expect(said).not.toContain("must not run");
+    expect(error.cause).toBeUndefined();
+  }
+
+  it("refuses a tool name that is not shaped like one", async () => {
+    for (const name of [
+      HOSTILE_NAME,
+      "   ",
+      "\u0000",
+      "reply_to_customer ",
+      "reply to customer",
+      "reply_to_customer\n",
+      "reply.to.customer",
+      "x".repeat(65),
+    ]) {
+      await refused([call({ name })]);
+      await refused([call({ status: "completed" }), call({ call_id: "d", name })]);
+    }
+  });
+
+  it("refuses a call id that is not shaped like one", async () => {
+    for (const id of [
+      "c\u0000",
+      "\u0000",
+      "call 1",
+      " ",
+      "call\t1",
+      "call\n",
+      "c\u00e9",
+      "c".repeat(201),
+    ]) {
+      await refused([call({ call_id: id })]);
+    }
+  });
+
+  it("takes a name and an id at the edge of what is allowed", async () => {
+    const name = `${"A-z_09".repeat(10)}abcd`;
+    const id = "~".repeat(200);
+    const { fn } = fakeFetch(() => completed([call({ name, call_id: id, arguments: "{}" })]));
+    const response = await new OpenAIModel({ apiKey: DUMMY_KEY, fetch: fn }).respond(request);
+    expect(name).toHaveLength(64);
+    expect(response.toolCalls).toEqual([{ id, name, arguments: "{}" }]);
+  });
+
+  it("refuses two calls that share an id", async () => {
+    await refused([call({}), call({})]);
+    await refused([call({}), { type: "reasoning" }, call({ arguments: "{}" })]);
+    const { fn } = fakeFetch(() => completed([call({}), call({ call_id: "d" })]));
+    const response = await new OpenAIModel({ apiKey: DUMMY_KEY, fetch: fn }).respond(request);
+    expect(response.toolCalls.map((one) => one.id)).toEqual(["c", "d"]);
+  });
+
+  it("refuses a message that is not the assistant's", async () => {
+    const message = (role: unknown): Json => ({
+      type: "message",
+      role,
+      content: [{ type: "output_text", text: "from a call that must not run" }],
+    });
+    for (const role of [
+      "user",
+      "system",
+      "developer",
+      "Assistant",
+      "assistant ",
+      "",
+      null,
+      7,
+      ["assistant"],
+    ]) {
+      await refused([message(role)]);
+    }
+    const { fn } = fakeFetch(() =>
+      completed([
+        { type: "message", role: "assistant", content: [{ type: "output_text", text: "Hi." }] },
+      ]),
+    );
+    const response = await new OpenAIModel({ apiKey: DUMMY_KEY, fetch: fn }).respond(request);
+    expect(response.text).toBe("Hi.");
+  });
+
+  it("sends her nothing through the whole app for any of these, and leaves the event failed", async () => {
+    const reply = (extra: Json) =>
+      call({ arguments: '{"text":"This must not be sent."}', ...extra });
+    const bodies: unknown[][] = [
+      [call({ name: HOSTILE_NAME })],
+      [call({ name: "\u0000" })],
+      [reply({}), reply({})],
+      [
+        {
+          type: "message",
+          role: "user",
+          content: [{ type: "output_text", text: "This must not be sent." }],
+        },
+      ],
+    ];
+    for (const output of bodies) {
+      // A second answer of nothing, as the reviewer's stub gave: only the first may matter.
+      let turn = 0;
+      const { fn } = fakeFetch(() => {
+        turn += 1;
+        return turn === 1 ? completed(output) : completed([]);
+      });
+      const metis = appOn(fn);
+      const after = await afterText(metis);
+      expect(turn).toBe(1);
+      expect(metis.fakes?.messaging.bodies()).toEqual([]);
+      expect(after.status).toBe("failed");
+      expect(after.error).toBe(ITEM_ERROR);
+      expect(after.error + after.failures).not.toContain("PLACEHOLDER-KEY");
+    }
+  });
+});
+
+describe("the size of a token count", () => {
+  it("takes a count of a thousand million and refuses anything above it", async () => {
+    const top = 1_000_000_000;
+    const { fn } = fakeFetch(() => completed([], { input_tokens: top, output_tokens: top }));
+    const response = await new OpenAIModel({ apiKey: DUMMY_KEY, fetch: fn }).respond(request);
+    expect(response.usage).toEqual({ inputTokens: top, outputTokens: top });
+
+    for (const usage of [
+      { input_tokens: top + 1 },
+      { output_tokens: top + 1 },
+      { input_tokens: Number.MAX_SAFE_INTEGER },
+      { input_tokens: 1, output_tokens: Number.MAX_SAFE_INTEGER },
+    ]) {
+      const refusing = fakeFetch(() => completed([call({})], usage));
+      const model = new OpenAIModel({ apiKey: DUMMY_KEY, fetch: refusing.fn });
+      const { error } = await whatItSays(model.respond(request));
+      expect(error.message).toBe(USAGE_ERROR);
+    }
+  });
+});

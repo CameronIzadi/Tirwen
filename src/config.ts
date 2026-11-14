@@ -106,6 +106,58 @@ const LINQ_TOGETHER = ["LINQ_API_KEY", "LINQ_WEBHOOK_SECRET", "LINQ_FROM_NUMBER"
 export type Config = z.infer<typeof Env>;
 
 /**
+ * A problem with the settings, in words written here that name settings and never hold a
+ * value. It is the one kind of error whose message an entry point prints, because the
+ * person starting the server has to be able to read it.
+ */
+export class SettingsError extends Error {
+  override name = "SettingsError";
+}
+
+/**
+ * What may be printed about an error that stopped the server or a script. A settings
+ * problem is shown in its own words. Anything else is shown as its class, plus the
+ * database's five-character code when it has one (42501 is "permission denied"). Never
+ * its message, its stack or its cause: a driver's error can quote the whole connection
+ * address, and a query's error carries the values it was writing.
+ */
+export function failureText(error: unknown): string {
+  if (error instanceof SettingsError) {
+    return error.message;
+  }
+  const kind = error instanceof Error ? error.constructor.name : typeof error;
+  let code: unknown;
+  // The first code found, from the error inwards. Bounded, in case causes form a ring.
+  let at: unknown = error;
+  for (let depth = 0; depth < 10 && at instanceof Error && code === undefined; depth += 1) {
+    code = (at as { code?: unknown }).code;
+    at = at.cause;
+  }
+  const shown = typeof code === "string" && /^[0-9A-Z]{5}$/.test(code) ? `, code ${code}` : "";
+  return `${/^\w{1,60}$/.test(kind) ? kind : "Error"}${shown}`;
+}
+
+/**
+ * Runs everything an entry point does, so that no error can leave the process with its
+ * own words. On failure it prints one line and ends the process with a non-zero code.
+ */
+export async function runEntryPoint(
+  what: string,
+  work: () => Promise<void>,
+  io: { error: (line: string) => void; exit: (code: number) => void } = {
+    error: console.error,
+    exit: (code: number) => process.exit(code),
+  },
+): Promise<void> {
+  try {
+    await work();
+  } catch (error: unknown) {
+    io.error(`${what} failed: ${failureText(error)}`);
+    io.exit(1);
+  }
+}
+
+/**
  * Reads settings from a file into the environment. The default is .env in the repository
  * root, found from this file's own place, which is one folder down both as src/config.ts
  * and as dist/config.js.
@@ -129,7 +181,9 @@ export function loadEnvFile(
     }
     // The path and the system's code only. The file holds keys, so nothing from inside it
     // may reach an error.
-    throw new Error(`could not read the settings file ${shown} (${code ?? "no error code"})`);
+    throw new SettingsError(
+      `could not read the settings file ${shown} (${code ?? "no error code"})`,
+    );
   }
   for (const [name, value] of Object.entries(values)) {
     if (value !== undefined && env[name] === undefined) {
@@ -145,7 +199,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     // Only the names. The parser's own error can repeat what it was given, and a setting's
     // value may be a key.
     const names = [...new Set(parsed.error.issues.map((issue) => String(issue.path[0])))];
-    throw new Error(`these settings are not valid: ${names.join(", ")}`);
+    throw new SettingsError(`these settings are not valid: ${names.join(", ")}`);
   }
   const config = parsed.data;
   for (const [modelSetting, effortSetting] of MODEL_EFFORT_PAIRS) {
@@ -154,7 +208,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     const accepted = Object.hasOwn(MODEL_EFFORTS, model) ? MODEL_EFFORTS[model] : undefined;
     if (accepted && !accepted.includes(config[effortSetting])) {
       // The model's name is shown only because it is one of the names in the table above.
-      throw new Error(
+      throw new SettingsError(
         `${effortSetting}: ${model} does not accept this effort. It accepts: ${accepted.join(", ")}`,
       );
     }
@@ -163,19 +217,27 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (linqMissing.length > 0 && linqMissing.length < LINQ_TOGETHER.length) {
     // Half a connection is worse than none: texts would go out with no way in, or come in
     // with no way to check who sent them.
-    throw new Error(`Linq needs all of its settings together. Missing: ${linqMissing.join(", ")}`);
+    throw new SettingsError(
+      `Linq needs all of its settings together. Missing: ${linqMissing.join(", ")}`,
+    );
   }
   if (config.LINQ_WEBHOOK_SECRET) {
     // Found at start. Otherwise every webhook would be turned away later, and Linq does
     // not retry a delivery that was refused for its signature.
-    decodeLinqSecret(config.LINQ_WEBHOOK_SECRET);
+    try {
+      decodeLinqSecret(config.LINQ_WEBHOOK_SECRET);
+    } catch {
+      throw new SettingsError(
+        "LINQ_WEBHOOK_SECRET must be whsec_ followed by base64 of at least 16 bytes, as Linq returned it",
+      );
+    }
   }
   if (config.METIS_ENV === "production") {
     const missing = (["DATABASE_URL", "METIS_VAULT_KEY", "OPENAI_API_KEY"] as const).filter(
       (name) => !config[name],
     );
     if (missing.length > 0) {
-      throw new Error(`production needs these settings: ${missing.join(", ")}`);
+      throw new SettingsError(`production needs these settings: ${missing.join(", ")}`);
     }
     if (config.QUEUE === "inngest") {
       // Without the event key no event can be sent, and without the signing key the SDK
@@ -185,7 +247,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         (name) => !config[name],
       );
       if (missingKeys.length > 0) {
-        throw new Error(
+        throw new SettingsError(
           `production with QUEUE=inngest needs these settings: ${missingKeys.join(", ")}`,
         );
       }

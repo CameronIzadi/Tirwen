@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createMetis } from "../src/app.js";
 import { FakeMessaging, FakeVoice } from "../src/channels/fake.js";
-import { loadConfig } from "../src/config.js";
+import { loadConfig, SettingsError } from "../src/config.js";
 import type { Database } from "../src/db/client.js";
 import { createWorkflows, EVENT_RECEIVED, RUN_FAILED } from "../src/workflows/inngest.js";
 import { freshDatabase } from "./helpers.js";
@@ -285,6 +285,19 @@ describe("the app with QUEUE=inngest", () => {
       expect(said).not.toContain(".invalid");
     },
   );
+
+  it("refuses as a settings problem, so the entry point prints the words", () => {
+    const config = loadConfig({ ...production, ...keys, QUEUE: "inngest" } as NodeJS.ProcessEnv);
+    // No real providers given.
+    expect(() => createMetis(config, { database })).toThrow(SettingsError);
+    vi.stubEnv("INNGEST_BASE_URL", "http://base-host.invalid/PRIVATE-B");
+    expect(() =>
+      createMetis(config, {
+        database,
+        adapters: { messaging: new FakeMessaging(), voice: new FakeVoice() },
+      }),
+    ).toThrow(SettingsError);
+  });
 
   it("starts in development with those settings, which a local dev server may need", async () => {
     vi.stubEnv("INNGEST_DEV", "http://127.0.0.1:8288");

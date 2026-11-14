@@ -8,7 +8,7 @@ import { Approvals } from "./approvals/service.js";
 import { FakeMessaging, FakeVoice } from "./channels/fake.js";
 import { LinqMessaging } from "./channels/linq.js";
 import type { Adapters } from "./channels/types.js";
-import type { Config } from "./config.js";
+import { type Config, SettingsError } from "./config.js";
 import { type Clock, systemClock } from "./core/clock.js";
 import { createDatabase, type Database, type Db } from "./db/client.js";
 import { Router } from "./events/router.js";
@@ -80,7 +80,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
   // No voice provider is connected yet. The stand-ins report success and do nothing, so
   // production must never fall back to one.
   if (!overrides.adapters && config.METIS_ENV === "production") {
-    throw new Error(
+    throw new SettingsError(
       linq
         ? "production needs a real voice provider, and none is connected yet (texting goes through Linq)"
         : "production needs real texting and voice providers, and none is connected yet",

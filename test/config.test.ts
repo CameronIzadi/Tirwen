@@ -2,7 +2,13 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { loadConfig, loadEnvFile } from "../src/config.js";
+import {
+  failureText,
+  loadConfig,
+  loadEnvFile,
+  runEntryPoint,
+  SettingsError,
+} from "../src/config.js";
 import { freshDatabase, testDatabaseUrl } from "./helpers.js";
 
 // Made up for these tests. They only look like keys.
@@ -178,6 +184,32 @@ describe("the address of a new test database", () => {
     );
   });
 
+  it("gives an address that reads back as the new database", () => {
+    for (const scheme of ["postgres", "postgresql"]) {
+      const made = new URL(
+        testDatabaseUrl(`${scheme}://u:PLACEHOLDER@db-host.invalid:5432/existing`, "metis_test_2"),
+      );
+      expect(made.pathname).toBe("/metis_test_2");
+      expect(made.hostname).toBe("db-host.invalid");
+      expect(made.username).toBe("u");
+    }
+  });
+
+  // new URL accepts each of these, and the driver would read a database out of it.
+  it.each([
+    "x:u:PLACEHOLDER@db-host.invalid/existing_database",
+    "postgres:u:PLACEHOLDER@db-host.invalid/existing_database",
+    "mailto:u:PLACEHOLDER@db-host.invalid/existing_database",
+    "file://u:PLACEHOLDER@db-host.invalid/existing_database",
+    "https://u:PLACEHOLDER@db-host.invalid/existing_database",
+  ])("refuses the oddly formed address %s without showing it", (address) => {
+    const said = whatItSays(() => testDatabaseUrl(address, "metis_test_1"));
+    expect(said).toContain("TEST_DATABASE_URL is not a valid connection address");
+    for (const part of ["PLACEHOLDER", "db-host", "existing_database"]) {
+      expect(said).not.toContain(part);
+    }
+  });
+
   it("keeps a setting the driver uses for the connection itself", () => {
     expect(testDatabaseUrl(`${SERVER}?sslmode=require`, "metis_test_1")).toBe(
       "postgres://review_user:DUMMY_PASSWORD@db-host.invalid:5432/metis_test_1?sslmode=require",
@@ -203,24 +235,203 @@ describe("the address of a new test database", () => {
   });
 });
 
-describe("what the server and the migration script print", () => {
-  it("never hands an error object to the console, and lets none escape", () => {
+describe("what an entry point prints when it fails", () => {
+  const ADDRESS = "postgres://u:PLACEHOLDER@host/db";
+
+  function recorded() {
+    const lines: string[] = [];
+    const exits: number[] = [];
+    return {
+      lines,
+      exits,
+      io: { error: (line: string) => lines.push(line), exit: (code: number) => exits.push(code) },
+    };
+  }
+
+  it("shows a settings problem in its own words", async () => {
+    const seen = recorded();
+    await runEntryPoint(
+      "The migration",
+      async () => {
+        loadConfig(env({ METIS_ENV: "production" }));
+      },
+      seen.io,
+    );
+    expect(seen.lines).toEqual([
+      "The migration failed: production needs these settings: DATABASE_URL, METIS_VAULT_KEY, OPENAI_API_KEY",
+    ]);
+    expect(seen.exits).toEqual([1]);
+  });
+
+  it("shows only the class of any other error", async () => {
+    const seen = recorded();
+    await runEntryPoint(
+      "Starting the server",
+      async () => {
+        throw new TypeError(`channel_binding ${ADDRESS} is not supported`);
+      },
+      seen.io,
+    );
+    expect(seen.lines).toEqual(["Starting the server failed: TypeError"]);
+    expect(seen.exits).toEqual([1]);
+  });
+
+  it("adds the database's code when the error or what it wraps has one", () => {
+    const inner = Object.assign(new Error(`permission denied for ${ADDRESS}`), { code: "42501" });
+    const outer = new Error(`Failed query: insert ${ADDRESS}`, { cause: inner });
+    expect(failureText(outer)).toBe("Error, code 42501");
+    expect(failureText(inner)).toBe("Error, code 42501");
+  });
+
+  it("leaves out a code that is not five capitals or digits", () => {
+    for (const code of ["ECONNREFUSED", "4250", "42501 x", ADDRESS, 42501, "abcde"]) {
+      const error = Object.assign(new Error("failed"), { code });
+      expect(failureText(error)).toBe("Error");
+    }
+  });
+
+  it("never shows the message, the stack or the cause, whatever was thrown", () => {
+    class Odd extends Error {}
+    Object.defineProperty(Odd, "name", { value: `Odd ${ADDRESS}` });
+    const thrown: unknown[] = [
+      new Error(ADDRESS, { cause: new Error(ADDRESS) }),
+      new Odd(ADDRESS),
+      ADDRESS,
+      { message: ADDRESS, code: ADDRESS },
+      undefined,
+    ];
+    for (const error of thrown) {
+      expect(failureText(error)).not.toContain("PLACEHOLDER");
+      expect(failureText(error)).toMatch(/^\w{1,60}$/);
+    }
+  });
+
+  it("is a SettingsError for every refusal the settings make", () => {
+    const refusals = [
+      () => loadConfig(env({ PORT: "x" })),
+      () => loadConfig(env({ METIS_ENV: "production" })),
+      () => loadConfig(env({ MODEL_MAIN_EFFORT: "none" })),
+      () => loadConfig(env({ LINQ_API_KEY: "k" })),
+      () =>
+        loadConfig(
+          env({
+            LINQ_API_KEY: "k",
+            LINQ_FROM_NUMBER: "+15550100000",
+            LINQ_WEBHOOK_SECRET: "short",
+          }),
+        ),
+      () => loadEnvFile(folder, env({})),
+    ];
+    for (const refusal of refusals) {
+      expect(refusal).toThrow(SettingsError);
+    }
+  });
+
+  it("prints nothing and does not exit when the work succeeds", async () => {
+    const seen = recorded();
+    await runEntryPoint("Anything", async () => {}, seen.io);
+    expect(seen.lines).toEqual([]);
+    expect(seen.exits).toEqual([]);
+  });
+});
+
+describe("the migration script, run with a stand-in database", () => {
+  /** Runs src/db/migrate.ts once and reports what it printed and how it ended. */
+  async function migrateWith(database: { migrate(): Promise<void>; close(): Promise<void> }) {
+    vi.resetModules();
+    vi.doMock("../src/db/client.js", () => ({ createDatabase: () => database }));
+    vi.doMock("../src/config.js", async (original) => ({
+      ...(await original<typeof import("../src/config.js")>()),
+      // A developer's .env must not reach a test.
+      loadEnvFile: () => "missing",
+    }));
+    vi.stubEnv("METIS_ENV", "test");
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const logs = vi.spyOn(console, "log").mockImplementation(() => {});
+    const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+    try {
+      await import("../src/db/migrate.js");
+      return {
+        errors: errors.mock.calls.map((call) => call.join(" ")),
+        logs: logs.mock.calls.map((call) => call.join(" ")),
+        exits: exit.mock.calls.map((call) => call[0]),
+      };
+    } finally {
+      vi.doUnmock("../src/db/client.js");
+      vi.doUnmock("../src/config.js");
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  }
+
+  it("says the migrations were applied only after the database closed", async () => {
+    const order: string[] = [];
+    const ran = await migrateWith({
+      migrate: async () => void order.push("migrate"),
+      close: async () => void order.push("close"),
+    });
+    expect(order).toEqual(["migrate", "close"]);
+    expect(ran).toEqual({ errors: [], logs: ["Migrations applied."], exits: [] });
+  });
+
+  it("fails when the database will not close after a migration that worked", async () => {
+    const ran = await migrateWith({
+      migrate: async () => {},
+      close: async () => {
+        throw new Error("could not flush postgres://u:PLACEHOLDER@host/db");
+      },
+    });
+    expect(ran).toEqual({ errors: ["The migration failed: Error"], logs: [], exits: [1] });
+  });
+
+  it("reports a failed migration by class and code, and still closes the database", async () => {
+    let closed = 0;
+    const ran = await migrateWith({
+      migrate: async () => {
+        throw Object.assign(new Error("denied on postgres://u:PLACEHOLDER@host/db"), {
+          code: "42501",
+        });
+      },
+      close: async () => {
+        closed += 1;
+        throw new Error("close failed too");
+      },
+    });
+    expect(closed).toBe(1);
+    expect(ran).toEqual({
+      errors: ["The migration failed: Error, code 42501"],
+      logs: [],
+      exits: [1],
+    });
+  });
+});
+
+describe("the structure of the two entry files", () => {
+  it("is imports and one runEntryPoint call, with no error object given to the console (source text only)", () => {
     const root = new URL("../", import.meta.url);
     for (const path of ["src/server.ts", "src/db/migrate.ts"]) {
       const text = readFileSync(new URL(path, root), "utf8");
-      // What each console call is given, with the plain strings taken out. A template
-      // stays, so that an error placed inside one is seen too.
+      // Top-level lines are the ones that are not indented, comments and blanks aside.
+      const top = text
+        .split(/\r?\n/)
+        .filter((line) => /^\S/.test(line) && !line.startsWith("//"))
+        .filter((line) => !/^import .* from "[^"]+";$/.test(line));
+      expect(top).toHaveLength(2);
+      expect(top[0]).toMatch(/^await runEntryPoint\("[^"]+", async \(\) => \{$/);
+      expect(top[1]).toBe("});");
+      // What each console call is given, with the plain strings and the one allowed
+      // use of an error taken out. A template stays, so an error inside one is seen.
       const calls = text.match(/console\.\w+\([^;]*\);/g) ?? [];
       expect(calls.length).toBeGreaterThan(0);
       for (const call of calls) {
-        const given = call.replace(/^console\.\w+/, "").replace(/"[^"]*"/g, "");
+        const given = call
+          .replace(/^console\.\w+/, "")
+          .replace(/"[^"]*"/g, "")
+          .replaceAll("failureText(error)", "");
         expect(given).not.toMatch(/\b(?:error|err|cause|reason)\b/);
       }
       expect(text).not.toMatch(/\.(?:message|stack)\b/);
     }
-    const migrate = readFileSync(new URL("src/db/migrate.ts", root), "utf8");
-    expect(migrate).toMatch(/try \{\s*await database\.migrate\(\);\s*\} catch/);
-    expect(migrate).toContain("process.exit(1)");
   });
 });
 
