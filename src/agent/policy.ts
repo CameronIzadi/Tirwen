@@ -81,7 +81,8 @@ const PHONE_GAP =
 const MARKS_BEFORE = /[/:$\u20ac\u00a3]/;
 const MARKS_AFTER = /[/:$\u20ac\u00a3]/;
 const COLON_OR_SLASH = /[/:]/;
-const SLASH_GAP = /^[ \u00a0]?\/[ \u00a0]?$/;
+// The brackets round an area code may stand against the slash: "(30) / 415", "30 / (415)".
+const SLASH_GAP = /^[ \u00a0]?\)?[ \u00a0]?\/[ \u00a0]?\(?$/;
 const DIGIT = /\d/;
 /**
  * Any currency sign against the digits, or one space away from them. A sign one space away
