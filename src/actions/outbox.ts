@@ -1,5 +1,5 @@
 import { and, eq, gt, gte, inArray, isNull, lt } from "drizzle-orm";
-import { allowMessageToCustomer, type Grant } from "../agent/policy.js";
+import { allowMessageToCustomer, type Grant, OFFER_LIFE_MS } from "../agent/policy.js";
 import { cleanClientName } from "../booking/clean.js";
 import type { BookingDesk } from "../booking/desk.js";
 import { bookedText, bookingNoticeText, type SlotWords } from "../booking/wording.js";
@@ -122,8 +122,6 @@ const STALE_APPROVED_MS = 6 * 60 * 60_000;
 const STALE_REASON = "it waited too long to be sent";
 /** How long a provider may take to answer one request. */
 const PROVIDER_TIMEOUT_MS = 60_000;
-/** How long an offer can be booked after she was shown it, unless its time comes first. */
-export const OFFER_LIFE_MS = 24 * 60 * 60_000;
 
 /** The words about one booking, read from its stored payload. Undefined if it cannot be read. */
 function bookingWords(action: ActionRow): SlotWords | undefined {

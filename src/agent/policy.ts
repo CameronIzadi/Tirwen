@@ -313,6 +313,9 @@ export function decidePayment(input: {
   return { decision: "needs_approval", reason: "anything that costs money needs her approval" };
 }
 
+/** How long an offer can be booked after she was shown it, unless its time comes first. */
+export const OFFER_LIFE_MS = 24 * 60 * 60_000;
+
 /** What the reader of her words needs to know about one offer she was shown. */
 export interface OfferFacts {
   id: string;
@@ -404,6 +407,10 @@ const REFUSING_WORDS = new Set([
   "unsure",
   "idk",
   "hmm",
+  // What is left of "can't", "won't", "isn't" and every other n't once the apostrophe is
+  // gone, so that none of them can hide inside a name.
+  "t",
+  "cannot",
 ]);
 
 /** Stands in the list of her words where she wrote a comma or ended a sentence. No name holds it. */
@@ -423,10 +430,11 @@ const PLAIN_CHARACTERS = /^(?:[A-Za-z0-9 .,!'\u2019-]|(?<=[0-9]):(?=[0-9]))*$/;
 
 /**
  * Where her message is cut before names and times are looked for: at every comma, full
- * stop and exclamation mark, and at a hyphen unless it joins two letters ("Dana-Lee" is one
- * name, "Dana - Lee" and "11-15" are two things).
+ * stop and exclamation mark, and at a hyphen or an apostrophe unless it joins two letters
+ * ("Dana-Lee" and "I'll" are one word each; "Dana - Lee", "11-15" and 'Dana' 'Lee' in
+ * quotation marks are two things).
  */
-const BREAKS = /[,.!]|(?<![A-Za-z])-|-(?![A-Za-z])/;
+const BREAKS = /[,.!]|(?<![A-Za-z])[-'\u2019]|[-'\u2019](?![A-Za-z])/;
 
 /** The characters a name may hold if it is to be looked for in her words. */
 const NAME_CHARACTERS = /^[A-Za-z0-9 '&.,()/+-]*$/;
@@ -472,6 +480,24 @@ const SHORT_FORMS = new Map<string, readonly string[]>([
   ["october", ["oct"]],
   ["november", ["nov"]],
   ["december", ["dec"]],
+]);
+
+/** Words for a day, a month or a time of day. A name that holds one is never matched. */
+const CALENDAR_WORDS = new Set([
+  "am",
+  "pm",
+  "noon",
+  "midnight",
+  "morning",
+  "afternoon",
+  "evening",
+  "night",
+  "today",
+  "tomorrow",
+  "tonight",
+  "may",
+  ...SHORT_FORMS.keys(),
+  ...[...SHORT_FORMS.values()].flat(),
 ]);
 
 /**
@@ -546,6 +572,10 @@ function wordsToLookFor(name: string | null): string[] | undefined {
   }
   const words = normalised.split(" ");
   if (words.some((word) => /[0-9]/.test(word))) {
+    return undefined;
+  }
+  // "Dana May" would swallow the month out of "Dana, May 14th".
+  if (words.some((word) => CALENDAR_WORDS.has(word))) {
     return undefined;
   }
   return words.some((word) => !COMMON_WORDS.has(word)) ? words : undefined;
@@ -838,12 +868,25 @@ export function readHerPick(herAnswer: string, offers: readonly OfferFacts[]): s
   for (const phrase of timePhrases(candidate).sort((a, b) => longerFirst(a.words, b.words))) {
     claim(tokens, used, phrase.words, phrase.after, true);
   }
-  // "book" joins only as the first word: "book Luna with Dana". Further in it is a
-  // thing ("I want the book on Luna"), not a request.
-  const plainChoice = tokens.every(
-    (token, i) =>
-      used[i] || token === BREAK || (JOINING_WORDS.has(token) && (token !== "book" || i === 0)),
-  );
+  // Three joining words can also be things: "the book on Luna", "the take on Luna".
+  // "book" joins only as the first word, "take" only in "I'll take" and "want" only in
+  // "I want".
+  const joins = (token: string, i: number): boolean => {
+    if (!JOINING_WORDS.has(token)) {
+      return false;
+    }
+    if (token === "book") {
+      return i === 0;
+    }
+    if (token === "take") {
+      return tokens[i - 1] === "ll";
+    }
+    if (token === "want") {
+      return tokens[i - 1] === "i";
+    }
+    return true;
+  };
+  const plainChoice = tokens.every((token, i) => used[i] || token === BREAK || joins(token, i));
   return plainChoice ? candidate.id : undefined;
 }
 
@@ -905,7 +948,14 @@ export function decideBooking(input: {
       "the text that showed her these times is not recorded as sent, so she may not have seen them. Look for open times again",
     );
   }
-  if (!(instant(input.now) < instant(offer.expiresAt))) {
+  // The stored end of its life is not taken on trust: an offer never outlasts its own
+  // start, or the day after it was shown.
+  const ends = Math.min(
+    instant(offer.expiresAt),
+    instant(offer.startsAt),
+    instant(offer.shownAt) + OFFER_LIFE_MS,
+  );
+  if (!(instant(input.now) < ends)) {
     return deny("that offer has expired. Look for open times again");
   }
   // A message from before the options text cannot be an answer to it. Both orders are
@@ -915,12 +965,13 @@ export function decideBooking(input: {
     !place(input.herMessageSeq) ||
     !(input.herMessageSeq > offer.shownSeq) ||
     // Strictly after. A message that arrived in the same instant the text was sent
-    // cannot be an answer to it.
-    !(instant(input.herMessageAt) > instant(offer.shownAt))
+    // cannot be an answer to it. And not from the future.
+    !(instant(input.herMessageAt) > instant(offer.shownAt)) ||
+    !(instant(input.herMessageAt) <= instant(input.now))
   ) {
     return deny("she has not answered since these times were shown. Wait for her reply");
   }
-  if (!(offer.depositCents >= 0) || !(offer.cancellationFeeCents >= 0)) {
+  if (!place(offer.depositCents) || !place(offer.cancellationFeeCents)) {
     return deny("what this time costs could not be read, so it is not booked");
   }
   if (offer.depositCents > 0) {
@@ -929,7 +980,10 @@ export function decideBooking(input: {
     );
   }
   // A name is something with a letter in it. A space that cannot be seen is not a name.
-  if (typeof input.herName !== "string" || !/\p{L}/u.test(input.herName)) {
+  if (
+    typeof input.herName !== "string" ||
+    !/\p{L}/u.test(input.herName.replace(/\p{Default_Ignorable_Code_Point}/gu, ""))
+  ) {
     return deny(
       "her name is not known, and the business needs it. Ask her name, save it with update_card under the field name, then book",
     );
@@ -971,8 +1025,13 @@ export function decideBooking(input: {
   if (
     listed.length !== 1 ||
     same === undefined ||
+    same.optionNumber !== offer.optionNumber ||
     same.connectedBusinessId !== offer.connectedBusinessId ||
+    same.businessName !== offer.businessName ||
+    same.businessAlsoCalled !== offer.businessAlsoCalled ||
     same.staffName !== offer.staffName ||
+    same.serviceName !== offer.serviceName ||
+    same.timezone !== offer.timezone ||
     instant(same.startsAt) !== instant(offer.startsAt)
   ) {
     return {

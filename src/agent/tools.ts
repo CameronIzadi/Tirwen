@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, gt, inArray, isNull, or } from "drizzle-orm";
 import { z } from "zod";
-import { type ActionRow, OFFER_LIFE_MS, type Outbox } from "../actions/outbox.js";
+import type { ActionRow, Outbox } from "../actions/outbox.js";
 import {
   BookingPayload,
   CallPayload,
@@ -55,6 +55,7 @@ import {
   type Earlier,
   groundInHerWords,
   normaliseName,
+  OFFER_LIFE_MS,
 } from "./policy.js";
 
 /** What a tool gets. Note what is missing: no tool can name a customer. The scope is fixed by code. */

@@ -6,7 +6,7 @@
 // Line breaks, control characters and invisible format characters (zero-width and
 // direction overrides among them), plus every kind of space, so that all of them split
 // words the same way an ordinary space does.
-const BREAKS = /[\p{Cc}\p{Cf}\p{Z}]/gu;
+const BREAKS = /[\p{Cc}\p{Cf}\p{Z}\p{Default_Ignorable_Code_Point}]/gu;
 const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 // A name needs letters, digits and a little punctuation. Braces, brackets, quotes, colons
 // and the rest are what links, markup and secret placeholders are made of.

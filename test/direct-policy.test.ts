@@ -5,6 +5,7 @@ import {
   type OfferFacts,
   readHerPick,
 } from "../src/agent/policy.js";
+import { cleanClientName } from "../src/booking/clean.js";
 
 const NEW_YORK = "America/New_York";
 /** Saturday, 14 November 2026 at 11:00 AM in New York, which is five hours behind UTC then. */
@@ -1190,6 +1191,130 @@ describe("what the second probe of the reader found", () => {
     const shortened = [offer(1, "Luna Park Spa", "Dana", { businessAlsoCalled: "Luna Park" })];
     expect(pick("Luna Park with Dana", shortened)).toBe("offer-1");
     expect(pick("Skip Luna", [offer(1, "Skip Luna", "Dana")])).toBeUndefined();
+  });
+});
+
+describe("what the confirming round on the reader found", () => {
+  it("never matches a name that holds a day, a month or a time word", () => {
+    const three = [
+      offer(1, "Luna Salon", "Dana", { businessAlsoCalled: "Luna" }),
+      offer(2, "Luna Salon", "Dana May", { businessAlsoCalled: "Luna" }),
+      offer(3, "Studio Nine", "Jo"),
+    ];
+    // She may mean Dana, in May. Neither Dana nor Dana May is picked.
+    expect(pick("I'll take Luna with Dana May 14th", three)).toBeUndefined();
+    expect(pick("Luna with Dana May", three)).toBeUndefined();
+    expect(pick("2", three)).toBe("offer-2");
+    const april = [offer(1, "Halo Nails", "April"), offer(2, "Halo Nails", "Kim")];
+    expect(pick("Halo Nails with April", april)).toBeUndefined();
+    expect(pick("Halo Nails with Kim", april)).toBe("offer-2");
+  });
+
+  it("does not join two names she put in quotation marks", () => {
+    const three = [
+      offer(1, "Luna Salon", "Dana", { businessAlsoCalled: "Luna" }),
+      offer(2, "Luna Salon", "Lee", { businessAlsoCalled: "Luna" }),
+      offer(3, "Luna Salon", "Dana Lee", { businessAlsoCalled: "Luna" }),
+    ];
+    const curly = String.fromCodePoint(0x2019);
+    expect(pick("Luna with 'Dana' 'Lee'", three)).toBeUndefined();
+    expect(pick(`Luna with ${curly}Dana${curly} ${curly}Lee${curly}`, three)).toBeUndefined();
+    expect(pick("Luna with 'Dana Lee'", three)).toBe("offer-3");
+    expect(pick("I'll take Luna with Dana Lee", three)).toBe("offer-3");
+  });
+
+  it("takes take and want as joining words only in I'll take and I want", () => {
+    expect(pick("the take on Luna")).toBeUndefined();
+    expect(pick("I want the take on Luna")).toBeUndefined();
+    expect(pick("the want on Luna")).toBeUndefined();
+    expect(pick("I'll take Luna")).toBe("offer-1");
+    expect(pick("I want Luna with Dana")).toBe("offer-1");
+  });
+
+  it("does not let cannot or any n't hide inside a place's name", () => {
+    for (const name of [
+      "I Can't Book Luna",
+      "I Won't Book Luna",
+      "I Cannot Book Luna",
+      "Isn't Luna",
+    ]) {
+      const named = [offer(1, name, "Dana"), offer(2, "Studio Nine", "Jo")];
+      expect(pick(name, named), name).toBeUndefined();
+      expect(pick("1", named), name).toBe("offer-1");
+    }
+  });
+});
+
+describe("what the confirming round on the decision found", () => {
+  const now = new Date("2026-11-14T15:00:00.000Z");
+  const facts: BookingFacts = {
+    ...(shown[0] as OfferFacts),
+    depositCents: 0,
+    cancellationFeeCents: 0,
+    expiresAt: new Date("2026-11-14T16:00:00.000Z"),
+    retiredAt: null,
+    shownSeq: 10,
+    shownAt: new Date("2026-11-14T14:00:00.000Z"),
+  };
+  const good = {
+    trust: "customer" as const,
+    offer: facts,
+    shownWith: shown,
+    textStatus: "sent" as const,
+    herMessageSeq: 11,
+    herMessageAt: now,
+    herAnswer: "1",
+    herName: "Ava",
+    herPhone: "+15550100123",
+    now,
+    earlier: "none" as const,
+  };
+  const decide = (change: Record<string, unknown>) =>
+    decideBooking({ ...good, ...change } as unknown as Parameters<typeof decideBooking>[0]);
+
+  it("allows the well-formed case", () => {
+    expect(decide({}).decision).toBe("allow");
+  });
+
+  it("refuses a name that is only letters nobody can see", () => {
+    for (const point of [0x3164, 0x115f, 0x1160, 0xffa0]) {
+      const herName = String.fromCodePoint(point);
+      expect(decide({ herName }).decision, point.toString(16)).toBe("deny");
+      expect(cleanClientName(herName), point.toString(16)).toBe("");
+    }
+    expect(decide({ herName: String.fromCodePoint(0x738b, 0x82b3) }).decision).toBe("allow");
+  });
+
+  it("refuses money that is not a whole number it can read", () => {
+    for (const value of [null, false, "", " ", "0", [], 0.5, Number.POSITIVE_INFINITY]) {
+      expect(decide({ offer: { ...facts, depositCents: value } }).decision).toBe("deny");
+      expect(decide({ offer: { ...facts, cancellationFeeCents: value } }).decision).toBe("deny");
+    }
+  });
+
+  it("needs her tap when the listed record differs in anything the reader uses", () => {
+    const listed = shown[0] as OfferFacts;
+    for (const change of [
+      { optionNumber: 2 },
+      { serviceName: "Color" },
+      { timezone: "America/Los_Angeles" },
+      { businessName: "Luna Salon Two" },
+      { businessAlsoCalled: null },
+    ]) {
+      const verdict = decide({ shownWith: [{ ...listed, ...change }], herAnswer: "1" });
+      expect(verdict.decision, JSON.stringify(change)).toBe("needs_approval");
+    }
+  });
+
+  it("works out the end of an offer's life again, and trusts no stored end past it", () => {
+    // Its time has started, though the stored end is still ahead.
+    const started = { ...facts, startsAt: new Date("2026-11-14T14:59:59.999Z") };
+    expect(decide({ offer: started, shownWith: [started] }).decision).toBe("deny");
+    // Shown more than a day ago.
+    const old = { ...facts, shownAt: new Date("2026-11-12T14:00:00.000Z") };
+    expect(decide({ offer: old }).decision).toBe("deny");
+    // An answer from the future.
+    expect(decide({ herMessageAt: new Date("2099-01-01T00:00:00.000Z") }).decision).toBe("deny");
   });
 });
 
