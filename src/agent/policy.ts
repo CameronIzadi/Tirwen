@@ -758,7 +758,7 @@ export function readHerPick(herAnswer: string, offers: readonly OfferFacts[]): s
     // Compatibility forms are folded first, so a place whose name is a full-width "2"
     // counts as a place called 2.
     const looksLikeAnOption = (name: string | null) => {
-      const folded = name?.normalize("NFKC") ?? "";
+      const folded = (name ?? "").normalize("NFKD").replace(/\p{M}/gu, "");
       return OPTION_ALONE.test(folded.trim()) || OPTION_ALONE.test(normaliseName(folded));
     };
     if (
@@ -854,14 +854,15 @@ export function readHerPick(herAnswer: string, offers: readonly OfferFacts[]): s
   // "Dana" and "Dana Please", "Dana K" and "Dana M". Every name counts here, including
   // the ones that are never matched, because "Dana Sun" is still what she may have
   // written. Which Dana she means is then for a number or a tap to say.
+  // A name is read here in every way it may be written, so "Dana" and a "Dana Sun" stored
+  // with an accent or in wide letters share the word "dana" as surely as plain ones do.
   const wordsOfPeople = new Map<string, string>();
   for (const offer of offers) {
-    const name = normaliseName(offer.staffName);
-    for (const word of name.split(" ")) {
-      if ((wordsOfPeople.get(word) ?? name) !== name) {
+    for (const word of waysToWrite(offer.staffName).flat()) {
+      if ((wordsOfPeople.get(word) ?? offer.staffName) !== offer.staffName) {
         return undefined;
       }
-      wordsOfPeople.set(word, name);
+      wordsOfPeople.set(word, offer.staffName);
     }
   }
 
@@ -913,6 +914,18 @@ export function readHerPick(herAnswer: string, offers: readonly OfferFacts[]): s
   }
   const candidate = candidates.length === 1 ? candidates[0] : undefined;
   if (!candidate) {
+    return undefined;
+  }
+  // Another person on the list whom her words name, in any way that name may be written,
+  // stops the pick, even if that name can never be matched for a pick itself: with a
+  // stylist elsewhere called "Sat" with an accent, "Luna Sat" may be about that person.
+  if (
+    offers.some(
+      (offer) =>
+        offer.staffName !== candidate.staffName &&
+        waysToWrite(offer.staffName).some((words) => runsOf(unbroken, words).length > 0),
+    )
+  ) {
     return undefined;
   }
 

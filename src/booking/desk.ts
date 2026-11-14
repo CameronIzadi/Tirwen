@@ -94,11 +94,23 @@ export class BookingDesk {
     }
   }
 
+  /**
+   * What to look for in a platform's answer: each secret as it is, and as the cleaner
+   * would leave it, so that a credential is recognised in a name after cleaning as well
+   * as before.
+   */
+  private secretsToLookFor(business: ConnectedBusinessRow): string[] {
+    return this.secretsFor(business).flatMap((secret) => {
+      const cleaned = cleanLabel(secret, secret.length);
+      return cleaned !== "" && cleaned !== secret ? [secret, cleaned] : [secret];
+    });
+  }
+
   async services(business: ConnectedBusinessRow): Promise<OfferedService[]> {
     const found = await this.read(business, (adapter, connection) =>
       adapter.listServices(connection),
     );
-    const secrets = this.secretsFor(business);
+    const secrets = this.secretsToLookFor(business);
     const services: OfferedService[] = [];
     for (const raw of Array.isArray(found) ? found : []) {
       if (services.length >= MOST_RETURNED) {
@@ -120,7 +132,13 @@ export class BookingDesk {
       ) {
         continue;
       }
-      services.push({ serviceId, name, durationMinutes, priceCents });
+      // Checked again as it will be stored: closing up two spaces can make a credential
+      // appear that the raw answer did not hold.
+      const service = { serviceId, name, durationMinutes, priceCents };
+      if (holdsSecret(service, secrets)) {
+        continue;
+      }
+      services.push(service);
     }
     return services;
   }
@@ -129,7 +147,7 @@ export class BookingDesk {
     const found = await this.read(business, (adapter, connection) =>
       adapter.openTimes(connection, query),
     );
-    const secrets = this.secretsFor(business);
+    const secrets = this.secretsToLookFor(business);
     const slots: OpenSlot[] = [];
     for (const raw of Array.isArray(found) ? found : []) {
       if (slots.length >= MOST_RETURNED) {
@@ -162,6 +180,10 @@ export class BookingDesk {
         !isMoney(terms.depositCents) ||
         !isMoney(terms.cancellationFeeCents)
       ) {
+        continue;
+      }
+      // Checked again as it will be stored, for the same reason as a service.
+      if (holdsSecret({ serviceId, serviceName, staffId, staffName }, secrets)) {
         continue;
       }
       slots.push({
@@ -208,7 +230,7 @@ export class BookingDesk {
     const providerRef = cleanRef(result?.providerRef, MOST_REF);
     // A reference with the business's credentials in it is not kept either. The platform
     // may well have booked, so this too is an unknown outcome and not a refusal.
-    if (providerRef === undefined || holdsSecret(providerRef, this.secretsFor(business))) {
+    if (providerRef === undefined || holdsSecret(providerRef, this.secretsToLookFor(business))) {
       // The platform answered, but not with a booking we can point at. Whether it booked
       // is not known, so this is an ordinary error: the outcome is unknown, she is told to
       // check, and nothing is tried again. It is never reported to her as booked.

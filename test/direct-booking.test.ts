@@ -2769,3 +2769,217 @@ describe("what the confirming check of the final flow review found", () => {
     expect(JSON.stringify([await offersOf(scope), h.messaging.bodies(phone)])).not.toContain("qzx");
   });
 });
+
+// Each test here is one finding of the review of the merged code (see docs/reviews.md),
+// reproduced before it was fixed.
+describe("what the review of the merged code found", () => {
+  const db = useDatabase();
+  const knows = (h: Harness) => whatTheModelKnows(h.model.requests.at(-1) as never);
+
+  /** The texting stand-in fails a text that starts with these words, this many times. */
+  function failing(h: Harness, start: string, times: number): () => void {
+    const send = h.messaging.send.bind(h.messaging);
+    let left = times;
+    h.messaging.send = async (message, key) => {
+      const fails = message.body.startsWith(start) && left > 0;
+      if (fails) {
+        left -= 1;
+        h.messaging.mode = "refuse";
+      }
+      try {
+        return await send(message, key);
+      } finally {
+        if (fails) {
+          h.messaging.mode = "ok";
+        }
+      }
+    };
+    return () => {
+      h.messaging.send = send;
+    };
+  }
+
+  /** She is booked at Luna and both tries at telling her have clearly failed. */
+  async function bookedAndUntold(turns: Record<string, Turn>) {
+    const started = await start(db(), { [ASK]: look(), "1": bookOption(1), ...turns });
+    await started.h.text(started.phone, ASK);
+    const restore = failing(started.h, "Booked.", Number.POSITIVE_INFINITY);
+    await started.h.text(started.phone, "1");
+    restore();
+    expect(started.calendar.bookings).toHaveLength(1);
+    return started;
+  }
+
+  it("still finds an old untold result behind five thousand older bookings that went well", async () => {
+    const { h, phone, scope } = await bookedAndUntold({ hello: () => undefined });
+    // Five thousand bookings from before, each told. They are written as the owner: a run
+    // may not set when a row was made.
+    const before = new Date(h.clock.now().getTime() - 86_400_000);
+    for (let chunk = 0; chunk < 10; chunk += 1) {
+      const bookings = Array.from({ length: 500 }, (_, n) => ({
+        id: crypto.randomUUID(),
+        customerId: scope.customerId,
+        kind: "booking.make" as const,
+        idempotencyKey: `old-booking-${chunk}-${n}-${phone}`,
+        payload: {},
+        status: "sent" as const,
+        policyReason: "an old booking, for the test",
+        createdAt: before,
+        updatedAt: before,
+      }));
+      await systemRun(h.metis.db, async (tx) => {
+        await tx.insert(actions).values(bookings);
+        await tx.insert(actions).values(
+          bookings.map((booking, n) => ({
+            customerId: scope.customerId,
+            kind: "message.send" as const,
+            idempotencyKey: `old-text-${chunk}-${n}-${phone}`,
+            payload: { body: `Booked. Old ${chunk} ${n}.`, notice: true, about: booking.id },
+            status: "sent" as const,
+            policyReason: "its confirmation, for the test",
+            createdAt: before,
+            updatedAt: before,
+          })),
+        );
+      });
+    }
+
+    h.clock.advanceMinutes(3 * 24 * 60);
+    await h.text(phone, "hello");
+    expect(h.messaging.bodies(phone).at(-1)).toBe(BOOKED_LUNA);
+    expect(knows(h).booking_results_she_has_not_been_told).toEqual([]);
+  }, 120_000);
+
+  it("does not let the model send a result again in the run in which code has just sent it, and still answers her", async () => {
+    const { h, phone } = await bookedAndUntold({
+      hello: (_request, outputs) => {
+        if (outputs.length === 0) {
+          return [call("reply_to_customer", { text: `Sorry for the delay. ${BOOKED_LUNA}` })];
+        }
+        return outputs.length === 1
+          ? [call("reply_to_customer", { text: "Hi there." })]
+          : undefined;
+      },
+    });
+    // The provider delivers code's resend and then fails to say so.
+    const send = h.messaging.send.bind(h.messaging);
+    let lost = false;
+    h.messaging.send = async (message, key) => {
+      const result = await send(message, key);
+      if (!lost && message.body === BOOKED_LUNA) {
+        lost = true;
+        throw new Error("the acknowledgement was lost");
+      }
+      return result;
+    };
+    const before = h.messaging.sent.length;
+    await h.text(phone, "hello");
+
+    const delivered = h.messaging.sent.slice(before).map((entry) => entry.message.body);
+    expect(delivered.filter((body) => body.includes(BOOKED_LUNA))).toHaveLength(1);
+    expect(delivered.at(-1)).toBe("Hi there.");
+    // The model was not told again that she needs it, in the run that had just sent it.
+    expect(knows(h).booking_results_she_has_not_been_told).toEqual([]);
+  });
+
+  it("counts a reply that carries two stored results as telling her both", async () => {
+    const { h, phone, calendar } = await start(db(), {
+      [ASK]: look(),
+      [ASK_AGAIN]: look(),
+      "1": bookOption(1),
+      // Luna's 11:00 is taken by then, so the second list is 4. Studio Nine, 5. Luna at 2:30.
+      "4": bookOption(4),
+      hello: (_request, outputs) =>
+        outputs.length === 0
+          ? [call("reply_to_customer", { text: `${BOOKED_LUNA} ${BOOKED_STUDIO}` })]
+          : undefined,
+      "hello again": () => undefined,
+    });
+    const restore = failing(h, "Booked.", Number.POSITIVE_INFINITY);
+    await h.text(phone, ASK);
+    await h.text(phone, "1");
+    await h.text(phone, ASK_AGAIN);
+    await h.text(phone, "4");
+    restore();
+    expect(calendar.bookings).toHaveLength(2);
+
+    // Code's two tries at the start of the run are refused. The model's one reply gets through.
+    const again = failing(h, "Booked.", 2);
+    await h.text(phone, "hello");
+    again();
+    expect(h.messaging.bodies(phone).at(-1)).toBe(`${BOOKED_LUNA} ${BOOKED_STUDIO}`);
+
+    const sentBefore = h.messaging.sent.length;
+    await h.text(phone, "hello again");
+    expect(h.messaging.bodies(phone).slice(sentBefore)).toEqual([]);
+    expect(knows(h).booking_results_she_has_not_been_told).toEqual([]);
+  });
+
+  it("keeps a credential with a space in it out of a label whose spaces the cleaner closes up", async () => {
+    const window = day("2026-11-22");
+    const { h, phone, scope, calendar } = await start(db(), { [ASK]: look(window) });
+    await h.metis.directory.connect({
+      platform: "fake",
+      externalRef: "spaced-secret",
+      name: "Spaced Cuts",
+      credentials: "q z",
+    });
+    calendar.addBusiness("spaced-secret", {
+      services: [{ serviceId: "haircut", name: "Haircut", durationMinutes: 30, priceCents: 3000 }],
+      slots: [
+        {
+          serviceId: "haircut",
+          staffId: "sam",
+          staffName: "Sam",
+          startsAt: new Date("2026-11-22T16:00:00Z"),
+        },
+      ],
+    });
+    const open = calendar.openTimes.bind(calendar);
+    // Two spaces in the platform's answer: the raw text does not hold "q z", the cleaned text does.
+    calendar.openTimes = async (connection, query) =>
+      (await open(connection, query)).map((slot) =>
+        connection.credentials ? { ...slot, staffName: "Sam q  z" } : slot,
+      );
+    await h.text(phone, ASK);
+
+    expect((await offersOf(scope)).some((offer) => offer.businessName === "Spaced Cuts")).toBe(
+      false,
+    );
+    expect(JSON.stringify([await offersOf(scope), h.messaging.bodies(phone)])).not.toContain("q z");
+  });
+
+  it("does the same for a service whose name the cleaner turns into the credential", async () => {
+    const window = day("2026-11-23");
+    const { h, phone, scope, calendar } = await start(db(), { [ASK]: look(window) });
+    await h.metis.directory.connect({
+      platform: "fake",
+      externalRef: "spaced-service",
+      name: "Wide Cuts",
+      credentials: "q z",
+    });
+    calendar.addBusiness("spaced-service", {
+      services: [{ serviceId: "haircut", name: "Haircut", durationMinutes: 30, priceCents: 3000 }],
+      slots: [
+        {
+          serviceId: "haircut",
+          staffId: "sam",
+          staffName: "Sam",
+          startsAt: new Date("2026-11-23T16:00:00Z"),
+        },
+      ],
+    });
+    const list = calendar.listServices.bind(calendar);
+    calendar.listServices = async (connection) =>
+      (await list(connection)).map((service) =>
+        connection.credentials ? { ...service, name: "Haircut q  z" } : service,
+      );
+    await h.text(phone, ASK);
+
+    const stored = await offersOf(scope);
+    expect(stored.some((offer) => offer.businessName === "Wide Cuts")).toBe(false);
+    expect(JSON.stringify([stored, h.messaging.bodies(phone), lastOutputs(h)])).not.toContain(
+      "q z",
+    );
+  });
+});

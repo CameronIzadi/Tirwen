@@ -88,6 +88,12 @@ export interface ToolContext {
   approvalsAsked: number;
   /** How many times this run has asked businesses what is open. Capped, so their calendars are not hammered. */
   looksTried: number;
+  /**
+   * The booking results code has sent her in this run, or may have: the booking's action
+   * and the stored words. Kept apart from "no more texts": the run may still answer her,
+   * but not by saying one of these again.
+   */
+  resultsSent?: Map<string, string>;
   /** Tool failures, kept for the run's record. The model is told only that the tool failed. */
   toolErrors: string[];
 }
@@ -164,7 +170,7 @@ function recordText(
     sealed?: Record<string, string>;
     approval?: { id: string; actionId: string; ttlMinutes: number };
     options?: { retires: string[] };
-    about?: string;
+    about?: string[];
   } = {},
 ) {
   return ctx.outbox.record(tx, {
@@ -210,8 +216,11 @@ async function sendToCustomer(ctx: ToolContext, key: string, body: string): Prom
     // A reply that carries, word for word, a booking result she has not been told is
     // recorded as a text about that booking. Once it is sent she counts as told, and code
     // does not send her the same result again.
-    const telling = (await untoldBookingResults(tx)).find((result) => body.includes(result.body));
-    return recordText(ctx, tx, key, body, telling ? { about: telling.bookingActionId } : {});
+    // One reply can carry several, and counts for every one of them.
+    const telling = (await untoldBookingResults(tx))
+      .filter((result) => body.includes(result.body))
+      .map((result) => result.bookingActionId);
+    return recordText(ctx, tx, key, body, telling.length > 0 ? { about: telling } : {});
   });
   return dispatchText(ctx, action);
 }
@@ -735,6 +744,15 @@ const replyToCustomer = tool({
     }
     if (ctx.textsTried >= MAX_TEXTS_PER_RUN) {
       return { ok: false, error: "this run has already sent her enough texts. Stop here." };
+    }
+    // A booking result that code sent at the start of this run is not said again in it,
+    // even when nobody could confirm that it arrived. She would get it twice.
+    if ([...(ctx.resultsSent?.values() ?? [])].some((body) => args.text.includes(body))) {
+      return {
+        ok: false,
+        error:
+          "code has already sent her that booking result in this run. Do not repeat it. Answer her message without it.",
+      };
     }
     // Tries are counted, not successes, so a provider that is failing is not hammered.
     const status = await sendToCustomer(ctx, ctx.nextKey("reply"), args.text);
@@ -1323,6 +1341,12 @@ export async function tellBookingResults(ctx: ToolContext): Promise<void> {
       continue;
     }
     ctx.textsTried += 1;
+    if (outcome !== "failed") {
+      // It went out, or may have. The model is not asked to tell her this one, and a reply
+      // that holds it is not sent, in this run.
+      ctx.resultsSent ??= new Map();
+      ctx.resultsSent.set(result.bookingActionId, result.body);
+    }
     if (outcome === "unknown") {
       // No more of these are tried in this run. Her new message is a separate matter and
       // still gets its answer: an old result that could not be confirmed must not cost

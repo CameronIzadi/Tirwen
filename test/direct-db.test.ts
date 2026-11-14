@@ -156,8 +156,12 @@ async function asRunAndAsOwner(
 
 /** One row per line of a catalog query, whichever driver is underneath. */
 async function ask(query: SQL): Promise<Record<string, unknown>[]> {
-  const result = await systemRun(database.db, (tx) => tx.execute(query));
-  return (result as unknown as { rows: Record<string, unknown>[] }).rows;
+  const result: unknown = await systemRun(database.db, (tx) => tx.execute(query));
+  // The in-process database hands back an object with the rows in it. The driver for a
+  // real server hands back the rows themselves.
+  return Array.isArray(result)
+    ? (result as Record<string, unknown>[])
+    : (result as { rows: Record<string, unknown>[] }).rows;
 }
 
 /** Whether the run role holds a right on a table, as the database itself answers. */

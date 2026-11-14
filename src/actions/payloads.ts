@@ -25,10 +25,11 @@ export const MessagePayload = z.object({
    */
   options: z.object({ retires: z.array(z.uuid()).max(500) }).optional(),
   /**
-   * Set on a text that tells her how a booking went: the booking's action. Until one such
-   * text is recorded as sent, the result counts as not told, and code sends it again.
+   * Set on a text that tells her how a booking went: the booking's action, or several when
+   * one text carries several results. Until one such text is recorded as sent, the result
+   * counts as not told, and code sends it again.
    */
-  about: z.uuid().optional(),
+  about: z.union([z.uuid(), z.array(z.uuid()).min(1).max(50)]).optional(),
 });
 export type MessagePayload = z.infer<typeof MessagePayload>;
 

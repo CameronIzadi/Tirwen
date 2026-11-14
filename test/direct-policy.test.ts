@@ -1491,6 +1491,87 @@ describe("what the confirming check of the final review found", () => {
   });
 });
 
+describe("what the review of the merged code found", () => {
+  const sunday = new Date("2026-11-15T16:00:00.000Z");
+  /** The same letters in their full-width forms. */
+  const wide = (text: string) =>
+    [...text]
+      .map((c) => (/[A-Za-z]/.test(c) ? String.fromCodePoint((c.codePointAt(0) ?? 0) + 0xfee0) : c))
+      .join("");
+  const aAcute = String.fromCodePoint(0xe1);
+  const twoAtLuna = (second: string) => [
+    offer(1, "Luna Salon", "Dana", { businessAlsoCalled: "Luna", startsAt: sunday }),
+    offer(2, "Luna Salon", second, {
+      businessAlsoCalled: "Luna",
+      startsAt: new Date("2026-11-15T17:00:00.000Z"),
+    }),
+  ];
+
+  it("does not take Dana for a second person whose name is written with an accent or wide", () => {
+    for (const second of [`D${aAcute}na Sun`, wide("Dana Sun"), "Dana Sun"]) {
+      expect(pick("Luna with Dana Sun", twoAtLuna(second)), second).toBeUndefined();
+      expect(pick("Luna with Dana", twoAtLuna(second)), second).toBeUndefined();
+      expect(pick("1", twoAtLuna(second)), second).toBe("offer-1");
+    }
+    expect(pick("Luna with Dana", twoAtLuna("Kim"))).toBe("offer-1");
+  });
+
+  it("does not let that reach a booking without her tap", () => {
+    const list = twoAtLuna(`D${aAcute}na Sun`);
+    const now = new Date("2026-11-14T15:00:00.000Z");
+    const verdict = decideBooking({
+      trust: "customer",
+      offer: {
+        ...(list[0] as OfferFacts),
+        depositCents: 0,
+        cancellationFeeCents: 0,
+        expiresAt: new Date("2026-11-15T14:00:00.000Z"),
+        retiredAt: null,
+        shownSeq: 10,
+        shownAt: new Date("2026-11-14T14:00:00.000Z"),
+      },
+      shownWith: list,
+      textStatus: "sent",
+      herMessageSeq: 11,
+      herMessageAt: now,
+      herAnswer: "Luna with Dana Sun",
+      herName: "Ava",
+      herPhone: "+15550100123",
+      now,
+      earlier: "none",
+    });
+    expect(verdict.decision).toBe("needs_approval");
+  });
+
+  it("sees a person's name in a place's name that is written wide", () => {
+    // "Dana" is a word of the other place's name, once its letters are read as plain ones.
+    const list = [
+      offer(1, "Luna Salon", "Dana", { businessAlsoCalled: "Luna" }),
+      offer(2, wide("Dana Cuts"), "Maya"),
+    ];
+    expect(pick("Luna with Dana", list)).toBeUndefined();
+    expect(pick("1", list)).toBe("offer-1");
+  });
+
+  it("lets a person whose name cannot be matched still stop a pick when her words hold it", () => {
+    // A stylist elsewhere called "Sat" with an accent, and Luna's one time on a Saturday.
+    const saturday = offer(1, "Luna Salon", "Dana", { businessAlsoCalled: "Luna" });
+    const list = [saturday, offer(2, "Halo Nails", `S${aAcute}t`)];
+    expect(pick("Luna Sat", list)).toBeUndefined();
+    expect(pick("Luna Sat", [saturday, offer(2, "Halo Nails", "Kim")])).toBe("offer-1");
+  });
+
+  it("sees a place called by an option reference when it is written with an accent", () => {
+    const uAcute = String.fromCodePoint(0xfa);
+    const list = [
+      offer(1, `N${uAcute}mber 3`, "Dana"),
+      offer(2, "Halo Nails", "Kim"),
+      offer(3, "Rose Room", "Jo"),
+    ];
+    expect(pick("number 3", list)).toBeUndefined();
+  });
+});
+
 describe("direct booking policy", () => {
   const now = new Date("2026-11-14T15:00:00.000Z");
   const later = new Date("2026-11-15T15:00:00.000Z");

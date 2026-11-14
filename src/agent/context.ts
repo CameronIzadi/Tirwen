@@ -26,6 +26,7 @@ const MAX_BUSINESSES = 50;
 const MAX_UPKEEP = 30;
 const MAX_TASKS = 30;
 const MAX_NOTES = 10;
+const MAX_UNTOLD_SHOWN = 10;
 const MAX_OFFERS = 12;
 const MAX_APPOINTMENTS = 20;
 const DAY_MS = 86_400_000;
@@ -64,7 +65,14 @@ export interface BuiltContext {
  */
 export async function buildContext(
   scope: Scope,
-  input: { trust: Trust; clock: Clock; conversationId: string; eventNote?: string | undefined },
+  input: {
+    trust: Trust;
+    clock: Clock;
+    conversationId: string;
+    eventNote?: string | undefined;
+    /** Booking results code has sent, or may have sent, earlier in this same run. */
+    resultsSent?: ReadonlyMap<string, string> | undefined;
+  },
 ): Promise<BuiltContext> {
   const now = input.clock.now();
   const state = await scope.run(async (tx) => {
@@ -197,7 +205,12 @@ export async function buildContext(
     // those times again in its own words: they can be booked only from a list code sent.
     // Code could not get these to her. They are in code's own fixed words, and code sends
     // each again at the start of a run. While one is listed here, she does not know it.
-    booking_results_she_has_not_been_told: state.untold.map((result) => result.body),
+    // One that code sent a moment ago, in this run, is left out even if nobody could
+    // confirm it arrived: asking the model to say it would send it to her twice.
+    booking_results_she_has_not_been_told: state.untold
+      .filter((result) => !input.resultsSent?.has(result.bookingActionId))
+      .slice(0, MAX_UNTOLD_SHOWN)
+      .map((result) => result.body),
     // A text about a booking is left out here: it is listed above for as long as it matters.
     texts_to_her_that_did_not_go_through: state.undelivered
       .filter((row) => row.payload.options === undefined && row.payload.about === undefined)

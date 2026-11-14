@@ -326,6 +326,7 @@ export class Runner {
       clock,
       conversationId: input.conversationId,
       eventNote: input.eventNote,
+      resultsSent: toolContext.resultsSent,
     });
 
     const transcript: ModelMessage[] = [...context.messages];
