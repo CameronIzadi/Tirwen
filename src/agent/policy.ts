@@ -87,10 +87,9 @@ const DIGIT = /\d/;
 /**
  * Any currency sign against the digits, or one space away from them. A sign one space away
  * with other digits on its far side, touching it or one space off ("2671 $45", "2671 $ 45"),
- * belongs to that amount instead. A sign against the digits may have a plus between
- * ("$+1415555.2671").
+ * belongs to that amount instead.
  */
-const PRICE_BEFORE = /\p{Sc}\+?$|(?<!\d[ \u00a0]?)\p{Sc}[ \u00a0]$/u;
+const PRICE_BEFORE = /\p{Sc}$|(?<!\d[ \u00a0]?)\p{Sc}[ \u00a0]$/u;
 const PRICE_AFTER = /^\p{Sc}|^[ \u00a0]\p{Sc}(?![ \u00a0]?\d)/u;
 
 /**
@@ -119,7 +118,6 @@ const US_LAYOUTS_WITH_CODE = new Set([
   // The country code written against the area code, as in 1415-555-2671.
   "4-3-4",
   "4-7",
-  "7-4",
 ]);
 
 /**

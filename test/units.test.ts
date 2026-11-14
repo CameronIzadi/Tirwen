@@ -1040,9 +1040,9 @@ describe("what a check of her own words accepts", () => {
     expect(wroteNumber("45\u20ac 415 555 2671", wanted)).toBe(true);
   });
 
-  it("P5: reads the country code written against six digits, and a line break after the bracket", () => {
+  it("P5: reads a line break after the bracket, and not the country code written against six digits", () => {
     const wanted = "+14155552671";
-    expect(wroteNumber("Phone +1415555-2671", wanted)).toBe(true);
+    expect(wroteNumber("Phone +1415555-2671", wanted)).toBe(false);
     expect(wroteNumber("Phone +1 (415)\n555-2671", wanted)).toBe(true);
     expect(wroteNumber("Phone +1 (415)\r\n555-2671", wanted)).toBe(true);
     expect(wroteNumber("Phone +1415555-2672", wanted)).toBe(false);
@@ -1125,12 +1125,9 @@ describe("what a check of her own words accepts", () => {
     expect(wroteNumber("tel:+15550100199", wanted)).toBe(true);
   });
 
-  it("T3: sees a currency sign through a plus sign in front of the digits", () => {
-    const wanted = "+14155552671";
-    expect(wroteNumber("Price $+1415555.2671", wanted)).toBe(false);
-    expect(wroteNumber("Price $+14155552671", wanted)).toBe(false);
-    expect(wroteNumber("+1415555-2671", wanted)).toBe(true);
-    expect(wroteNumber("Phone +1415555.2671", wanted)).toBe(true);
+  it("T3: does not read an amount with a plus sign after its currency sign, as on main", () => {
+    expect(wroteNumber("Price $+1415555.2671", "+14155552671")).toBe(false);
+    expect(wroteNumber("Price $ +1555010.0199", "+15550100199")).toBe(false);
   });
 
   it("T4: drops a bracketed zero wherever it stands, as it always has", () => {
@@ -1170,6 +1167,16 @@ describe("what a check of her own words accepts", () => {
     expect(wroteNumber("+44\n(0)2079460958", "+12079460958")).toBe(false);
   });
 
+  it("V3: does not read seven digits and four as a US number with its country code", () => {
+    expect(wroteNumber("Price $+1415555.2671", "+14155552671")).toBe(false);
+    expect(wroteNumber("Price $ +1555010.0199", "+15550100199")).toBe(false);
+    expect(wroteNumber("Phone +1415555-2671", "+14155552671")).toBe(false);
+    expect(wroteNumber("Phone 1415555 2671", "+14155552671")).toBe(false);
+    // The other layouts with the country code against the area code are still read.
+    expect(wroteNumber("+1415-555-2671", "+14155552671")).toBe(true);
+    expect(wroteNumber("1415 5552671", "+14155552671")).toBe(true);
+  });
+
   it("finds the number in 900 generated texts, with other numbers on both sides", () => {
     const random = seededRandom(7);
     const pick = (n: number) => Math.floor(random() * n);
@@ -1187,8 +1194,7 @@ describe("what a check of her own words accepts", () => {
       (a: string, b: string, c: string) => `${a}  ${b}  ${c}`,
       (a: string, b: string, c: string) => `${a}\u2013${b}\u2013${c}`,
       (a: string, b: string, c: string) => `${a}\u00a0${b}\u00a0${c}`,
-      // The country code against six digits, and a line break after the bracket.
-      (a: string, b: string, c: string) => `+1${a}${b}-${c}`,
+      // A line break after the bracket.
       (a: string, b: string, c: string) => `+1 (${a})\n${b}-${c}`,
     ];
     const before = [
