@@ -491,6 +491,20 @@ describe("removing what must not be stored", () => {
     );
   });
 
+  it("O1: removes a card written with non-breaking spaces round its dashes", () => {
+    const nbsp = String.fromCodePoint(0xa0);
+    for (const dash of ["-", String.fromCodePoint(0x2013)]) {
+      const gap = nbsp + dash + nbsp;
+      expect(redactInbound(`Card ${["4111", "1111", "1111", "1111"].join(gap)}`), dash).toBe(
+        "Card [card number removed]",
+      );
+      const mixed = ` ${dash}${nbsp}`;
+      expect(redactInbound(`Card ${["4111", "1111", "1111", "1111"].join(mixed)}`), dash).toBe(
+        "Card [card number removed]",
+      );
+    }
+  });
+
   it("scrubs a date of birth in the forms an office would write or read back", () => {
     const secrets = ["1999-04-02", "Acme Health 12345"];
     for (const said of [

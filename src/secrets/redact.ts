@@ -9,9 +9,10 @@ const CARD_REMOVED = "[card number removed]";
  * non-breaking space, as pasted text has), a dash or a dot, a dash with a space on each
  * side, or a line break. Anything else ends the number. A full stop followed by a space
  * ends a sentence, so the digits after it are something else. A dash is the ASCII one or
- * any of U+2010 to U+2015, which pasted text often has in its place.
+ * any of U+2010 to U+2015, which pasted text often has in its place. The space on either
+ * side of a spaced dash may be a non-breaking one.
  */
-const CARD_GAP = /^(?:[ \t\u00a0]{1,2}|[-\u2010-\u2015]|\.| [-\u2010-\u2015] |\r?\n)$/;
+const CARD_GAP = /^(?:[ \t\u00a0]{1,2}|[-\u2010-\u2015]|\.|[ \u00a0][-\u2010-\u2015][ \u00a0]|\r?\n)$/;
 
 /**
  * A date as it may stand after a card: a year, then a month and a day of one or two digits,
