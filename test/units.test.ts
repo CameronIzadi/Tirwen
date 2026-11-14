@@ -295,6 +295,52 @@ describe("removing what must not be stored", () => {
     );
   });
 
+  it("C1: removes a card written with any of the other hyphens and dashes", () => {
+    for (let code = 0x2010; code <= 0x2015; code += 1) {
+      const dash = String.fromCodePoint(code);
+      const label = `U+${code.toString(16)}`;
+      expect(redactInbound(["4111", "1111", "1111", "1111"].join(dash)), label).toBe(
+        "[card number removed]",
+      );
+      expect(redactInbound(["4111", "1111", "1111", "1111"].join(` ${dash} `)), label).toBe(
+        "[card number removed]",
+      );
+    }
+    expect(redactInbound("4111‑1111‑1111‑1111")).toBe("[card number removed]");
+    // A date range written with an en dash is still not a card.
+    expect(redactInbound("Available 2026-11-13 – 2026-11-19")).toBe(
+      "Available 2026-11-13 – 2026-11-19",
+    );
+  });
+
+  it("C2a: does not take the first group of a second card for the first card's security code", () => {
+    expect(redactInbound("Cards 3782 822463 10005 4111 1111 1111 1111")).toBe(
+      "Cards [card number removed] [card number removed]",
+    );
+  });
+
+  it("C2b: leaves a phone number written as three digits and seven after a card", () => {
+    expect(redactInbound("Card 4111 1111 1111 1111 415 5552671")).toBe(
+      "Card [card number removed] 415 5552671",
+    );
+  });
+
+  it("C2c: leaves a date or a decimal amount that follows a card", () => {
+    expect(redactInbound("Card 3782 822463 10005 2026-11-14")).toBe(
+      "Card [card number removed] 2026-11-14",
+    );
+    expect(redactInbound("Card 4111 1111 1111 1111 123.45$")).toBe(
+      "Card [card number removed] 123.45$",
+    );
+    expect(redactInbound("Card 3782 822463 10005 2026–11–14")).toBe(
+      "Card [card number removed] 2026–11–14",
+    );
+    // With a space after the dot the three digits are a security code again.
+    expect(redactInbound("Card 4111 1111 1111 1111 123. 45 left")).toBe(
+      "Card [card number removed]. 45 left",
+    );
+  });
+
   it("scrubs a date of birth in the forms an office would write or read back", () => {
     const secrets = ["1999-04-02", "Acme Health 12345"];
     for (const said of [

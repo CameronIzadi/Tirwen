@@ -177,8 +177,8 @@ function removeCards(text: string): string {
     }
     // Three digits straight after a card are most likely its security code, so they go
     // too. American Express, the fifteen-digit card, has four. Four digits after any other
-    // card are left alone: they are more likely a year. And three digits that begin a
-    // phone number (3-3-4) are left alone as well.
+    // card are left alone: they are more likely a year. And digits that begin a phone
+    // number (3-3-4 or 3-7), another card, a date or a decimal amount are left alone too.
     const after = groups[cardEnd + 1];
     const cardLength = groups
       .slice(index, cardEnd + 1)
@@ -188,11 +188,19 @@ function removeCards(text: string): string {
       following[0] === 3 && ((following[1] === 3 && following[2] === 4) || following[1] === 7);
     // Four digits after an American Express card may be the start of the next card.
     const cardFollows = after !== undefined && cardFrom(cardEnd + 1).cardEnd !== -1;
+    // Digits joined to the next group by a dot or a dash with no space start a date
+    // (2026-11-14) or a decimal amount (123.45).
+    const afterNext = groups[cardEnd + 2];
+    const dateOrAmountFollows =
+      after !== undefined &&
+      afterNext !== undefined &&
+      /^[-.‐-―]$/.test(text.slice(after.end, afterNext.start));
     const securityCode =
       after !== undefined &&
       cardEnd + 1 <= chainEnd &&
       !cardFollows &&
       !phoneFollows &&
+      !dateOrAmountFollows &&
       after.digits.length === (cardLength === 15 ? 4 : 3);
     const lastRemoved = groups[securityCode ? cardEnd + 1 : cardEnd];
     result += text.slice(copied, start.start) + CARD_REMOVED;
