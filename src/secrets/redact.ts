@@ -194,7 +194,7 @@ function removeCards(text: string): string {
     const dateOrAmountFollows =
       after !== undefined &&
       afterNext !== undefined &&
-      /^[-.‐-―]$/.test(text.slice(after.end, afterNext.start));
+      /^[-.\u2010-\u2015]$/.test(text.slice(after.end, afterNext.start));
     const securityCode =
       after !== undefined &&
       cardEnd + 1 <= chainEnd &&

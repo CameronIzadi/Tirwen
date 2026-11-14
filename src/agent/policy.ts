@@ -83,8 +83,8 @@ const DIGIT = /\d/;
  * Any currency sign against the digits, or one space away from them. A sign one space away
  * that touches other digits on its far side ("2671 $45") belongs to that amount instead.
  */
-const PRICE_BEFORE = /\p{Sc}$|(?:^|\D)\p{Sc}[  ]$/u;
-const PRICE_AFTER = /^\p{Sc}|^[  ]\p{Sc}(?!\d)/u;
+const PRICE_BEFORE = /\p{Sc}$|(?:^|\D)\p{Sc}[ \u00a0]$/u;
+const PRICE_AFTER = /^\p{Sc}|^[ \u00a0]\p{Sc}(?!\d)/u;
 
 /** Whether the digits that start at this place have a plus sign in front of them. */
 function hasPlus(text: string, at: number): boolean {
