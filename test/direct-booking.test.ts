@@ -2341,14 +2341,19 @@ describe("what the final review of the flow found", () => {
   const SECRET = "supersecretplatformcredential";
 
   /** Makes the texting stand-in refuse a text whose body starts with these words, `times` times. */
-  function refuse(h: Harness, start: string, times = Number.POSITIVE_INFINITY) {
+  function refuse(
+    h: Harness,
+    start: string,
+    times = Number.POSITIVE_INFINITY,
+    how: "refuse" | "unknown" = "refuse",
+  ) {
     const send = h.messaging.send.bind(h.messaging);
     let left = times;
     h.messaging.send = async (message, key) => {
       const refused = message.body.startsWith(start) && left > 0;
       if (refused) {
         left -= 1;
-        h.messaging.mode = "refuse";
+        h.messaging.mode = how;
       }
       try {
         return await send(message, key);
@@ -2613,5 +2618,154 @@ describe("what the final review of the flow found", () => {
         .where(eq(actions.id, waiting?.id ?? "")),
     );
     expect(again[0]?.status).toBe("failed");
+  });
+});
+
+// Each test here is one finding of the confirming check of those fixes (see docs/reviews.md).
+describe("what the confirming check of the final flow review found", () => {
+  const db = useDatabase();
+
+  /** Like the helper above: the texting stand-in fails a text that starts with these words. */
+  function failing(
+    h: Harness,
+    start: string,
+    times: number,
+    how: "refuse" | "unknown",
+  ): () => void {
+    const send = h.messaging.send.bind(h.messaging);
+    let left = times;
+    h.messaging.send = async (message, key) => {
+      const fails = message.body.startsWith(start) && left > 0;
+      if (fails) {
+        left -= 1;
+        h.messaging.mode = how;
+      }
+      try {
+        return await send(message, key);
+      } finally {
+        if (fails) {
+          h.messaging.mode = "ok";
+        }
+      }
+    };
+    return () => {
+      h.messaging.send = send;
+    };
+  }
+  const knows = (h: Harness) => whatTheModelKnows(h.model.requests.at(-1) as never);
+
+  /** She is booked at Luna and both tries at telling her have clearly failed. */
+  async function bookedAndUntold(turns: Record<string, Turn>) {
+    const started = await start(db(), { [ASK]: look(), "1": bookOption(1), ...turns });
+    await started.h.text(started.phone, ASK);
+    const restore = failing(started.h, "Booked.", Number.POSITIVE_INFINITY, "refuse");
+    await started.h.text(started.phone, "1");
+    restore();
+    expect(started.calendar.bookings).toHaveLength(1);
+    return started;
+  }
+
+  it("does not lose an old untold result behind newer bookings that went well", async () => {
+    const { h, phone, scope } = await bookedAndUntold({ hello: () => undefined });
+    // Twenty-five later bookings, each with its confirmation recorded as sent.
+    h.clock.advanceMinutes(5);
+    await scope.run(async (tx) => {
+      for (let n = 0; n < 25; n += 1) {
+        const [booking] = await tx
+          .insert(actions)
+          .values({
+            customerId: scope.customerId,
+            kind: "booking.make",
+            idempotencyKey: `later-booking-${n}-${phone}`,
+            payload: {},
+            status: "sent",
+            policyReason: "a later booking, for the test",
+            createdAt: h.clock.now(),
+            updatedAt: h.clock.now(),
+          })
+          .returning({ id: actions.id });
+        await tx.insert(actions).values({
+          customerId: scope.customerId,
+          kind: "message.send",
+          idempotencyKey: `later-text-${n}-${phone}`,
+          payload: { body: `Booked. Later ${n}.`, notice: true, about: booking?.id },
+          status: "sent",
+          policyReason: "its confirmation, for the test",
+          createdAt: h.clock.now(),
+          updatedAt: h.clock.now(),
+        });
+      }
+    });
+
+    await h.text(phone, "hello");
+    expect(h.messaging.bodies(phone).at(-1)).toBe(BOOKED_LUNA);
+    expect(knows(h).booking_results_she_has_not_been_told).toEqual([]);
+  });
+
+  it("still answers her new message when sending an old result again could not be confirmed", async () => {
+    const { h, phone } = await bookedAndUntold({
+      hello: (_request, outputs) =>
+        outputs.length === 0 ? [call("reply_to_customer", { text: "Hi there." })] : undefined,
+    });
+    // The stored confirmation goes out again first, and this time nobody can say if it arrived.
+    failing(h, "Booked.", 1, "unknown");
+    const eventId = accepted(await h.text(phone, "hello"));
+
+    expect(h.messaging.bodies(phone).at(-1)).toBe("Hi there.");
+    expect(await h.eventStatus(eventId)).toBe("done");
+  });
+
+  it("counts her as told once the model's own reply has carried the stored result word for word", async () => {
+    const { h, phone } = await bookedAndUntold({
+      hello: (_request, outputs) =>
+        outputs.length === 0
+          ? [call("reply_to_customer", { text: `Sorry for the delay. ${BOOKED_LUNA}` })]
+          : undefined,
+      "hello again": () => undefined,
+    });
+    // Code's own try at the start of the run is refused. The model's reply gets through.
+    failing(h, "Booked.", 1, "refuse");
+    await h.text(phone, "hello");
+    expect(knows(h).booking_results_she_has_not_been_told).toEqual([BOOKED_LUNA]);
+    expect(h.messaging.bodies(phone).at(-1)).toBe(`Sorry for the delay. ${BOOKED_LUNA}`);
+
+    // She has been told now, so nothing more is sent about it.
+    const sentBefore = h.messaging.sent.length;
+    await h.text(phone, "hello again");
+    expect(h.messaging.sent.length).toBe(sentBefore);
+    expect(knows(h).booking_results_she_has_not_been_told).toEqual([]);
+  });
+
+  it("keeps even a three-letter credential out of what is stored and shown", async () => {
+    const window = day("2026-11-22");
+    const { h, phone, scope, calendar } = await start(db(), { [ASK]: look(window) });
+    await h.metis.directory.connect({
+      platform: "fake",
+      externalRef: "short-secret",
+      name: "Brief Cuts",
+      credentials: "qzx",
+    });
+    calendar.addBusiness("short-secret", {
+      services: [{ serviceId: "haircut", name: "Haircut", durationMinutes: 30, priceCents: 3000 }],
+      slots: [
+        {
+          serviceId: "haircut",
+          staffId: "sam",
+          staffName: "Sam",
+          startsAt: new Date("2026-11-22T16:00:00Z"),
+        },
+      ],
+    });
+    const open = calendar.openTimes.bind(calendar);
+    calendar.openTimes = async (connection, query) =>
+      (await open(connection, query)).map((slot) =>
+        connection.credentials ? { ...slot, staffName: `Sam ${connection.credentials}` } : slot,
+      );
+    await h.text(phone, ASK);
+
+    expect((await offersOf(scope)).some((offer) => offer.businessName === "Brief Cuts")).toBe(
+      false,
+    );
+    expect(JSON.stringify([await offersOf(scope), h.messaging.bodies(phone)])).not.toContain("qzx");
   });
 });

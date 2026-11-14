@@ -164,6 +164,7 @@ function recordText(
     sealed?: Record<string, string>;
     approval?: { id: string; actionId: string; ttlMinutes: number };
     options?: { retires: string[] };
+    about?: string;
   } = {},
 ) {
   return ctx.outbox.record(tx, {
@@ -205,7 +206,13 @@ async function dispatchText(ctx: ToolContext, action: ActionRow): Promise<TextSt
 
 /** Records a text to the customer and sends it. A re-run of the event finds the first record. */
 async function sendToCustomer(ctx: ToolContext, key: string, body: string): Promise<TextStatus> {
-  const { action } = await ctx.scope.run((tx) => recordText(ctx, tx, key, body));
+  const { action } = await ctx.scope.run(async (tx) => {
+    // A reply that carries, word for word, a booking result she has not been told is
+    // recorded as a text about that booking. Once it is sent she counts as told, and code
+    // does not send her the same result again.
+    const telling = (await untoldBookingResults(tx)).find((result) => body.includes(result.body));
+    return recordText(ctx, tx, key, body, telling ? { about: telling.bookingActionId } : {});
+  });
   return dispatchText(ctx, action);
 }
 
@@ -1317,7 +1324,10 @@ export async function tellBookingResults(ctx: ToolContext): Promise<void> {
     }
     ctx.textsTried += 1;
     if (outcome === "unknown") {
-      ctx.textUnconfirmed = true;
+      // No more of these are tried in this run. Her new message is a separate matter and
+      // still gets its answer: an old result that could not be confirmed must not cost
+      // her the reply to what she has just asked.
+      return;
     }
   }
 }

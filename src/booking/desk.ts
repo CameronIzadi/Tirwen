@@ -36,7 +36,9 @@ function isMoney(value: unknown): value is number {
  */
 function holdsSecret(value: unknown, secrets: readonly string[]): boolean {
   if (typeof value === "string") {
-    return secrets.some((secret) => secret.length >= 4 && value.includes(secret));
+    // However short the secret is. A short one will also throw out an honest name that
+    // happens to hold it, and that is the price of never storing a credential.
+    return secrets.some((secret) => secret.length > 0 && value.includes(secret));
   }
   if (isRecord(value)) {
     return Object.values(value).some((inner) => holdsSecret(inner, secrets));
