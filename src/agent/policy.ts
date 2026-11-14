@@ -815,6 +815,20 @@ export function readHerPick(herAnswer: string, offers: readonly OfferFacts[]): s
   if ([...staff.values()].some((words) => words.some((word) => otherWords.has(word)))) {
     return undefined;
   }
+  // The same goes for two people who share a word of their names: "Dana" and "Dana Sun",
+  // "Dana" and "Dana Please", "Dana K" and "Dana M". Every name counts here, including
+  // the ones that are never matched, because "Dana Sun" is still what she may have
+  // written. Which Dana she means is then for a number or a tap to say.
+  const wordsOfPeople = new Map<string, string>();
+  for (const offer of offers) {
+    const name = normaliseName(offer.staffName);
+    for (const word of name.split(" ")) {
+      if ((wordsOfPeople.get(word) ?? name) !== name) {
+        return undefined;
+      }
+      wordsOfPeople.set(word, name);
+    }
+  }
 
   // The words of her message, with a mark wherever she put a comma or ended a sentence.
   // A name or a time is looked for as words standing next to each other, so it cannot be

@@ -735,10 +735,15 @@ describe("reading which offer she picked", () => {
     expect(pick("Halo Nails with Maya at 11", twice)).toBeUndefined();
   });
 
-  it("takes the longer of two people's names when one sits inside the other", () => {
+  it("picks nobody by name when one person's name sits inside another's", () => {
+    // Which Dana she means is for a number or a tap to say.
     const lees = [offer(1, "Halo Nails", "Dana"), offer(2, "Halo Nails", "Dana Lee")];
-    expect(pick("Halo Nails with Dana Lee", lees)).toBe("offer-2");
-    expect(pick("Halo Nails with Dana", lees)).toBe("offer-1");
+    expect(pick("Halo Nails with Dana Lee", lees)).toBeUndefined();
+    expect(pick("Halo Nails with Dana", lees)).toBeUndefined();
+    expect(pick("2", lees)).toBe("offer-2");
+    const apart = [offer(1, "Halo Nails", "Dana"), offer(2, "Halo Nails", "Mia Lee")];
+    expect(pick("Halo Nails with Mia Lee", apart)).toBe("offer-2");
+    expect(pick("Halo Nails with Dana", apart)).toBe("offer-1");
     // "Lee" alone is nobody here, so it picks nobody.
     expect(pick("Halo Nails with Lee", lees)).toBeUndefined();
   });
@@ -1015,8 +1020,15 @@ describe("what the review of the reader and the decision found", () => {
     ];
     expect(pick("Luna with Dana, Lee", three)).toBeUndefined();
     expect(pick("Luna with Dana. Lee", three)).toBeUndefined();
-    expect(pick("Luna with Dana Lee", three)).toBe("offer-3");
-    expect(pick("Luna, Dana Lee, thanks", three)).toBe("offer-3");
+    // With a Dana, a Lee and a Dana Lee on one list, no name says which of them she means.
+    expect(pick("Luna with Dana Lee", three)).toBeUndefined();
+    expect(pick("3", three)).toBe("offer-3");
+    const two = [
+      offer(1, "Luna Salon", "Mia", { businessAlsoCalled: "Luna" }),
+      offer(2, "Luna Salon", "Dana Lee", { businessAlsoCalled: "Luna" }),
+    ];
+    expect(pick("Luna with Dana, Lee", two)).toBeUndefined();
+    expect(pick("Luna, Dana Lee, thanks", two)).toBe("offer-2");
     // A place's name does not run across a comma either.
     expect(pick("Luna, Salon")).toBeUndefined();
     expect(pick("Luna, please")).toBe("offer-1");
@@ -1158,10 +1170,17 @@ describe("what the second probe of the reader found", () => {
     ]) {
       expect(pick(message, three), message).toBeUndefined();
     }
-    expect(pick("Luna with Dana Lee!", three)).toBe("offer-1");
-    expect(pick("Luna - Dana Lee", three)).toBe("offer-1");
+    const two = [
+      offer(1, "Luna Salon", "Dana Lee", { businessAlsoCalled: "Luna" }),
+      offer(2, "Luna Salon", "Mia", { businessAlsoCalled: "Luna" }),
+    ];
+    for (const message of ["Luna with Dana!Lee", "Luna with Dana.Lee", "Luna with Dana - Lee"]) {
+      expect(pick(message, two), message).toBeUndefined();
+    }
+    expect(pick("Luna with Dana Lee!", two)).toBe("offer-1");
+    expect(pick("Luna - Dana Lee", two)).toBe("offer-1");
     // A hyphen between two letters joins them, as in a double name.
-    expect(pick("Luna with Dana-Lee", three)).toBe("offer-1");
+    expect(pick("Luna with Dana-Lee", two)).toBe("offer-1");
   });
 
   it("does not take a date written with a slash, a dot or a hyphen for a time", () => {
@@ -1219,8 +1238,13 @@ describe("what the confirming round on the reader found", () => {
     const curly = String.fromCodePoint(0x2019);
     expect(pick("Luna with 'Dana' 'Lee'", three)).toBeUndefined();
     expect(pick(`Luna with ${curly}Dana${curly} ${curly}Lee${curly}`, three)).toBeUndefined();
-    expect(pick("Luna with 'Dana Lee'", three)).toBe("offer-3");
-    expect(pick("I'll take Luna with Dana Lee", three)).toBe("offer-3");
+    const two = [
+      offer(1, "Luna Salon", "Mia", { businessAlsoCalled: "Luna" }),
+      offer(2, "Luna Salon", "Dana Lee", { businessAlsoCalled: "Luna" }),
+    ];
+    expect(pick("Luna with 'Dana' 'Lee'", two)).toBeUndefined();
+    expect(pick("Luna with 'Dana Lee'", two)).toBe("offer-2");
+    expect(pick("I'll take Luna with Dana Lee", two)).toBe("offer-2");
   });
 
   it("takes take and want as joining words only in I'll take and I want", () => {
@@ -1315,6 +1339,39 @@ describe("what the confirming round on the decision found", () => {
     expect(decide({ offer: old }).decision).toBe("deny");
     // An answer from the future.
     expect(decide({ herMessageAt: new Date("2099-01-01T00:00:00.000Z") }).decision).toBe("deny");
+  });
+});
+
+describe("what the last probe of the reader found", () => {
+  it("does not take one person for another whose name holds theirs", () => {
+    const sunday = new Date("2026-11-15T16:00:00.000Z");
+    const suns = [
+      offer(1, "Luna Salon", "Dana", { businessAlsoCalled: "Luna", startsAt: sunday }),
+      offer(2, "Luna Salon", "Dana Sun", {
+        businessAlsoCalled: "Luna",
+        startsAt: new Date("2026-11-15T19:00:00.000Z"),
+      }),
+    ];
+    // She wrote the second person's whole name. "Sun" is not the first one's Sunday.
+    expect(pick("I'll take Luna with Dana Sun", suns)).toBeUndefined();
+    expect(pick("Luna with Dana", suns)).toBeUndefined();
+    const mays = [
+      offer(1, "Luna Salon", "Dana", {
+        businessAlsoCalled: "Luna",
+        startsAt: new Date("2027-05-14T15:00:00.000Z"),
+      }),
+      offer(2, "Luna Salon", "Dana May", {
+        businessAlsoCalled: "Luna",
+        startsAt: new Date("2027-05-14T18:00:00.000Z"),
+      }),
+    ];
+    expect(pick("I'll take Luna with Dana May 14th", mays)).toBeUndefined();
+    const polite = [
+      offer(1, "Luna Salon", "Dana", { businessAlsoCalled: "Luna" }),
+      offer(2, "Luna Salon", "Dana Please", { businessAlsoCalled: "Luna" }),
+    ];
+    expect(pick("Luna with Dana please", polite)).toBeUndefined();
+    expect(pick("1", polite)).toBe("offer-1");
   });
 });
 
@@ -2197,9 +2254,26 @@ describe("reading which offer she picked, generated", () => {
       } else {
         picks += 1;
       }
-      expect(readHerPick(message, batch), JSON.stringify({ kind, message, batch })).toBe(
-        built.expected,
-      );
+      // Two people on one list who share a word of their names ("Dana" and "Dana Lee")
+      // cannot be told apart by name, so only a number or a plain yes picks from it.
+      const peopleWords = new Map<string, string>();
+      let twoShareAWord = false;
+      for (const o of batch) {
+        for (const word of o.staffName.toLowerCase().split(" ")) {
+          twoShareAWord ||= (peopleWords.get(word) ?? o.staffName) !== o.staffName;
+          peopleWords.set(word, o.staffName);
+        }
+      }
+      const byNumberOrYes =
+        kind === "the number alone" ||
+        kind === "the number after a word or a hash" ||
+        kind === "a plain yes";
+      const expected = twoShareAWord && !byNumberOrYes ? undefined : built.expected;
+      if (expected !== built.expected) {
+        picks -= 1;
+        nothings += 1;
+      }
+      expect(readHerPick(message, batch), JSON.stringify({ kind, message, batch })).toBe(expected);
     }
 
     // The generator has to vary, or the 800 cases prove little.

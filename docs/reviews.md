@@ -261,3 +261,33 @@ It also noted two costs of choices made here, which stand: a real reply that arr
 - A short name on file that is a sentence ("I changed my mind") swallowed that sentence. A short name is now one word, or a shortening made of the business's own words, here and when a business is connected.
 
 Two of these fixes broke an earlier case each, and the tests caught both before they were committed: cutting at every full stop let "11.11 am" through again, because the guard that keeps a time away from other numbers did not look past the cut; and the rule for short names threw out initials such as "NJN".
+
+**GPT-6.1 Sol, the reader and the decision again (highest effort, about 525,000 generated messages): fail.** It confirmed the first round's fixes, some only for the inputs it had named, and found eight more. Three in ordinary use:
+
+- "I'll take Luna with Dana May 14th", with a Dana and a Dana May on the list, picked Dana May: the surname swallowed the month she asked for. A name that holds a day, a month or a time word is no longer matched.
+- "Luna with 'Dana' 'Lee'" joined two quoted names into a third person. A quotation mark now cuts her message as a comma does.
+- "the take on Luna" picked Luna, as "the book on Luna" had. "take" now joins only in "I'll take", and "want" only in "I want".
+
+Five needing malformed or hostile data: "can't", "won't" and "cannot" inside a place's name (every "n't" and "cannot" are refusing words now); a name made of letters nobody can see (removed before the name is checked, and by the cleaner); money that is null or a string read as zero (it must be a whole number); a listed offer that differed from the model's in its number, service or timezone (every field the reader uses is compared); and a stored end of an offer's life later than its own start or than a day after it was shown (the decision works the end out again).
+
+It also measured the generated tests again. They are varied, but their proof of covering every hour counts all the offers in a batch, not the times a message actually echoes: no message in them echoes midnight or 6 AM. And the part of the oracle that works out a pick by names repeats the reader's own way of cutting a message into words, so it shares the reader's blind spots there. Both stand as weaknesses of the tests.
+
+**GPT-6 Astra, a last probe of the reader (high effort, 72,000 messages): fail.** It confirmed the eight fixes it was asked to repeat and found two more, both about two people on one list whose names share a word. With a Dana and a Dana Sun, "I'll take Luna with Dana Sun" picked Dana: "Dana Sun" had just been made unmatchable for holding a day's name, so "Sun" was read as the first offer's Sunday. And a platform that adds a "Dana Please" beside a Dana turned "Luna with Dana please" into a pick of the second. This is the last fix's own new fault. Now, when two people on a list share a word of their names, nothing on that list is picked by names: which Dana she means is for a number or a tap to say.
+
+### Where direct booking stands
+
+Eight jobs by a second model: five by Sol and three probes of the reader by Astra. Every one ended in "fail", as every pass on the first framework did. Sol's counts went six, eight and nine in the first round, then eight and eight in the confirming rounds. Astra's went six, three and two. What they were about narrowed the same way as before:
+
+- **The first round** found faults in the design of the flow: a list retired before its replacement had reached her, a reply read against a list she had not seen, a tap that outlived its offer, an empty answer taken for a booking.
+- **The confirming rounds** found faults that need a crash, an outage or the clocks going back, and faults that the first fixes brought with them: the wrap of the option numbers, a count of texts that left her untold, a cut at every full stop that reopened "11.11".
+- **Every round found more in the reader of her answer.** It was rebuilt four times before review and tightened after every one of the five jobs that looked at it. Nothing found in the later rounds booked from a message that was plainly a refusal with ordinary salon data. What remained were words that can be read two ways ("the take on Luna", "Dana May 14th"), and data a hostile platform or a broken caller would have to supply.
+
+What to take from this, beyond the three points above:
+
+1. **A reader of free text that must never be wrong cannot be finished by adding cases.** Each rule that survived is of one kind: compare her words with something code wrote, and treat anything left over as a reason to ask. The rules that failed tried to understand her.
+2. **The reader is a second key, and the first key is the model.** Every finding against the reader also needs the model to name the wrong offer. That is not a reason to leave a finding open. It is the reason a miss costs a tap and not a booking.
+3. **The helper who built each version found more than its tests did**, because it was asked for the messages that break the rule and not only for the code.
+
+What has not been reviewed by a second model: the fix for Astra's last probe (two people who share a word of their names); the decision's part of the fixes for Sol's last report, which Astra's probe did not cover; and the fixes for the confirming round on the flow (one list on its way at a time, the numbering after 99, the count of texts). All have tests. Have the next reviewer start with those.
+
+What stands as a limit and is written in `README.md`: the names of constraints tell a hidden row from a missing one, as in the older tables; a send whose run lost its hold is recorded as unknown; a real reply in the instant between the provider taking the list and the record of it is refused; and the reader's accepted misreadings.
