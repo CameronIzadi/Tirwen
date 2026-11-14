@@ -120,13 +120,15 @@ const US_LAYOUTS_WITH_CODE = new Set([
  *  - A US number may be written with or without its country code, and must be grouped the
  *    way US numbers are (415 555 2671, not 2026 415 555).
  *  - A US reading is refused when its digits are joined to an earlier number that began
- *    with a plus sign, unless that earlier number is a complete US one (+1 and ten digits).
+ *    with a plus sign, unless that earlier number is a complete US one (+1 and ten digits)
+ *    that ended at or before the reading.
  *  - A number of any other country must be written with its plus sign.
  *  - Digits that belong to a time or a date (a ":" or a "/" with a digit on both sides) or
- *    to a price (a currency sign against them, or one space away) are never part of a
- *    phone number.
+ *    to a price (a currency sign against them, or one space away with no digit on its far
+ *    side, and the other half of a decimal amount) are never part of a phone number.
  *
- * It shows that she wrote these digits. It cannot show whose number it is. For a number
+ * It shows that she wrote these digits. It cannot show whose number it is. Only the ASCII
+ * digits 0 to 9 are seen. For a number
  * outside the US, if more digits follow it joined by anything PHONE_GAP allows (a line
  * break included), a longer reading of the number is accepted too. And two numbers joined
  * by a slash are both taken for a date and not read.
