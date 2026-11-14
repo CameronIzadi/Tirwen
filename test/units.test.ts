@@ -295,6 +295,8 @@ describe("removing what must not be stored", () => {
       " \u2014 ",
       "-",
       " ",
+      "\u00a0-\u00a0",
+      "\u00a0\u2013\u00a0",
     ];
     const before = ["", "Card ", "my cards: "];
     // What follows the card and must come through whole.
@@ -308,8 +310,15 @@ describe("removing what must not be stored", () => {
       () => ` $${100 + pick(900)}.${10 + pick(90)}`,
       () => ` ${2024 + pick(8)}.${10 + pick(3)}.${10 + pick(19)}`,
     ];
+    // What may join a security code to the expiry after it. The code goes, the expiry stays.
+    const codeJoints = [" ", "-"];
     const distinct = new Set<string>();
-    const used = { gaps: new Map<string, number>(), after: new Map<number, number>(), second: 0 };
+    const used = {
+      gaps: new Map<string, number>(),
+      after: new Map<number, number>(),
+      second: 0,
+      codes: 0,
+    };
 
     for (let n = 0; n < 600; n += 1) {
       const brand = from(brands);
@@ -320,6 +329,7 @@ describe("removing what must not be stored", () => {
       let text = lead + write(card, layout, gap);
       let expected = `${lead}[card number removed]`;
       let second = "";
+      let lastLength = brand.length;
       // One text in five has a second card straight after the first.
       if (pick(5) === 0) {
         const other = from(brands);
@@ -327,11 +337,22 @@ describe("removing what must not be stored", () => {
         text += ` ${write(second, other.layouts[0] as number[], from(gaps))}`;
         expected += " [card number removed]";
         used.second += 1;
+        lastLength = other.length;
       }
-      const which = pick(after.length);
-      const tail = (after[which] as () => string)();
-      text += tail;
-      expected += tail;
+      const which = pick(after.length + codeJoints.length);
+      if (which >= after.length) {
+        // A security code and an expiry: "123 12/29" or "123-12/29", four digits for Amex.
+        const size = lastLength === 15 ? 4 : 3;
+        const code = String(pick(10 ** size)).padStart(size, "0");
+        const expiry = `${codeJoints[which - after.length]}${10 + pick(3)}/${27 + pick(5)}`;
+        text += ` ${code}${expiry}`;
+        expected += expiry;
+        used.codes += 1;
+      } else {
+        const tail = (after[which] as () => string)();
+        text += tail;
+        expected += tail;
+      }
 
       if (layout.length > 1) {
         used.gaps.set(gap, (used.gaps.get(gap) ?? 0) + 1);
@@ -347,6 +368,7 @@ describe("removing what must not be stored", () => {
       expect(used.after.get(which) ?? 0, `after ${which}`).toBeGreaterThan(40);
     }
     expect(used.second).toBeGreaterThan(80);
+    expect(used.codes).toBeGreaterThan(80);
     console.log(`card texts, second generated test: ${distinct.size} distinct layouts`);
     expect(distinct.size).toBeGreaterThan(CARD_TWO_MIN);
   });
@@ -848,6 +870,9 @@ describe("what a check of her own words accepts", () => {
       (a: string, b: string, c: string) => `${a}  ${b}  ${c}`,
       (a: string, b: string, c: string) => `${a}\u2013${b}\u2013${c}`,
       (a: string, b: string, c: string) => `${a}\u00a0${b}\u00a0${c}`,
+      // The country code against six digits, and a line break after the bracket.
+      (a: string, b: string, c: string) => `+1${a}${b}-${c}`,
+      (a: string, b: string, c: string) => `+1 (${a})\n${b}-${c}`,
     ];
     const before = [
       "",
@@ -866,6 +891,8 @@ describe("what a check of her own words accepts", () => {
       "+44 20 7946 0958, or ",
       "UK +33 1 42 68 53 00; US ",
       "+49 30 12345678 / ",
+      // A contact list of three lines, with a +1 number first.
+      "+1 212 555 0000\n650 555 0100\n",
     ];
     const after = [
       "",
@@ -884,6 +911,9 @@ describe("what a check of her own words accepts", () => {
       " or +44 20 7946 0958",
       ", UK: +33 1 42 68 53 00",
       " / +49 30 12345678",
+      // A price with a space after its currency sign.
+      " $ 45",
+      " \u20ac 45.00",
     ];
     const distinct = new Set<string>();
     const used = { before: new Map<string, number>(), after: new Map<string, number>() };
