@@ -28,7 +28,12 @@ if (!production) {
 if (config.QUEUE === "inline") {
   // With Inngest, housekeeping is a scheduled function. Without it, a plain timer does the job.
   setInterval(() => {
-    metis.housekeeping().catch((error) => console.error("housekeeping failed:", error));
+    metis.housekeeping().catch((error: unknown) => {
+      // The class only. A database error carries the query's values, which can be her
+      // text, her number or an approval link's sealed text.
+      const kind = error instanceof Error ? error.constructor.name : typeof error;
+      console.error(`housekeeping failed (${/^\w{1,60}$/.test(kind) ? kind : "Error"})`);
+    });
   }, 60_000).unref();
 }
 

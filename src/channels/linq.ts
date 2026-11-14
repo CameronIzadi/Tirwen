@@ -37,8 +37,50 @@ const MAX_BODY_LENGTH = 10_000;
 /** Linq's limit on attachments by address in a message we send. Nothing limits what comes in. */
 const MAX_MEDIA = 40;
 const MAX_SIGNATURES = 10;
-/** Statuses with which Linq itself turns a request down before anything is queued. */
-const REFUSAL_STATUSES = new Set([400, 401, 403, 422, 429]);
+/** Linq documents its message ids as UUIDs. Nothing else is stored as one. */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The answers that prove Linq turned a send down before anything was queued: an HTTP
+ * status with the codes Linq's own error pages give for it, where the page describes a
+ * fault in the request, the credentials, the permission, the recipient or the attachment.
+ * Pages are at https://docs.linqapp.com/channel/imessage/error/codes/<N>xxx/<code>/ and
+ * were read on 2026-11-14.
+ *
+ * Left out on purpose, so they stay "unknown": everything Linq returns with 404, 409 or a
+ * 5xx; 4005 and 4008, which arrive later as message.failed; 2033, whose page does not name
+ * sending; and 1008, 1009, 2018, 2023 and 2028, which are about parts this file never
+ * sends. No code's page gives 422 for a send, so 422 has no entry.
+ */
+const REFUSALS: Readonly<Record<number, readonly number[]>> = {
+  400: [
+    1001, // a required field is missing
+    1002, // a phone number is not E.164
+    1003, // the request body is not valid JSON
+    1004, // the message's parts are not valid
+    1005, // a value is out of range or form (a link in a new chat's first message is this)
+    5004, // the attachment's file type is not supported
+    5005, // the attachment is too large
+    5006, // the attachment's content type does not match its address
+    5007, // the attachment's address could not be fetched
+  ],
+  401: [
+    2004, // the token is missing or not valid
+  ],
+  403: [
+    2005, // the token may not use this resource
+    2006, // the account may not send from this number
+    2008, // the recipient is not on the allowed list (sandbox: she must text first)
+    2011, // the feature is not enabled for the account
+    2024, // she asked to stop: "returned before the message is queued"
+    2026, // the recipient is on our blocklist
+    2027, // the line is restricted: "rejected before anything was created or sent"
+    2032, // no international plan: "rejected before anything was created or sent"
+  ],
+  429: [
+    1007, // rate limited. Linq's page does not say in words that nothing was queued.
+  ],
+};
 
 export interface LinqMessagingOptions {
   apiKey: string;
@@ -170,7 +212,7 @@ export class LinqMessaging implements MessagingAdapter {
       const id = SendResult.safeParse(body);
       if (!id.success) {
         throw new Error(
-          `Linq answered HTTP ${status} without a message id, so the text probably went out and cannot be matched`,
+          `Linq answered HTTP ${status} without a message id in the form of a UUID, so the text probably went out and cannot be matched`,
         );
       }
       if (isRecord(body) && (body.success === false || (body.error ?? null) !== null)) {
@@ -183,10 +225,13 @@ export class LinqMessaging implements MessagingAdapter {
     }
 
     const refusal = Refusal.safeParse(body);
-    // A refusal is believed only when everything about it agrees: a status Linq refuses
-    // with, its whole error body, the same status inside, and a code from the ranges its
-    // docs give for a request or a permission to fix.
-    if (REFUSAL_STATUSES.has(status) && refusal.success && refusal.data.error.status === status) {
+    // A refusal is believed only when everything about it agrees: Linq's whole error body,
+    // the same status inside it, and a code its docs give for that status.
+    if (
+      refusal.success &&
+      refusal.data.error.status === status &&
+      REFUSALS[status]?.includes(refusal.data.error.code)
+    ) {
       throw new DefiniteFailure(
         `Linq refused the text and nothing was queued: HTTP ${status}, Linq code ${refusal.data.error.code}`,
       );
@@ -203,22 +248,23 @@ export class LinqMessaging implements MessagingAdapter {
   }
 }
 
+// The id is stored as the action's reference and the message's external id. Only a UUID
+// is taken, so that nothing an answer echoes (a link, her text) can be stored through it.
 const SendResult = z.object({
-  chat: z.object({ message: z.object({ id: z.string().min(1) }) }),
+  chat: z.object({ message: z.object({ id: z.string().regex(UUID) }) }),
 });
 
 /**
- * Linq's error body, as its schema requires it, with a code that means "nothing was
- * queued". Its docs call 1xxx "fix the request" and 2xxx "fix auth or resource reference".
- * 3xxx is a server fault, and 4xxx (delivery) and 5xxx (attachments) are "sometimes".
- * The message must be there, as the schema says, and is never repeated.
+ * Linq's error body with every field its schema requires. The message and the doc
+ * address must be there and are never repeated. Which codes count is in REFUSALS.
  */
 const Refusal = z.object({
   success: z.literal(false),
   error: z.object({
     status: z.number(),
-    code: z.number().int().min(1000).max(2999),
+    code: z.number(),
     message: z.string(),
+    doc_url: z.string(),
   }),
 });
 
@@ -412,6 +458,8 @@ function read(raw: unknown, options: { ourNumber: string; now: Date }): LinqEven
   }
   const data = parsed.data;
 
+  // First, everything that can never be a customer's text. Each is acknowledged, so Linq
+  // does not send it again.
   if (data.direction !== "inbound" || data.sender_handle.is_me === true) {
     return ignored("our own message, echoed back");
   }
@@ -421,14 +469,6 @@ function read(raw: unknown, options: { ourNumber: string; now: Date }): LinqEven
   const owner = data.chat.owner_handle?.handle;
   if (owner !== undefined && owner !== options.ourNumber) {
     return ignored("a message to another line on the account");
-  }
-  // Linq's schema lets both of these be null. A text is taken as a customer's only when it
-  // is known to be hers alone and to our line. Not knowing is an error, so that it shows.
-  if (data.chat.is_group !== false) {
-    return unreadable("the message does not say whether its thread is a group");
-  }
-  if (owner === undefined) {
-    return unreadable("the message does not say which line it was sent to");
   }
   const from = data.sender_handle.handle;
   if (!E164.test(from)) {
@@ -448,7 +488,8 @@ function read(raw: unknown, options: { ourNumber: string; now: Date }): LinqEven
   const words: string[] = [];
   const media: { url: string; contentType?: string }[] = [];
   let attachments = 0;
-  let marked = false;
+  // Where among her words the first card stood, if there was one.
+  let cardAt: number | undefined;
   for (const part of data.parts) {
     if (part.type === "text" || part.type === "link") {
       if (typeof part.value !== "string") {
@@ -471,25 +512,48 @@ function read(raw: unknown, options: { ourNumber: string; now: Date }): LinqEven
           ...(typeof part.mime_type === "string" ? { contentType: storable(part.mime_type) } : {}),
         });
       }
-    } else if (!marked) {
+    } else if (cardAt === undefined) {
       // A card from an iMessage app, an app clip, or a kind this file does not know. Its
       // words and addresses are an app's and not hers, so none is copied. One marker, at
       // the place of the first, says something was there.
-      words.push(LINQ_UNREADABLE_PART_BODY);
-      marked = true;
+      cardAt = words.length;
     }
   }
-  let body = storable(words.join("\n"));
-  if (body.length > MAX_BODY_LENGTH) {
+  if (words.length === 0 && attachments === 0 && cardAt === undefined) {
+    // No parts at all, or only text parts with nothing in them.
+    return ignored("no text and no attachment");
+  }
+
+  // Only now, for a message that would become an event. Linq's schema lets both of these
+  // be null. A text is taken as a customer's only when it is known to be hers alone and to
+  // our line. Not knowing is an error, so that it shows on Linq's side.
+  if (data.chat.is_group !== false) {
+    return unreadable("the message does not say whether its thread is a group");
+  }
+  if (owner === undefined) {
+    return unreadable("the message does not say which line it was sent to");
+  }
+
+  // "Too long" is decided on her words alone, so a marker can never push them over.
+  const hers = storable(words.join("\n"));
+  const withCard =
+    cardAt === undefined
+      ? hers
+      : storable(
+          [...words.slice(0, cardAt), LINQ_UNREADABLE_PART_BODY, ...words.slice(cardAt)].join("\n"),
+        );
+  let body: string;
+  if (hers.length > MAX_BODY_LENGTH) {
     // The router takes at most 10,000 characters. A cut text could lose the end of what she
     // asked ("...do not book it"), so none of it is kept and nothing acts on part of it.
     body = LINQ_TOO_LONG_BODY;
+  } else if (withCard.length > MAX_BODY_LENGTH) {
+    // Her words fit and the card's marker does not. Her words are kept whole without it.
+    body = hers;
+  } else {
+    body = withCard;
   }
   if (body.length === 0) {
-    if (attachments === 0) {
-      // No parts at all, or only text parts with nothing in them.
-      return ignored("no text and no attachment");
-    }
     body = LINQ_MEDIA_ONLY_BODY;
   }
 

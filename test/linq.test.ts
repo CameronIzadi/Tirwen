@@ -18,7 +18,7 @@ import { DefiniteFailure } from "../src/channels/types.js";
 import { loadConfig } from "../src/config.js";
 import { ManualClock } from "../src/core/clock.js";
 import type { Database } from "../src/db/client.js";
-import { actions, businesses, customerIdentities, events } from "../src/db/schema.js";
+import { actions, businesses, customerIdentities, events, messages } from "../src/db/schema.js";
 import { customerScope, systemRun } from "../src/db/scope.js";
 import { Vault } from "../src/secrets/vault.js";
 import { freshDatabase, knownBusinessId, newPhone, replyOnce, toolOutputs } from "./helpers.js";
@@ -79,6 +79,9 @@ function fakeFetch(answer: (call: Call) => Response | Promise<Response>) {
   return { fn, calls };
 }
 
+/** A message id in the form Linq documents. */
+const uuid = (n: number) => `69a37c7d-af4f-4b5e-af42-${String(n).padStart(12, "0")}`;
+
 let accepted = 0;
 function acceptedResponse(id?: string): Response {
   accepted += 1;
@@ -86,7 +89,7 @@ function acceptedResponse(id?: string): Response {
     JSON.stringify({
       chat: {
         id: "chat-1",
-        message: { id: id ?? `linq-message-${accepted}`, delivery_status: "pending" },
+        message: { id: id ?? uuid(accepted), delivery_status: "pending" },
       },
     }),
     { status: 201 },
@@ -129,12 +132,12 @@ const hello = { to: "+15550101234", channel: "imessage" as const, body: "Hello" 
 
 describe("the Linq adapter", () => {
   it("sends one request to /v3/chats with the key inside the message", async () => {
-    const { fn, calls } = fakeFetch(() => acceptedResponse("linq-message-a"));
+    const { fn, calls } = fakeFetch(() => acceptedResponse(uuid(901)));
     const sent = await adapter(fn).send(
       { ...hello, media: [{ url: "https://cdn.test/a.jpg" }, { url: "https://cdn.test/b.png" }] },
       "action-key-1",
     );
-    expect(sent).toEqual({ providerRef: "linq-message-a" });
+    expect(sent).toEqual({ providerRef: uuid(901) });
     expect(calls).toHaveLength(1);
     expect(calls[0]?.url).toBe(CHATS_URL);
     expect(calls[0]?.init.method).toBe("POST");
@@ -172,10 +175,9 @@ describe("the Linq adapter", () => {
   it("takes any 2xx with a message id as accepted", async () => {
     for (const status of [200, 201, 202]) {
       const { fn } = fakeFetch(
-        () =>
-          new Response(JSON.stringify({ chat: { message: { id: `id-${status}` } } }), { status }),
+        () => new Response(JSON.stringify({ chat: { message: { id: uuid(status) } } }), { status }),
       );
-      expect(await adapter(fn).send(hello, "k")).toEqual({ providerRef: `id-${status}` });
+      expect(await adapter(fn).send(hello, "k")).toEqual({ providerRef: uuid(status) });
     }
   });
 
@@ -185,21 +187,51 @@ describe("the Linq adapter", () => {
     ["JSON with no message id", JSON.stringify({ chat: { id: "chat-1" } })],
     ["an empty message id", JSON.stringify({ chat: { message: { id: "" } } })],
     ["a message id that is not a string", JSON.stringify({ chat: { message: { id: 7 } } })],
-    ["the id in another place", JSON.stringify({ message: { id: "elsewhere" } })],
+    ["the id in another place", JSON.stringify({ message: { id: uuid(1) } })],
+    [
+      "an id that is not a UUID",
+      JSON.stringify({
+        chat: { message: { id: "NOT_AN_ID_abcdefghijklmnopqrstuvwxyz0123456789" } },
+      }),
+    ],
+    [
+      "a UUID with more after it",
+      JSON.stringify({ chat: { message: { id: `${uuid(1)}NOT_AN_ID` } } }),
+    ],
+    [
+      "a UUID after a line break",
+      JSON.stringify({ chat: { message: { id: `NOT_AN_ID\n${uuid(1)}` } } }),
+    ],
   ])("calls a 2xx with %s unknown", async (_name, body) => {
     const { fn, calls } = fakeFetch(() => new Response(body, { status: 201 }));
     const result = await outcome(adapter(fn).send(hello, "k"));
     expect(result.definite).toBe(false);
+    expect(result.message).not.toContain("NOT_AN_ID");
     expect(calls).toHaveLength(1);
   });
 
+  // Every pair Linq's error pages give for a send that was turned down before queueing.
   it.each([
+    [400, 1001],
+    [400, 1002],
+    [400, 1003],
+    [400, 1004],
     [400, 1005],
+    [400, 5004],
+    [400, 5005],
+    [400, 5006],
+    [400, 5007],
     [401, 2004],
+    [403, 2005],
+    [403, 2006],
+    [403, 2008],
+    [403, 2011],
     [403, 2024],
-    [422, 1003],
+    [403, 2026],
+    [403, 2027],
+    [403, 2032],
     [429, 1007],
-  ])("calls HTTP %i with Linq's own error body a refusal", async (status, code) => {
+  ])("calls HTTP %i with Linq's whole error body and code %i a refusal", async (status, code) => {
     const { fn, calls } = fakeFetch(() => linqError(status, code, "words written by Linq"));
     const result = await outcome(adapter(fn).send(hello, "k"));
     expect(result.definite).toBe(true);
@@ -227,7 +259,19 @@ describe("the Linq adapter", () => {
       }),
     ],
     ["403 with delivery code 4008", 403, complete(403, 4008)],
-    ["400 with attachment code 5007", 400, complete(400, 5007)],
+    ["400 with code 2009, which Linq gives only with 409", 400, complete(400, 2009)],
+    ["403 with code 2999, which Linq does not document", 403, complete(403, 2999)],
+    ["403 with code 2033, whose page does not name sending", 403, complete(403, 2033)],
+    ["403 with code 1005, which belongs to 400", 403, complete(403, 1005)],
+    ["400 with code 2024, which belongs to 403", 400, complete(400, 2024)],
+    ["401 with code 1007, which belongs to 429", 401, complete(401, 1007)],
+    ["422 with code 1003, which Linq's page gives with 400", 422, complete(422, 1003)],
+    ["422 with code 4005, which arrives later", 422, complete(422, 4005)],
+    [
+      "403 with no doc address",
+      403,
+      JSON.stringify({ success: false, error: { status: 403, code: 2024, message: "m" } }),
+    ],
     ["403 with server code 3001", 403, complete(403, 3001)],
     ["403 with a code below Linq's ranges", 403, complete(403, 999)],
     ["403 with a code that is not whole", 403, complete(403, 2024.5)],
@@ -236,12 +280,15 @@ describe("the Linq adapter", () => {
     [
       "403 with no message",
       403,
-      JSON.stringify({ success: false, error: { status: 403, code: 2024 } }),
+      JSON.stringify({ success: false, error: { status: 403, code: 2024, doc_url: "d" } }),
     ],
     [
       "403 with success not false",
       403,
-      JSON.stringify({ success: true, error: { status: 403, code: 2024, message: "m" } }),
+      JSON.stringify({
+        success: true,
+        error: { status: 403, code: 2024, message: "m", doc_url: "d" },
+      }),
     ],
   ])("calls HTTP %s unknown", async (_name, status, body) => {
     const { fn, calls } = fakeFetch(() => new Response(body, { status }));
@@ -252,9 +299,9 @@ describe("the Linq adapter", () => {
   });
 
   it.each([
-    ["success false", { success: false, chat: { message: { id: "m-1" } } }],
-    ["an error object", { error: { code: 4006 }, chat: { message: { id: "m-1" } } }],
-    ["an error that is only text", { error: "failed", chat: { message: { id: "m-1" } } }],
+    ["success false", { success: false, chat: { message: { id: uuid(1) } } }],
+    ["an error object", { error: { code: 4006 }, chat: { message: { id: uuid(1) } } }],
+    ["an error that is only text", { error: "failed", chat: { message: { id: uuid(1) } } }],
   ])("calls a 2xx that carries a message id and %s unknown", async (_name, body) => {
     const { fn, calls } = fakeFetch(() => new Response(JSON.stringify(body), { status: 201 }));
     expect((await outcome(adapter(fn).send(hello, "k"))).definite).toBe(false);
@@ -265,11 +312,11 @@ describe("the Linq adapter", () => {
     const { fn } = fakeFetch(
       () =>
         new Response(
-          JSON.stringify({ success: true, error: null, chat: { message: { id: "m-2" } } }),
+          JSON.stringify({ success: true, error: null, chat: { message: { id: uuid(2) } } }),
           { status: 201 },
         ),
     );
-    expect(await adapter(fn).send(hello, "k")).toEqual({ providerRef: "m-2" });
+    expect(await adapter(fn).send(hello, "k")).toEqual({ providerRef: uuid(2) });
   });
 
   it.each([400, 401, 403, 422, 429])(
@@ -941,6 +988,40 @@ describe("the Linq webhook", () => {
     expect(await stored(app.metis, "89e3566e-1d13-49e5-a8ee-48490d5bfeb7")).toHaveLength(0);
   });
 
+  it("acknowledges what could never be a customer's text, whatever else it leaves out", async () => {
+    const { fn, calls } = fakeFetch(() => acceptedResponse());
+    const app = linqApp(fn);
+    const reached = vi.spyOn(app.metis.router, "ingestExternal");
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { clock } = app;
+    const ours = { handle: OUR_NUMBER, is_me: true };
+    const email = { handle: "her@example.com", is_me: false };
+    const longAgo = new Date(clock.now().getTime() - 16 * 60_000).toISOString();
+    const stale = { reconciled_at: clock.now().toISOString(), sent_at: longAgo };
+
+    const never: Payload[] = [
+      received(clock, {
+        sender_handle: email,
+        chat: { id: "c", is_group: null, owner_handle: ours },
+      }),
+      received(clock, { parts: [], chat: { id: "c", is_group: false, owner_handle: null } }),
+      received(clock, { sender_handle: email, chat: { id: "c" } }),
+      received(clock, { parts: [], chat: { id: "c" } }),
+      received(clock, { parts: [{ type: "text", value: "" }], chat: { id: "c", is_group: null } }),
+      received(clock, { ...stale, chat: { id: "c", is_group: null, owner_handle: null } }),
+      received(clock, { direction: "outbound", sender_handle: ours, chat: { id: "c" } }),
+    ];
+    for (const payload of never) {
+      const response = await deliver(app, payload);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ status: "ignored" });
+      expect(await stored(app.metis, messageId(payload))).toHaveLength(0);
+    }
+    expect(logged).not.toHaveBeenCalled();
+    expect(reached).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(0);
+  });
+
   it("answers 500 when a message does not say it is one person's thread to our own line", async () => {
     const { fn, calls } = fakeFetch(() => acceptedResponse());
     const app = linqApp(fn);
@@ -956,6 +1037,21 @@ describe("the Linq webhook", () => {
       [received(clock, { chat: { id: "c", is_group: false } }), "which line"],
       [received(clock, { chat: { id: "c", owner_handle: ours } }), "is a group"],
       [received(clock, { chat: { id: "c" } }), "is a group"],
+      // An attachment or a card alone would become an event too, so the same is asked of it.
+      [
+        received(clock, {
+          parts: [{ type: "media", url: "https://cdn.linqapp.com/p.jpg", mime_type: "image/jpeg" }],
+          chat: { id: "c", is_group: null, owner_handle: ours },
+        }),
+        "is a group",
+      ],
+      [
+        received(clock, {
+          parts: [{ type: "app_clip", value: "https://clip.test" }],
+          chat: { id: "c", is_group: false, owner_handle: null },
+        }),
+        "which line",
+      ],
       [
         received(clock, { chat: { id: "c", is_group: false, owner_handle: { handle: null } } }),
         "layout",
@@ -1195,6 +1291,34 @@ describe("the Linq webhook", () => {
     expect(whole.kind === "message" && whole.event.body).toBe(most);
   });
 
+  it("never lets a card's marker push her own words over the limit", async () => {
+    const { fn } = fakeFetch(() => acceptedResponse());
+    const app = linqApp(fn);
+    const clip = { type: "app_clip", value: "https://clip.test" };
+    const hers = `${"x".repeat(9939)}Do NOT book it`;
+    expect(hers).toHaveLength(9953);
+    const payload = received(app.clock, { parts: [{ type: "text", value: hers }, clip] });
+    expect(await (await deliver(app, payload)).json()).toEqual({ status: "accepted" });
+    // The marker does not fit beside her words, so it is the marker that goes.
+    expect((await stored(app.metis, messageId(payload)))[0]?.payload).toMatchObject({ body: hers });
+
+    const options = { ourNumber: OUR_NUMBER, now: app.clock.now() };
+    const bodyOf = (parts: unknown[]) => {
+      const read = readLinqEvent(received(app.clock, { parts }), options);
+      return read.kind === "message" ? read.event.body : read.kind;
+    };
+    const full = "y".repeat(10_000);
+    expect(bodyOf([{ type: "text", value: full }, clip])).toBe(full);
+    expect(bodyOf([clip, { type: "text", value: full }])).toBe(full);
+    expect(bodyOf([{ type: "text", value: `${full}y` }, clip])).toBe(LINQ_TOO_LONG_BODY);
+    // With room for it, the marker is there: 10,000 less the marker and the line break.
+    const room = "z".repeat(10_000 - LINQ_UNREADABLE_PART_BODY.length - 1);
+    expect(bodyOf([{ type: "text", value: room }, clip])).toBe(
+      `${room}\n${LINQ_UNREADABLE_PART_BODY}`,
+    );
+    expect(bodyOf([{ type: "text", value: `${room}z` }, clip])).toBe(`${room}z`);
+  });
+
   it("keeps every attachment that comes in, however many", () => {
     const clock = new ManualClock();
     const many = received(clock, {
@@ -1253,14 +1377,14 @@ describe("the Linq webhook", () => {
 
 describe("the whole app on Linq", () => {
   it("answers a signed text through Linq, with the action's own key", async () => {
-    const { fn, calls } = fakeFetch(() => acceptedResponse("linq-reply-1"));
+    const { fn, calls } = fakeFetch(() => acceptedResponse(uuid(902)));
     const app = linqApp(fn, "Which salon?");
     const payload = received(app.clock);
     expect(await (await deliver(app, payload)).json()).toEqual({ status: "accepted" });
 
     const [action] = await textActions(app.metis, sender(payload));
     expect(action?.status).toBe("sent");
-    expect(action?.providerRef).toBe("linq-reply-1");
+    expect(action?.providerRef).toBe(uuid(902));
     expect(calls).toHaveLength(1);
     expect(calls[0]?.url).toBe(CHATS_URL);
     expect(calls[0]?.json).toEqual({
@@ -1387,64 +1511,101 @@ describe("the whole app on Linq", () => {
     };
   };
 
+  /** Runs a conversation up to the approval text, which Linq answers as the test says. */
+  async function sendApprovalText(answer: (token: string) => Response) {
+    const tokens: string[] = [];
+    const { fn } = fakeFetch((call) => {
+      const token = /\/a\/([A-Za-z0-9_-]+)/.exec(call.json.message.parts[0]?.value ?? "")?.[1];
+      if (!token) {
+        return acceptedResponse();
+      }
+      tokens.push(token);
+      return answer(token);
+    });
+    const app = linqApp(fn, paymentScript);
+    const first = received(app.clock);
+    await deliver(app, first);
+    const phone = sender(first);
+    const [identity] = await systemRun(app.metis.db, (tx) =>
+      tx
+        .select({ customerId: customerIdentities.customerId })
+        .from(customerIdentities)
+        .where(eq(customerIdentities.value, phone)),
+    );
+    const scope = customerScope(app.metis.db, identity?.customerId ?? "");
+    await scope.run((tx) =>
+      tx.insert(businesses).values({
+        customerId: scope.customerId,
+        name: "Halo Nails",
+        kind: "salon",
+        phone: "+15550100199",
+        namedByCustomerAt: app.clock.now(),
+      }),
+    );
+    const response = await deliver(
+      app,
+      received(app.clock, {
+        sender_handle: { handle: phone, is_me: false },
+        parts: [{ type: "text", value: "Pay the deposit at Halo Nails" }],
+      }),
+    );
+    expect(tokens).toHaveLength(1);
+    const token = tokens[0] ?? "";
+    expect(token.length).toBeGreaterThanOrEqual(40);
+    /** True if any 20 characters in a row of the token are in the text. */
+    const holdsToken = (text: string) =>
+      Array.from({ length: token.length - 19 }, (_, at) => token.slice(at, at + 20)).some((slice) =>
+        text.includes(slice),
+      );
+    return { app, phone, scope, token, response, holdsToken };
+  }
+
   it.each([
     ["an unknown outcome", 503, 4004, "unknown"],
     ["a refusal", 403, 2005, "failed"],
   ])(
     "stores no part of an approval link that Linq's error repeats, after %s",
     async (_name, status, code, expected) => {
-      const tokens: string[] = [];
-      const { fn } = fakeFetch((call) => {
-        const token = /\/a\/([A-Za-z0-9_-]+)/.exec(call.json.message.parts[0]?.value ?? "")?.[1];
-        if (!token) {
-          return acceptedResponse();
-        }
-        tokens.push(token);
-        // Padded so that a cut at 200 characters would fall one short of the token's end.
-        return linqError(status, code, "X".repeat(158) + token);
-      });
-      const app = linqApp(fn, paymentScript);
-      const first = received(app.clock);
-      await deliver(app, first);
-      const phone = sender(first);
-      const [identity] = await systemRun(app.metis.db, (tx) =>
-        tx
-          .select({ customerId: customerIdentities.customerId })
-          .from(customerIdentities)
-          .where(eq(customerIdentities.value, phone)),
+      // Padded so that a cut at 200 characters would fall one short of the token's end.
+      const { app, phone, holdsToken } = await sendApprovalText((token) =>
+        linqError(status, code, "X".repeat(158) + token),
       );
-      const scope = customerScope(app.metis.db, identity?.customerId ?? "");
-      await scope.run((tx) =>
-        tx.insert(businesses).values({
-          customerId: scope.customerId,
-          name: "Halo Nails",
-          kind: "salon",
-          phone: "+15550100199",
-          namedByCustomerAt: app.clock.now(),
-        }),
-      );
-      await deliver(
-        app,
-        received(app.clock, {
-          sender_handle: { handle: phone, is_me: false },
-          parts: [{ type: "text", value: "Pay the deposit at Halo Nails" }],
-        }),
-      );
-
-      expect(tokens).toHaveLength(1);
-      const token = tokens[0] ?? "";
-      expect(token.length).toBeGreaterThanOrEqual(40);
       const texts = await textActions(app.metis, phone);
       const carried = texts.filter((action) => action.status === expected);
       expect(carried).toHaveLength(1);
       const everything = JSON.stringify(texts.map((action) => action.error));
       expect(everything).toContain(`Linq code ${code}`);
-      for (let at = 0; at + 20 <= token.length; at += 1) {
-        expect(everything).not.toContain(token.slice(at, at + 20));
-      }
+      expect(holdsToken(everything)).toBe(false);
       expect(everything).not.toContain("XXXX");
     },
   );
+
+  it.each([
+    ["the link's token", (token: string) => token],
+    ["the token and a NUL", (token: string) => `${token}${String.fromCharCode(0)}`],
+    ["the token after a real id", (token: string) => `${uuid(7)}${token}`],
+  ])("stores no approval link that comes back as the message id: %s", async (_name, id) => {
+    const printed = [
+      vi.spyOn(console, "error").mockImplementation(() => {}),
+      vi.spyOn(console, "log").mockImplementation(() => {}),
+      vi.spyOn(console, "warn").mockImplementation(() => {}),
+    ];
+    const { app, phone, scope, response, holdsToken } = await sendApprovalText(
+      (token) =>
+        new Response(JSON.stringify({ chat: { id: "chat-1", message: { id: id(token) } } }), {
+          status: 201,
+        }),
+    );
+    expect(response.status).toBe(200);
+    const texts = await textActions(app.metis, phone);
+    // The approval text is the one that is not "sent": it probably went out, unmatched.
+    expect(texts.filter((action) => action.status === "unknown")).toHaveLength(1);
+    expect(texts.filter((action) => action.status === "sent")).toHaveLength(0);
+    const kept = await scope.run((tx) => tx.select().from(messages));
+    expect(holdsToken(JSON.stringify(texts))).toBe(false);
+    expect(holdsToken(JSON.stringify(kept))).toBe(false);
+    expect(holdsToken(JSON.stringify(printed.flatMap((spy) => spy.mock.calls)))).toBe(false);
+  });
 
   it("has no way to pose as a customer in development once Linq is connected", async () => {
     const { fn } = fakeFetch(() => acceptedResponse());

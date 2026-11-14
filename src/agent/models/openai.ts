@@ -19,14 +19,6 @@ type InputItem =
   | { type: "function_call"; call_id: string; name: string; arguments: string }
   | { type: "function_call_output"; call_id: string; output: string };
 
-interface ResponsesOutputItem {
-  type: string;
-  call_id?: string;
-  name?: string;
-  arguments?: string;
-  content?: { type: string; text?: string }[];
-}
-
 /** The statuses OpenAI documents for a response. Only these are repeated in an error. */
 const KNOWN_STATUSES = ["completed", "failed", "in_progress", "cancelled", "queued", "incomplete"];
 
@@ -44,7 +36,9 @@ const KNOWN_STATUSES = ["completed", "failed", "in_progress", "cancelled", "queu
  *
  * NOT run against the live API: a cut-off response (`incomplete`), a failed status, a
  * timeout, the checks added after that commit (only a `completed` response is acted on;
- * transport and parser errors get fixed wording), the app's own server, and any other effort.
+ * transport and parser errors get fixed wording; an unfinished or malformed output item, or
+ * a token count that is not a whole number, refuses the whole response), the app's own
+ * server, and any other effort.
  *
  * The effort and output cap parameters (`reasoning.effort`, `max_output_tokens`) and the
  * `incomplete` status follow OpenAI's reference as read on 2026-11-14.
@@ -132,8 +126,8 @@ export class OpenAIModel implements ModelClient {
       status?: unknown;
       error?: unknown;
       incomplete_details?: { reason?: unknown } | null;
-      output?: ResponsesOutputItem[];
-      usage?: { input_tokens?: number; output_tokens?: number };
+      output?: unknown;
+      usage?: unknown;
     };
     if (data.status === "incomplete") {
       // A response that was cut off comes back with HTTP 200. It can hold half a tool call,
@@ -166,30 +160,90 @@ export class OpenAIModel implements ModelClient {
       throw new Error("the model's response had no list of output");
     }
 
+    // Every item is checked before anything is handed back, so one bad item means no tool
+    // call from this response runs. An item of a kind not read here (reasoning, and
+    // whatever comes later) is skipped untouched.
     const toolCalls: ToolCall[] = [];
     const texts: string[] = [];
-    for (const item of data.output ?? []) {
-      if (item.type === "function_call" && item.call_id && item.name) {
-        toolCalls.push({ id: item.call_id, name: item.name, arguments: item.arguments ?? "{}" });
+    for (const item of data.output as unknown[]) {
+      if (!isRecord(item) || typeof item.type !== "string") {
+        throw new Error(MALFORMED_ITEM);
+      }
+      if (item.type === "function_call") {
+        // The whole response can be completed while one call in it is marked unfinished.
+        const finished = item.status === undefined || item.status === "completed";
+        if (
+          !finished ||
+          typeof item.call_id !== "string" ||
+          item.call_id === "" ||
+          typeof item.name !== "string" ||
+          item.name === "" ||
+          typeof item.arguments !== "string"
+        ) {
+          throw new Error(MALFORMED_ITEM);
+        }
+        toolCalls.push({ id: item.call_id, name: item.name, arguments: item.arguments });
       } else if (item.type === "message") {
-        for (const part of item.content ?? []) {
-          if (part.type === "output_text" && part.text) {
-            texts.push(part.text);
+        const finished = item.status === undefined || item.status === "completed";
+        if (!finished || (item.content !== undefined && !Array.isArray(item.content))) {
+          throw new Error(MALFORMED_ITEM);
+        }
+        for (const part of (item.content ?? []) as unknown[]) {
+          if (!isRecord(part)) {
+            throw new Error(MALFORMED_ITEM);
+          }
+          if (part.type === "output_text") {
+            if (typeof part.text !== "string") {
+              throw new Error(MALFORMED_ITEM);
+            }
+            // The live API closes a run with an empty text. That is nothing said.
+            if (part.text) {
+              texts.push(part.text);
+            }
           }
         }
       }
     }
+    const usage = readUsage(data.usage);
     return {
       text: texts.length > 0 ? texts.join("\n") : undefined,
       toolCalls,
-      usage: data.usage
-        ? {
-            inputTokens: data.usage.input_tokens ?? 0,
-            outputTokens: data.usage.output_tokens ?? 0,
-          }
-        : undefined,
+      usage,
     };
   }
+}
+
+const MALFORMED_ITEM = "the model's response had an output item that was unfinished or malformed";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * The token counts, which the runner adds up and stores. A count that is not a plain whole
+ * number would be joined on as text or break the write, and the database's error would
+ * then quote it. Other fields inside `usage` are ignored.
+ */
+function readUsage(usage: unknown): ModelResponse["usage"] {
+  if (usage === undefined || usage === null) {
+    return undefined;
+  }
+  if (!isRecord(usage)) {
+    throw new Error(MALFORMED_USAGE);
+  }
+  return { inputTokens: count(usage.input_tokens), outputTokens: count(usage.output_tokens) };
+}
+
+const MALFORMED_USAGE = "the model's response had token counts that were not whole numbers";
+
+function count(value: unknown): number {
+  if (value === undefined) {
+    return 0;
+  }
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error(MALFORMED_USAGE);
+  }
+  return value;
 }
 
 function toInputItems(message: ModelMessage): InputItem[] {

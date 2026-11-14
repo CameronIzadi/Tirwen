@@ -669,3 +669,204 @@ describe("errors from the transport and the parser", () => {
     expect(metis.fakes?.messaging.bodies()).toEqual([]);
   });
 });
+
+const call = (extra: Json): Json => ({
+  type: "function_call",
+  call_id: "c",
+  name: "reply_to_customer",
+  arguments: '{"text":"from a call that must not run"}',
+  ...extra,
+});
+const completed = (output: unknown, usage?: unknown): Json => ({
+  status: "completed",
+  output,
+  ...(usage === undefined ? {} : { usage }),
+});
+const ITEM_ERROR = "the model's response had an output item that was unfinished or malformed";
+const USAGE_ERROR = "the model's response had token counts that were not whole numbers";
+
+describe("the items of a completed response", () => {
+  it("refuses the whole response when one item is unfinished or malformed", async () => {
+    const good = call({ status: "completed" });
+    const text = (value: unknown): Json => ({
+      type: "message",
+      content: [{ type: "output_text", text: value }],
+    });
+    const outputs: unknown[][] = [
+      [call({ status: "incomplete" })],
+      [call({ status: "in_progress" })],
+      [call({ status: null })],
+      [call({ arguments: ['{"text":"from a call that must not run"}'] })],
+      [call({ arguments: { text: "from a call that must not run" } })],
+      [call({ arguments: undefined })],
+      [call({ call_id: "" })],
+      [call({ call_id: 7 })],
+      [call({ name: "" })],
+      [call({ name: ["reply_to_customer"] })],
+      [42],
+      [null],
+      ["from a call that must not run"],
+      [[good]],
+      [{ call_id: "c", name: "reply_to_customer", arguments: "{}" }],
+      [{ ...good, type: 7 }],
+      [text({ toString: "from a call that must not run" })],
+      [text(42)],
+      [text(undefined)],
+      [{ type: "message", content: "from a call that must not run" }],
+      [{ type: "message", content: [null] }],
+      [{ type: "message", content: ["from a call that must not run"] }],
+      [{ ...text("from a call that must not run"), status: "in_progress" }],
+      // A good call beside a bad item is not handed back either.
+      [good, call({ status: "incomplete" })],
+      [good, 42],
+      [good, text({})],
+    ];
+    for (const output of outputs) {
+      const { fn } = fakeFetch(() => completed(output));
+      const model = new OpenAIModel({ apiKey: DUMMY_KEY, fetch: fn });
+      const { said, error } = await whatItSays(model.respond(request));
+      expect(error.message).toBe(ITEM_ERROR);
+      expect(said).not.toContain("must not run");
+      expect(error.cause).toBeUndefined();
+    }
+  });
+
+  it("reads a finished call as the live API sends it, and skips items of other kinds", async () => {
+    const { fn } = fakeFetch(() =>
+      completed([
+        { type: "reasoning", id: "rs_1", summary: [], status: "in_progress", content: 42 },
+        {
+          type: "function_call",
+          id: "fc_live",
+          status: "completed",
+          call_id: "call_live_2",
+          name: "reply_to_customer",
+          arguments: '{"text":"Which salon?"}',
+          phase: "commentary",
+          something_new: [1, { two: 2 }],
+        },
+        { type: "something_later", status: "incomplete", arguments: ["x"] },
+        {
+          type: "message",
+          status: "completed",
+          content: [
+            { type: "refusal", text: 42 },
+            { type: "output_text", text: "", annotations: [] },
+          ],
+        },
+        { type: "message" },
+      ]),
+    );
+    const response = await new OpenAIModel({ apiKey: DUMMY_KEY, fetch: fn }).respond(request);
+    expect(response).toEqual({
+      text: undefined,
+      toolCalls: [
+        { id: "call_live_2", name: "reply_to_customer", arguments: '{"text":"Which salon?"}' },
+      ],
+      usage: undefined,
+    });
+  });
+
+  it("sends her nothing from an unfinished call through the whole app, and leaves the event failed", async () => {
+    for (const status of ["incomplete", "in_progress"]) {
+      const { fn, sent } = fakeFetch(() =>
+        completed([call({ status, arguments: '{"text":"from incomplete call"}' })]),
+      );
+      const metis = appOn(fn);
+      const after = await afterText(metis);
+      expect(sent).toHaveLength(1);
+      expect(metis.fakes?.messaging.bodies()).toEqual([]);
+      expect(after.status).toBe("failed");
+      expect(after.error).toContain(ITEM_ERROR);
+    }
+  });
+});
+
+describe("the token counts of a completed response", () => {
+  it("refuses a count that is not a whole number of zero or more", async () => {
+    const bodies: string[] = [
+      ...[
+        { input_tokens: "12" },
+        { output_tokens: "12" },
+        { input_tokens: -1 },
+        { output_tokens: -1 },
+        { input_tokens: 1.5 },
+        { input_tokens: null },
+        { input_tokens: "NaN" },
+        { input_tokens: [3] },
+        { input_tokens: { valueOf: 3 } },
+        { input_tokens: true },
+        { input_tokens: 3, output_tokens: "PRIVATE42" },
+        "PRIVATE42",
+        7,
+        [3, 4],
+      ].map((usage) => JSON.stringify(completed([call({})], usage))),
+      // Written out, because JSON.stringify cannot carry these.
+      '{"status":"completed","output":[],"usage":{"input_tokens":1e400}}',
+      '{"status":"completed","output":[],"usage":{"output_tokens":9007199254740993}}',
+      '{"status":"completed","output":[],"usage":{"input_tokens":-0.5}}',
+    ];
+    for (const body of bodies) {
+      const { fn } = rawFetch(body);
+      const model = new OpenAIModel({ apiKey: DUMMY_KEY, fetch: fn });
+      const { said, error } = await whatItSays(model.respond(request));
+      expect(error.message).toBe(USAGE_ERROR);
+      expect(said).not.toContain("PRIVATE42");
+      expect(error.cause).toBeUndefined();
+    }
+  });
+
+  it("reads whole counts, takes a missing one as zero and ignores the rest of usage", async () => {
+    const cases: [unknown, unknown][] = [
+      [
+        { input_tokens: 0, output_tokens: 0 },
+        { inputTokens: 0, outputTokens: 0 },
+      ],
+      [{ input_tokens: 5 }, { inputTokens: 5, outputTokens: 0 }],
+      [{}, { inputTokens: 0, outputTokens: 0 }],
+      [
+        {
+          input_tokens: 10,
+          output_tokens: 1,
+          input_tokens_details: { cached_tokens: "any" },
+          output_tokens_details: { reasoning_tokens: -1 },
+          total_tokens: "11",
+        },
+        { inputTokens: 10, outputTokens: 1 },
+      ],
+      [null, undefined],
+    ];
+    for (const [usage, expected] of cases) {
+      const { fn } = fakeFetch(() => ({ status: "completed", output: [], usage }));
+      const response = await new OpenAIModel({ apiKey: DUMMY_KEY, fetch: fn }).respond(request);
+      expect(response.usage).toEqual(expected);
+    }
+  });
+
+  it("keeps a count that repeats the request's key out of the stored event", async () => {
+    // A provider at fault that hands the Authorization header back as a count.
+    const fn = (async (_input: unknown, init?: RequestInit) => {
+      const header = new Headers(init?.headers).get("authorization");
+      return new Response(
+        JSON.stringify(completed([], { input_tokens: `${header}\u0000`, output_tokens: 0 })),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+    const config = loadConfig({
+      METIS_ENV: "test",
+      PUBLIC_BASE_URL: "https://metis.test",
+      OPENAI_API_KEY: KEY_PART,
+    } as NodeJS.ProcessEnv);
+    const metis = createMetis(config, {
+      database,
+      clock: new ManualClock(),
+      vault: Vault.ephemeral(),
+      fetch: fn,
+    });
+    const after = await afterText(metis);
+    expect(after.status).toBe("failed");
+    expect(after.error).toBe(USAGE_ERROR);
+    expect(after.error + after.failures).not.toContain("DUMMY-SECRET");
+    expect(after.error + after.failures).not.toContain("Bearer");
+  });
+});

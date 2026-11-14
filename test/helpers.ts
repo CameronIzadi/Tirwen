@@ -33,8 +33,31 @@ export async function freshDatabase(): Promise<Database> {
 /** Any fixed number: every test file must ask for the same lock. */
 const MIGRATE_LOCK = 4_815_162_342;
 
-async function freshServerDatabase(serverUrl: string): Promise<Database> {
-  const name = `metis_test_${randomUUID().replaceAll("-", "")}`;
+/**
+ * The settings after the ? that the tests' address may carry. The postgres driver uses
+ * these itself. Every other one it copies into the message that opens the connection,
+ * after the user and the database, so it replaces them: ?database=x or ?user=y would run
+ * the migrations in another database or as another user, and ?options=, ?role= or
+ * ?search_path= would change who or where from inside the session.
+ */
+const SAFE_ADDRESS_SETTINGS = new Set([
+  "sslmode",
+  "ssl",
+  "sslrootcert",
+  "sslcert",
+  "sslkey",
+  "sslnegotiation",
+  "channel_binding",
+  "connect_timeout",
+  "target_session_attrs",
+  "application_name",
+]);
+
+/**
+ * The address of one new test database on the server TEST_DATABASE_URL names. Its errors
+ * use fixed words, because the address holds a password.
+ */
+export function testDatabaseUrl(serverUrl: string, name: string): string {
   let url: URL;
   try {
     url = new URL(serverUrl);
@@ -43,7 +66,20 @@ async function freshServerDatabase(serverUrl: string): Promise<Database> {
     // password included.
     throw new Error("TEST_DATABASE_URL is not a valid connection address");
   }
+  for (const setting of url.searchParams.keys()) {
+    if (!SAFE_ADDRESS_SETTINGS.has(setting)) {
+      throw new Error(
+        "TEST_DATABASE_URL has a setting after the ? that could send the migrations to another database or user. Remove it",
+      );
+    }
+  }
   url.pathname = `/${name}`;
+  return url.href;
+}
+
+async function freshServerDatabase(serverUrl: string): Promise<Database> {
+  const name = `metis_test_${randomUUID().replaceAll("-", "")}`;
+  const url = testDatabaseUrl(serverUrl, name);
   // One connection, because a session lock belongs to the connection that took it.
   const admin = postgres(serverUrl, { max: 1, onnotice: () => {} });
   let database: Database | undefined;
@@ -51,7 +87,7 @@ async function freshServerDatabase(serverUrl: string): Promise<Database> {
   try {
     await admin.unsafe(`create database ${name}`);
     created = true;
-    database = createDatabase({ url: url.href });
+    database = createDatabase({ url });
     // Roles belong to the whole server, and test files run side by side. Two migrations
     // that create and grant metis_app at the same moment can fail, so they take turns.
     await admin`select pg_advisory_lock(${MIGRATE_LOCK})`;

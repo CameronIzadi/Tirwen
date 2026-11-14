@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { loadConfig, loadEnvFile } from "../src/config.js";
-import { freshDatabase } from "./helpers.js";
+import { freshDatabase, testDatabaseUrl } from "./helpers.js";
 
 // Made up for these tests. They only look like keys.
 const LOOKS_SECRET = "sk-live-9f8e7d6c5b4a-looks-like-a-key";
@@ -166,6 +166,61 @@ describe("the test database address", () => {
     expect(`${error.stack} ${JSON.stringify(error)} ${String(error.input)}`).not.toContain(
       "DUMMY_PASSWORD",
     );
+  });
+});
+
+describe("the address of a new test database", () => {
+  const SERVER = "postgres://review_user:DUMMY_PASSWORD@db-host.invalid:5432/postgres";
+
+  it("keeps the server and swaps in the new database's name", () => {
+    expect(testDatabaseUrl(SERVER, "metis_test_1")).toBe(
+      "postgres://review_user:DUMMY_PASSWORD@db-host.invalid:5432/metis_test_1",
+    );
+  });
+
+  it("keeps a setting the driver uses for the connection itself", () => {
+    expect(testDatabaseUrl(`${SERVER}?sslmode=require`, "metis_test_1")).toBe(
+      "postgres://review_user:DUMMY_PASSWORD@db-host.invalid:5432/metis_test_1?sslmode=require",
+    );
+  });
+
+  // Each of these would be copied into the message that opens the connection.
+  it.each([
+    "database=existing_db",
+    "DATABASE=existing_db",
+    "user=owner",
+    "options=-c%20role%3Downer",
+    "role=owner",
+    "search_path=elsewhere",
+    "session_authorization=owner",
+    "sslmode=require&database=existing_db",
+  ])("refuses ?%s without showing any part of the address", (query) => {
+    const said = whatItSays(() => testDatabaseUrl(`${SERVER}?${query}`, "metis_test_1"));
+    expect(said).toContain("TEST_DATABASE_URL has a setting after the ?");
+    for (const part of ["DUMMY_PASSWORD", "review_user", "db-host", "existing_db", "owner"]) {
+      expect(said).not.toContain(part);
+    }
+  });
+});
+
+describe("what the server and the migration script print", () => {
+  it("never hands an error object to the console, and lets none escape", () => {
+    const root = new URL("../", import.meta.url);
+    for (const path of ["src/server.ts", "src/db/migrate.ts"]) {
+      const text = readFileSync(new URL(path, root), "utf8");
+      // What each console call is given, with the plain strings taken out. A template
+      // stays, so that an error placed inside one is seen too.
+      const calls = text.match(/console\.\w+\([^;]*\);/g) ?? [];
+      expect(calls.length).toBeGreaterThan(0);
+      for (const call of calls) {
+        const given = call.replace(/^console\.\w+/, "").replace(/"[^"]*"/g, "");
+        expect(given).not.toMatch(/\b(?:error|err|cause|reason)\b/);
+      }
+      expect(text).not.toMatch(/\.(?:message|stack)\b/);
+    }
+    const migrate = readFileSync(new URL("src/db/migrate.ts", root), "utf8");
+    expect(migrate).toMatch(/try \{\s*await database\.migrate\(\);\s*\} catch/);
+    expect(migrate).toContain("process.exit(1)");
   });
 });
 

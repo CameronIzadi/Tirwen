@@ -31,6 +31,11 @@ export interface WorkflowOptions {
  * our events and keys, whatever isDev says: a URL in INNGEST_DEV, and the three base
  * addresses. Production refuses to start with any of them set.
  *
+ * The check is made once, when the app is built. The SDK reads the environment again on
+ * every request, and nothing here filters what it reads. Nothing in this codebase changes
+ * the environment after start, but a process that did set one of these later would not be
+ * caught.
+ *
  * Left alone on purpose, because they change neither the destination nor the signature
  * check: INNGEST_ENV and the hosting platforms' branch names (a header naming the
  * environment), INNGEST_SIGNING_KEY_FALLBACK (a second key, for rotating), INNGEST_SERVE_ORIGIN,
