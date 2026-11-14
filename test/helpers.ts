@@ -1,0 +1,207 @@
+import { eq } from "drizzle-orm";
+import type { ModelRequest } from "../src/agent/model.js";
+import { type Script, ScriptedModel } from "../src/agent/models/scripted.js";
+import { decideCall, type Grant } from "../src/agent/policy.js";
+import { createMetis, type Metis } from "../src/app.js";
+import type { FakeMessaging, FakeVoice } from "../src/channels/fake.js";
+import { loadConfig } from "../src/config.js";
+import { ManualClock } from "../src/core/clock.js";
+import { createDatabase, type Database } from "../src/db/client.js";
+import { businesses, customerIdentities, events } from "../src/db/schema.js";
+import { customerScope, type Scope, systemRun } from "../src/db/scope.js";
+import type { IngestResult } from "../src/events/router.js";
+import { Vault } from "../src/secrets/vault.js";
+
+/** One in-process Postgres with the migrations applied. Share it across the tests in a file. */
+export async function freshDatabase(): Promise<Database> {
+  const database = createDatabase();
+  await database.migrate();
+  return database;
+}
+
+let phoneCounter = 0;
+/** A phone number no other test uses, so tests in one file do not touch each other's customer. */
+export function newPhone(): string {
+  phoneCounter += 1;
+  return `+1555${String(1_000_000 + phoneCounter)}`;
+}
+
+export interface Harness {
+  metis: Metis;
+  clock: ManualClock;
+  model: ScriptedModel;
+  messaging: FakeMessaging;
+  voice: FakeVoice;
+  /** Delivers a text from a customer, as the texting provider would. */
+  text(
+    from: string,
+    body: string,
+    options?: { externalId?: string; channel?: "imessage" | "sms" },
+  ): Promise<IngestResult>;
+  /** The scope of the customer who owns this phone number. */
+  scopeFor(phone: string): Promise<Scope>;
+  /** Adds a salon she has named, as if an earlier conversation had. */
+  addNamedSalon(scope: Scope, name?: string): Promise<string>;
+  /** The approval link in the most recent text that has one. */
+  lastApprovalToken(): string;
+  /** The stored state of an event. */
+  eventStatus(eventId: string): Promise<string | undefined>;
+}
+
+let textCounter = 0;
+
+export function harness(
+  database: Database,
+  options: { script?: Script; queueMode?: "immediate" | "manual" } = {},
+): Harness {
+  const clock = new ManualClock();
+  const model = new ScriptedModel(options.script ?? []);
+  const config = loadConfig({
+    METIS_ENV: "test",
+    PUBLIC_BASE_URL: "https://metis.test",
+  } as NodeJS.ProcessEnv);
+  const metis = createMetis(config, {
+    database,
+    model,
+    clock,
+    vault: Vault.ephemeral(),
+    inlineQueueMode: options.queueMode ?? "immediate",
+  });
+  if (!metis.fakes) {
+    throw new Error("the test harness expects the stand-in providers");
+  }
+  const { messaging, voice } = metis.fakes;
+  return {
+    metis,
+    clock,
+    model,
+    messaging,
+    voice,
+    text(from, body, textOptions = {}) {
+      textCounter += 1;
+      return metis.router.ingestExternal({
+        type: "message.received",
+        source: "test",
+        externalId: textOptions.externalId ?? `text-${textCounter}`,
+        channel: textOptions.channel ?? "imessage",
+        from,
+        body,
+      });
+    },
+    async scopeFor(phone) {
+      const [identity] = await systemRun(metis.db, (tx) =>
+        tx
+          .select({ customerId: customerIdentities.customerId })
+          .from(customerIdentities)
+          .where(eq(customerIdentities.value, phone))
+          .limit(1),
+      );
+      if (!identity) {
+        throw new Error(`no customer has the phone number ${phone}`);
+      }
+      return customerScope(metis.db, identity.customerId);
+    },
+    async addNamedSalon(scope, name = "Halo Nails") {
+      const [salon] = await scope.run((tx) =>
+        tx
+          .insert(businesses)
+          .values({
+            customerId: scope.customerId,
+            name,
+            kind: "salon",
+            phone: "+15550100199",
+            namedByCustomerAt: clock.now(),
+          })
+          .returning({ id: businesses.id }),
+      );
+      if (!salon) {
+        throw new Error("could not add the salon");
+      }
+      return salon.id;
+    },
+    lastApprovalToken() {
+      for (const body of [...messaging.bodies()].reverse()) {
+        const match = /\/a\/([A-Za-z0-9_-]+)/.exec(body);
+        if (match?.[1]) {
+          return match[1];
+        }
+      }
+      throw new Error("no text with an approval link was sent");
+    },
+    async eventStatus(eventId) {
+      const [row] = await systemRun(metis.db, (tx) =>
+        tx.select({ status: events.status }).from(events).where(eq(events.id, eventId)),
+      );
+      return row?.status;
+    },
+  };
+}
+
+/**
+ * What the database itself said when it refused something. Drizzle wraps the database's
+ * error in its own, so the real reason is one or more causes down.
+ */
+export async function refusal(work: Promise<unknown>): Promise<string> {
+  try {
+    await work;
+  } catch (error) {
+    const said: string[] = [];
+    for (let at: unknown = error; at instanceof Error; at = at.cause) {
+      said.push(at.message);
+    }
+    return said.join(" <- ");
+  }
+  return "nothing was refused";
+}
+
+/** A grant from policy, for tests that record an approved call directly. */
+export function callGrant(): Grant {
+  const verdict = decideCall({
+    trust: "customer",
+    business: {
+      kind: "salon",
+      phone: "+15550100199",
+      namedByCustomerAt: new Date(),
+      healthSharingApprovedAt: null,
+    },
+    shareHealth: false,
+    earlierCall: "none",
+  });
+  if (verdict.decision !== "allow") {
+    throw new Error("expected policy to allow this call");
+  }
+  return verdict.grant;
+}
+
+/** A script for a model that sends one reply per run and then stops, as a real model would. */
+export function replyOnce(text: string): Script {
+  return (request) =>
+    request.messages.at(-1)?.role === "tool"
+      ? { toolCalls: [] }
+      : {
+          toolCalls: [
+            {
+              id: `reply_${request.messages.length}`,
+              name: "reply_to_customer",
+              arguments: JSON.stringify({ text }),
+            },
+          ],
+        };
+}
+
+/** The parsed outputs of the tool calls the model has been shown so far, oldest first. */
+export function toolOutputs(request: ModelRequest): Record<string, unknown>[] {
+  return request.messages.flatMap((message) =>
+    message.role === "tool" ? [JSON.parse(message.content) as Record<string, unknown>] : [],
+  );
+}
+
+/** The id of the first business listed in what the model was told it knows. */
+export function knownBusinessId(request: ModelRequest): string | undefined {
+  return /"business_id": "([0-9a-f-]{36})"/.exec(request.system)?.[1];
+}
+
+/** Everything the model was shown across a whole test, as one string, for "never saw X" checks. */
+export function everythingTheModelSaw(model: ScriptedModel): string {
+  return JSON.stringify(model.requests);
+}

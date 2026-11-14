@@ -1,0 +1,3 @@
+# Every text file is stored and checked out with LF line endings, on every machine.
+# Without this, a checkout on Windows gets CRLF and the formatter check fails.
+* text=auto eol=lf

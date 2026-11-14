@@ -1,0 +1,365 @@
+// Database tables. Keep this file free of local imports: drizzle-kit loads it by itself.
+//
+// Every table that holds a customer's data has a customer_id column. Row security on that
+// column, grants and CHECK constraints are added in a hand-written migration
+// (drizzle/*_row_security.sql), not here.
+
+import {
+  bigint,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
+
+const id = () => uuid("id").primaryKey().defaultRandom();
+const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
+const ts = (name: string) => timestamp(name, { withTimezone: true });
+
+export type Trust = "customer" | "third_party" | "system";
+export type Channel = "imessage" | "sms";
+export type BusinessKind = "salon" | "medical" | "retail" | "other";
+export type ActionKind = "message.send" | "call.place" | "payment.make";
+export type ActionStatus =
+  | "awaiting_approval"
+  | "approved"
+  | "sending"
+  | "sent"
+  | "unknown"
+  | "failed"
+  | "cancelled";
+export type EventStatus = "received" | "processing" | "done" | "failed" | "dropped";
+export type BasisRef = { type: "message" | "action" | "event" | "call"; id: string };
+
+/** One person who texts Metis. */
+export const customers = pgTable("customers", {
+  id: id(),
+  timezone: text("timezone").notNull().default("America/New_York"),
+  createdAt: createdAt(),
+});
+
+/** A verified phone number or email address that identifies a customer. */
+export const customerIdentities = pgTable(
+  "customer_identities",
+  {
+    id: id(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    kind: text("kind").$type<"phone" | "email">().notNull(),
+    value: text("value").notNull(),
+    verifiedAt: ts("verified_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("customer_identities_kind_value").on(t.kind, t.value)],
+);
+
+/** What she has told Metis about herself. Only her own words change it. */
+export const customerCards = pgTable("customer_cards", {
+  customerId: uuid("customer_id")
+    .primaryKey()
+    .references(() => customers.id),
+  data: jsonb("data").$type<Record<string, unknown>>().notNull().default({}),
+  updatedAt: ts("updated_at").notNull().defaultNow(),
+});
+
+/** Date of birth, insurance and payment details. Encrypted, and kept out of conversations. */
+export const sensitiveDetails = pgTable(
+  "sensitive_details",
+  {
+    id: id(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    kind: text("kind").$type<"date_of_birth" | "insurance" | "payment">().notNull(),
+    ciphertext: text("ciphertext").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("sensitive_details_customer_kind").on(t.customerId, t.kind)],
+);
+
+/** Her people: salons, stylists, doctors' offices and shops. */
+export const businesses = pgTable(
+  "businesses",
+  {
+    id: id(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    name: text("name").notNull(),
+    kind: text("kind").$type<BusinessKind>().notNull().default("other"),
+    phone: text("phone"),
+    notes: text("notes"),
+    /**
+     * Set by code only when the business's name was found in her own messages.
+     * Metis contacts no business without it.
+     */
+    namedByCustomerAt: ts("named_by_customer_at"),
+    /** Set on the approval page when she allows her health details to go to this office. */
+    healthSharingApprovedAt: ts("health_sharing_approved_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [index("businesses_customer").on(t.customerId)],
+);
+
+/** Something she does again and again, such as a manicure or an eye exam. */
+export const upkeepItems = pgTable(
+  "upkeep_items",
+  {
+    id: id(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    businessId: uuid("business_id").references(() => businesses.id),
+    label: text("label").notNull(),
+    cadenceDays: integer("cadence_days").notNull(),
+    lastDoneAt: ts("last_done_at"),
+    nextDueAt: ts("next_due_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [index("upkeep_items_customer_due").on(t.customerId, t.nextDueAt)],
+);
+
+/** The thread between Metis and the customer, one per channel she uses. */
+export const conversations = pgTable(
+  "conversations",
+  {
+    id: id(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    channel: text("channel").$type<Channel>().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("conversations_customer_channel").on(t.customerId, t.channel)],
+);
+
+/**
+ * Every message, kept as stored: nothing is edited or deleted later. Card numbers and
+ * approval links are removed from an incoming text before it is stored (see redact.ts).
+ */
+export const messages = pgTable(
+  "messages",
+  {
+    id: id(),
+    /** The order messages were stored in. Two messages can share a timestamp, never a seq. */
+    seq: bigint("seq", { mode: "number" }).generatedAlwaysAsIdentity(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    conversationId: uuid("conversation_id")
+      .notNull()
+      .references(() => conversations.id),
+    direction: text("direction").$type<"in" | "out">().notNull(),
+    senderKind: text("sender_kind").$type<"customer" | "metis">().notNull(),
+    /** For outgoing messages this is the text with secrets left as placeholders. */
+    body: text("body").notNull(),
+    media: jsonb("media").$type<{ url: string; contentType?: string }[]>().notNull().default([]),
+    externalId: text("external_id"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("messages_conversation_seq").on(t.conversationId, t.seq),
+    uniqueIndex("messages_customer_external").on(t.customerId, t.externalId),
+  ],
+);
+
+/** Every inbound event, stored once. The dedupe key stops a repeat from running twice. */
+export const events = pgTable(
+  "events",
+  {
+    id: id(),
+    customerId: uuid("customer_id").references(() => customers.id),
+    type: text("type").notNull(),
+    source: text("source").notNull(),
+    dedupeKey: text("dedupe_key").notNull(),
+    trust: text("trust").$type<Trust>().notNull(),
+    payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
+    status: text("status").$type<EventStatus>().notNull().default("received"),
+    /** How many times a run has been started for this event. */
+    attempts: integer("attempts").notNull().default(0),
+    /** When the latest run claimed it. A claim that goes stale can be taken over. */
+    claimedAt: ts("claimed_at"),
+    error: text("error"),
+    receivedAt: ts("received_at").notNull().defaultNow(),
+    processedAt: ts("processed_at"),
+  },
+  (t) => [uniqueIndex("events_dedupe_key").on(t.dedupeKey)],
+);
+
+/** One short model run for one event. */
+export const runs = pgTable(
+  "runs",
+  {
+    id: id(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    eventId: uuid("event_id")
+      .notNull()
+      .references(() => events.id),
+    model: text("model").notNull(),
+    trust: text("trust").$type<Trust>().notNull(),
+    steps: integer("steps").notNull().default(0),
+    outcome: text("outcome"),
+    usage: jsonb("usage").$type<Record<string, number>>(),
+    startedAt: ts("started_at").notNull().defaultNow(),
+    finishedAt: ts("finished_at"),
+  },
+  (t) => [index("runs_customer").on(t.customerId)],
+);
+
+/** What businesses, emails and web pages say. Kept apart from her card until she confirms it. */
+export const observations = pgTable(
+  "observations",
+  {
+    id: id(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    /** Which kind of run wrote it. Anything but "customer" is someone else's claim. */
+    source: text("source").$type<Trust>().notNull(),
+    content: text("content").notNull(),
+    confirmedAt: ts("confirmed_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [index("observations_customer").on(t.customerId)],
+);
+
+/**
+ * Standing permission. Narrow by design: one business, one kind of action, a cap and an end
+ * date. Policy reads these. Nothing creates one yet: that belongs on the approval page.
+ */
+export const agreements = pgTable(
+  "agreements",
+  {
+    id: id(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    businessId: uuid("business_id")
+      .notNull()
+      .references(() => businesses.id),
+    actionKind: text("action_kind").$type<ActionKind>().notNull(),
+    capCents: integer("cap_cents").notNull(),
+    expiresAt: ts("expires_at").notNull(),
+    revokedAt: ts("revoked_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [index("agreements_customer").on(t.customerId)],
+);
+
+/** Open items. Each one records what it rests on, so a change underneath can cancel it. */
+export const tasks = pgTable(
+  "tasks",
+  {
+    id: id(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    title: text("title").notNull(),
+    status: text("status").$type<"open" | "done" | "cancelled">().notNull().default("open"),
+    /** Which kind of run wrote it. Anything but "customer" is not her request. */
+    source: text("source").$type<Trust>().notNull(),
+    dueAt: ts("due_at"),
+    basis: jsonb("basis").$type<BasisRef[]>().notNull().default([]),
+    createdAt: createdAt(),
+  },
+  (t) => [index("tasks_customer_status").on(t.customerId, t.status)],
+);
+
+/** The action record. Every outgoing action is written here, with one key, before it is sent. */
+export const actions = pgTable(
+  "actions",
+  {
+    id: id(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    runId: uuid("run_id").references(() => runs.id),
+    kind: text("kind").$type<ActionKind>().notNull(),
+    /** The business a call or payment is for. Null for a text to the customer. */
+    businessId: uuid("business_id").references(() => businesses.id),
+    idempotencyKey: text("idempotency_key").notNull(),
+    payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
+    status: text("status").$type<ActionStatus>().notNull(),
+    /** Why policy allowed it, or why it had to wait for her. */
+    policyReason: text("policy_reason").notNull(),
+    providerRef: text("provider_ref"),
+    error: text("error"),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+    sentAt: ts("sent_at"),
+  },
+  (t) => [
+    uniqueIndex("actions_idempotency_key").on(t.idempotencyKey),
+    index("actions_customer_status").on(t.customerId, t.status),
+    index("actions_business").on(t.businessId, t.createdAt),
+  ],
+);
+
+/** One approval releases one stored action. Only a hash of the link's token is kept. */
+export const approvals = pgTable(
+  "approvals",
+  {
+    id: id(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    actionId: uuid("action_id")
+      .notNull()
+      .references(() => actions.id),
+    tokenHash: text("token_hash").notNull(),
+    /** A hash of the action as it stood when the link was made. A changed action cannot be released. */
+    actionDigest: text("action_digest").notNull(),
+    summary: jsonb("summary")
+      .$type<{ title: string; lines: string[]; amountCents?: number }>()
+      .notNull(),
+    expiresAt: ts("expires_at").notNull(),
+    usedAt: ts("used_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("approvals_token_hash").on(t.tokenHash),
+    index("approvals_action").on(t.actionId),
+  ],
+);
+
+/** One booking call. The row is written before the call is placed, so its result can always be matched. */
+export const calls = pgTable(
+  "calls",
+  {
+    id: id(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    actionId: uuid("action_id")
+      .notNull()
+      .references(() => actions.id),
+    businessId: uuid("business_id")
+      .notNull()
+      .references(() => businesses.id),
+    providerCallId: text("provider_call_id"),
+    openingLineVersion: text("opening_line_version").notNull(),
+    /**
+     * The sealed details that were given out in this call. Kept so they can be removed from
+     * the call's report even if she has changed them in the meantime.
+     */
+    sharedSealed: jsonb("shared_sealed").$type<string[]>().notNull().default([]),
+    status: text("status")
+      .$type<"queued" | "in_progress" | "ended" | "failed">()
+      .notNull()
+      .default("queued"),
+    outcome: jsonb("outcome").$type<Record<string, unknown>>(),
+    createdAt: createdAt(),
+    endedAt: ts("ended_at"),
+  },
+  (t) => [
+    uniqueIndex("calls_action").on(t.actionId),
+    index("calls_business_status").on(t.businessId, t.status),
+  ],
+);

@@ -1,0 +1,987 @@
+import { and, desc, eq, gt, inArray, isNull, or } from "drizzle-orm";
+import { z } from "zod";
+import type { ActionRow, Outbox } from "../actions/outbox.js";
+import { CallPayload, MessagePayload, PaymentPayload } from "../actions/payloads.js";
+import type { ApprovalSummary, Approvals } from "../approvals/service.js";
+import type { Clock } from "../core/clock.js";
+import { idempotencyKey } from "../core/ids.js";
+import type { Tx } from "../db/client.js";
+import { customerPhone, lockCustomer } from "../db/queries.js";
+import {
+  type ActionStatus,
+  actions,
+  agreements,
+  businesses,
+  calls,
+  customerCards,
+  messages,
+  observations,
+  runs,
+  type Trust,
+  tasks,
+  upkeepItems,
+} from "../db/schema.js";
+import { ClaimLost, type Scope } from "../db/scope.js";
+import { safeErrorText } from "../secrets/redact.js";
+import { secretPlaceholder } from "../secrets/vault.js";
+import type { ToolSpec } from "./model.js";
+import {
+  allowMessageToCustomer,
+  type Decision,
+  decideCall,
+  decidePayment,
+  type Earlier,
+  groundInHerWords,
+  normaliseName,
+} from "./policy.js";
+
+/** What a tool gets. Note what is missing: no tool can name a customer. The scope is fixed by code. */
+export interface ToolContext {
+  scope: Scope;
+  trust: Trust;
+  runId: string;
+  eventId: string;
+  conversationId: string;
+  clock: Clock;
+  outbox: Outbox;
+  approvals: Approvals;
+  /**
+   * Her own recent messages, as stored. Empty unless her message started this run.
+   * Code checks claims like "she named this business" against these.
+   */
+  herWords: string[];
+  /** A stable key for the nth use of a tool in this event, so a re-run does not send twice. */
+  nextKey(label: string): string;
+  /** Set when the customer has been sent a text in this run, or already had it from an earlier run. */
+  replied: boolean;
+  /** How many replies this run has tried to send her. Capped, so a run cannot flood her. */
+  textsTried: number;
+  /** Set when a text to her could not be confirmed. No more texts go out for this event. */
+  textUnconfirmed: boolean;
+  /** How many approval links this run has sent her. Capped too. */
+  approvalsAsked: number;
+  /** Tool failures, kept for the run's record. The model is told only that the tool failed. */
+  toolErrors: string[];
+}
+
+/** The most replies one run may try to send the customer. Interrupt rarely. */
+export const MAX_TEXTS_PER_RUN = 3;
+/** The most approval links one run may send her. */
+export const MAX_APPROVALS_PER_RUN = 2;
+/** How long a call or payment that could not be confirmed makes a repeat need her tap. */
+const UNCONFIRMED_WINDOW_MS = 24 * 60 * 60_000;
+/** How long a call with no result yet is taken to be still under way. */
+const CALL_UNDER_WAY_MS = 30 * 60_000;
+
+export type ToolOutput = Record<string, unknown>;
+type BusinessRow = typeof businesses.$inferSelect;
+
+interface ToolDef<Args> {
+  name: string;
+  description: string;
+  args: z.ZodType<Args>;
+  /** Which kinds of run may use this tool. */
+  trust: readonly Trust[];
+  run(ctx: ToolContext, args: Args): Promise<ToolOutput>;
+}
+
+function tool<Args>(def: ToolDef<Args>): ToolDef<Args> {
+  return def;
+}
+
+const ANY_RUN: readonly Trust[] = ["customer", "third_party", "system"];
+const HER_WORDS_ONLY: readonly Trust[] = ["customer"];
+
+const shortText = (max: number) => z.string().trim().min(1).max(max);
+
+const SENSITIVE_FIELD = /birth|dob|insur|card|cvv|ssn|social|passw|passcode|pin\b/i;
+
+type TextStatus = "sent" | "already_sent" | "in_progress" | "failed" | "unknown";
+
+/** What became of a text that an earlier run of this event already recorded. */
+function settled(status: ActionStatus): TextStatus {
+  switch (status) {
+    case "sent":
+      return "already_sent";
+    case "unknown":
+      return "unknown";
+    case "failed":
+    case "cancelled":
+      return "failed";
+    default:
+      return "in_progress";
+  }
+}
+
+/** Writes a text to the customer down, ready to send. Call inside her scope. */
+function recordText(
+  ctx: ToolContext,
+  tx: Tx,
+  key: string,
+  body: string,
+  extra: {
+    sealed?: Record<string, string>;
+    approval?: { id: string; actionId: string; ttlMinutes: number };
+  } = {},
+) {
+  return ctx.outbox.record(tx, {
+    customerId: ctx.scope.customerId,
+    runId: ctx.runId,
+    kind: "message.send",
+    idempotencyKey: key,
+    payload: { conversationId: ctx.conversationId, body, ...extra },
+    status: "approved",
+    grant: allowMessageToCustomer(),
+  });
+}
+
+/** Whether this run may still try to send her a text of any kind. */
+function mayText(ctx: ToolContext): boolean {
+  return !ctx.textUnconfirmed && ctx.textsTried < MAX_TEXTS_PER_RUN;
+}
+
+/** Notes on the run what became of a text to her. */
+function noteText(ctx: ToolContext, status: TextStatus): TextStatus {
+  if (status === "unknown") {
+    ctx.textUnconfirmed = true;
+  } else if (status !== "failed") {
+    ctx.replied = true;
+  }
+  return status;
+}
+
+/**
+ * Sends a recorded text. Every send counts against the run's limit on texts, whoever wrote
+ * the words: a reply from the model or an approval text from code.
+ */
+async function dispatchText(ctx: ToolContext, action: ActionRow): Promise<TextStatus> {
+  ctx.textsTried += 1;
+  const result = await ctx.outbox.dispatch(ctx.scope, action.id);
+  // "skipped" means there was nothing left to send: an earlier try got here first.
+  return noteText(ctx, result.status === "skipped" ? settled(action.status) : result.status);
+}
+
+/** Records a text to the customer and sends it. A re-run of the event finds the first record. */
+async function sendToCustomer(ctx: ToolContext, key: string, body: string): Promise<TextStatus> {
+  const { action } = await ctx.scope.run((tx) => recordText(ctx, tx, key, body));
+  return dispatchText(ctx, action);
+}
+
+async function loadBusiness(tx: Tx, businessId: string): Promise<BusinessRow | undefined> {
+  const [row] = await tx.select().from(businesses).where(eq(businesses.id, businessId)).limit(1);
+  return row;
+}
+
+interface EarlierActions {
+  state: Earlier;
+  /** Requests of this kind to this business that are still waiting for her tap. */
+  waiting: ActionRow[];
+  /** One of those that this same event asked for. It is pointed at, not replaced. */
+  askedThisEvent: ActionRow | undefined;
+}
+
+/**
+ * What already happened with this kind of action to this business. Code checks this, so
+ * "do not try again" is never left to the model.
+ */
+async function earlierActions(
+  tx: Tx,
+  kind: "call.place" | "payment.make",
+  business: BusinessRow,
+  now: Date,
+  eventId: string,
+): Promise<EarlierActions> {
+  // Two entries in her list can be one place: the same number, or the same name with
+  // different spacing. An earlier try to any of them counts.
+  const name = normaliseName(business.name);
+  const listed = await tx
+    .select({ id: businesses.id, name: businesses.name, phone: businesses.phone })
+    .from(businesses)
+    .limit(500);
+  const samePlace = listed
+    .filter(
+      (other) =>
+        other.id === business.id ||
+        (business.phone !== null && other.phone === business.phone) ||
+        normaliseName(other.name) === name,
+    )
+    .map((other) => other.id);
+
+  const since = new Date(now.getTime() - UNCONFIRMED_WINDOW_MS);
+  // Everything of this kind that is still open, however old, and everything whose state
+  // last changed inside the window. The window runs from the last change, not from when
+  // the action was first recorded, so a send that was delayed does not shorten it.
+  const candidates = await tx
+    .select()
+    .from(actions)
+    .where(
+      and(
+        eq(actions.kind, kind),
+        or(
+          gt(actions.updatedAt, since),
+          inArray(actions.status, ["awaiting_approval", "approved", "sending"]),
+        ),
+      ),
+    );
+  // An earlier call counts if it went to this number, whatever is on file for that
+  // business today. A number that was changed afterwards does not hide the call.
+  const rows = candidates.filter(
+    (row) =>
+      (row.businessId !== null && samePlace.includes(row.businessId)) ||
+      (kind === "call.place" && business.phone !== null && row.payload.toNumber === business.phone),
+  );
+  const rowIds = new Set(rows.map((row) => row.id));
+  const sameEvent = await tx.select({ id: runs.id }).from(runs).where(eq(runs.eventId, eventId));
+  const runIds = new Set(sameEvent.map((run) => run.id));
+  const fromThisEvent = (row: ActionRow) => row.runId !== null && runIds.has(row.runId);
+
+  const waiting = rows.filter((row) => row.status === "awaiting_approval");
+  const askedThisEvent = waiting.find(fromThisEvent);
+  const result = (state: Earlier): EarlierActions => ({ state, waiting, askedThisEvent });
+
+  if (rows.some((row) => row.status === "approved" || row.status === "sending")) {
+    return result("in_flight");
+  }
+  // A call that was placed and has not reported back yet.
+  const open =
+    kind === "call.place"
+      ? (
+          await tx
+            .select({
+              createdAt: calls.createdAt,
+              businessId: calls.businessId,
+              actionId: calls.actionId,
+            })
+            .from(calls)
+            .where(and(eq(calls.status, "in_progress"), gt(calls.createdAt, since)))
+        ).filter((call) => samePlace.includes(call.businessId) || rowIds.has(call.actionId))
+      : [];
+  if (open.some((call) => now.getTime() - call.createdAt.getTime() < CALL_UNDER_WAY_MS)) {
+    return result("in_flight");
+  }
+  const unknown = rows.filter((row) => row.status === "unknown");
+  if (unknown.some(fromThisEvent)) {
+    return result("unknown_this_event");
+  }
+  // A call that never reported back counts as unconfirmed too.
+  return result(unknown.length > 0 || open.length > 0 ? "unknown_recently" : "none");
+}
+
+/** What the model is told about an action that already exists. */
+function describeExisting(action: ActionRow): ToolOutput {
+  switch (action.status) {
+    case "awaiting_approval":
+      return {
+        ok: true,
+        status: "waiting_for_her_approval",
+        note: "She has been sent an approval link. Do not ask again.",
+      };
+    case "approved":
+    case "sending":
+      return { ok: true, status: "in_progress" };
+    case "sent":
+      return {
+        ok: true,
+        status: action.kind === "call.place" ? "calling" : "sent",
+        note: "You will get the result as a later event.",
+      };
+    case "unknown":
+      return {
+        ok: false,
+        status: "unknown",
+        note: "It could not be confirmed. It is not tried again. She has been told.",
+      };
+    case "cancelled":
+      return {
+        ok: false,
+        status: "withdrawn",
+        note: "This request was withdrawn. Nothing is waiting.",
+      };
+    default:
+      return { ok: false, status: action.status, note: "She has been told. Do not try again." };
+  }
+}
+
+/**
+ * The words on the approval page. Built by code from the stored action, never from what
+ * the model said this time, so the page always describes the action her tap will release.
+ */
+function summaryFor(action: ActionRow, business: BusinessRow | undefined): ApprovalSummary {
+  const name = business?.name ?? "this business";
+  if (action.kind === "call.place") {
+    const payload = CallPayload.parse(action.payload);
+    const firstHealthShare = payload.shareHealth && !business?.healthSharingApprovedAt;
+    // The number is on the page because her tap covers this number and no other. The
+    // time and notes are there too, since they are what the call will ask for.
+    const lines = [
+      `Metis will phone ${name} at ${payload.toNumber} to book ${payload.service}.`,
+      `Asking for: ${payload.when}.`,
+    ];
+    if (payload.notes) {
+      lines.push(`Notes for the call: ${payload.notes}`);
+    }
+    if (payload.repeatAfterUnknown) {
+      lines.push("An earlier call could not be confirmed, so it may have gone through.");
+    }
+    if (firstHealthShare) {
+      lines.push(
+        "The office needs your date of birth and insurance details to book.",
+        "Approving lets Metis give them to this office, for this and later bookings.",
+      );
+    }
+    const title = firstHealthShare
+      ? `Share your date of birth and insurance with ${name}?`
+      : payload.repeatAfterUnknown
+        ? `Call ${name} again?`
+        : `Call ${name}?`;
+    return { title, lines };
+  }
+  const payload = PaymentPayload.parse(action.payload);
+  const lines = [payload.what];
+  if (payload.repeatAfterUnknown) {
+    lines.push("An earlier payment could not be confirmed, so it may have gone through.");
+  }
+  return {
+    title: payload.repeatAfterUnknown ? `Pay ${name} again?` : `Pay ${name}?`,
+    lines,
+    amountCents: payload.amountCents,
+  };
+}
+
+/**
+ * Makes sure an action that is waiting for her has one live approval link, and that she
+ * has been sent it. Code writes the text that carries the link, and the link is sealed
+ * until send time. The model sees neither.
+ */
+async function ensureApprovalLink(ctx: ToolContext, action: ActionRow): Promise<ToolOutput> {
+  if (action.status !== "awaiting_approval") {
+    return describeExisting(action);
+  }
+  const canText = mayText(ctx);
+  const step = await ctx.scope.run(async (tx) => {
+    const live = await ctx.approvals.liveApproval(tx, action.id);
+    if (live) {
+      // A link exists already. Find the text that carries it, to see what became of it.
+      const text = await ctx.outbox.findByKey(tx, idempotencyKey("approval-link", live.id));
+      const sameEvent = await tx
+        .select({ id: runs.id })
+        .from(runs)
+        .where(eq(runs.eventId, ctx.eventId));
+      const ours = text?.runId != null && sameEvent.some((run) => run.id === text.runId);
+      return { text, fresh: false, ours };
+    }
+    if (!canText) {
+      return "no_texts_left" as const;
+    }
+    if (ctx.approvalsAsked >= MAX_APPROVALS_PER_RUN) {
+      return "out_of_links" as const;
+    }
+    const business = action.businessId ? await loadBusiness(tx, action.businessId) : undefined;
+    const summary = summaryFor(action, business);
+    const created = await ctx.approvals.create(tx, { action, summary });
+    // The link and the text that carries it are written in one step. A crash cannot
+    // leave a live link that no text will ever deliver: housekeeping sends what is recorded.
+    const body = [
+      summary.title,
+      ...summary.lines,
+      `Approve here: ${secretPlaceholder("approval_link")}`,
+      `The link works once and expires in ${created.ttlMinutes} minutes.`,
+    ].join("\n");
+    const { action: text } = await recordText(
+      ctx,
+      tx,
+      idempotencyKey("approval-link", created.approvalId),
+      body,
+      // The outbox starts the link's clock when this text is sent, refuses to send it once
+      // the request has stopped waiting, and withdraws the request if the send clearly fails.
+      {
+        sealed: { approval_link: created.sealedLink },
+        approval: { id: created.approvalId, actionId: action.id, ttlMinutes: created.ttlMinutes },
+      },
+    );
+    return { text, fresh: true, ours: true };
+  });
+  if (step === "no_texts_left") {
+    return {
+      ok: false,
+      error:
+        "no more texts can go to her in this run, so she cannot be sent an approval link. Stop here.",
+    };
+  }
+  if (step === "out_of_links") {
+    return { ok: false, error: "this run has already asked her to approve enough. Stop here." };
+  }
+  if (step.fresh) {
+    ctx.approvalsAsked += 1;
+  }
+  if (!step.text) {
+    // A live link with no text on record can never be delivered. Withdraw the request.
+    await ctx.scope.run(async (tx) => {
+      await lockCustomer(tx, ctx.scope.customerId);
+      await ctx.outbox.cancelWaiting(tx, action.id, "its approval link had no text to carry it");
+      await ctx.approvals.voidFor(tx, action.id);
+    });
+    return NOT_SENT;
+  }
+  let status: TextStatus;
+  if (step.text.status !== "approved") {
+    // The text was dealt with earlier. Report what became of it. Only a text this same
+    // event sent counts against this run: an older event's trouble is not this run's.
+    status = settled(step.text.status);
+    if (step.ours) {
+      noteText(ctx, status);
+    }
+  } else if (canText) {
+    status = await dispatchText(ctx, step.text);
+  } else {
+    // It is written down and housekeeping will send it. This run sends no more texts.
+    return {
+      ok: true,
+      status: "waiting_for_her_approval",
+      note: "Her approval link has not gone out yet. It will be sent shortly. Do not ask again.",
+    };
+  }
+  if (status === "failed") {
+    // The outbox withdrew the request in the same step that marked the text as failed.
+    return NOT_SENT;
+  }
+  if (status === "unknown") {
+    return {
+      ok: true,
+      status: "waiting_for_her_approval",
+      note: "The text with her approval link could not be confirmed. She may not have it. Do not send another.",
+    };
+  }
+  return describeExisting(action);
+}
+
+const NOT_SENT: ToolOutput = {
+  ok: false,
+  status: "not_sent",
+  note: "The text with her approval link could not be sent, so nothing is waiting. Do not try again in this run.",
+};
+
+type Proposal = { kind: "denied"; reason: string } | { kind: "action"; action: ActionRow };
+
+/**
+ * Records a call or a payment, or finds the one already recorded. Everything is decided in
+ * one transaction: what happened before, what policy says, and what is written down.
+ * Transactions for one customer take turns, so two requests that arrive together cannot
+ * both find nothing and both go ahead.
+ */
+async function propose(
+  ctx: ToolContext,
+  input: {
+    kind: "call.place" | "payment.make";
+    key: string;
+    businessId: string;
+    decide(tx: Tx, business: BusinessRow | undefined, earlier: Earlier): Promise<Decision>;
+    /** The payload to store. "repeat" is true when an earlier try could not be confirmed. */
+    payload(business: BusinessRow, repeat: boolean): Record<string, unknown>;
+  },
+): Promise<Proposal> {
+  const now = ctx.clock.now();
+  return ctx.scope.run(async (tx): Promise<Proposal> => {
+    await lockCustomer(tx, ctx.scope.customerId);
+    // A re-run of this event reaches the same key. Report what already happened.
+    const existing = await ctx.outbox.findByKey(tx, input.key);
+    if (existing) {
+      return { kind: "action", action: existing };
+    }
+    // Texting is how she is told how a call or payment went. Once a text to her could not
+    // be confirmed, this run starts no more of them: it could not tell her the outcome,
+    // and each failure would send her another notice.
+    if (ctx.textUnconfirmed) {
+      return {
+        kind: "denied",
+        reason: "a text to her could not be confirmed, so nothing more is started for this event",
+      };
+    }
+    const business = await loadBusiness(tx, input.businessId);
+    const before: EarlierActions = business
+      ? await earlierActions(tx, input.kind, business, now, ctx.eventId)
+      : { state: "none", waiting: [], askedThisEvent: undefined };
+    // Asked twice while handling one event: point at the request that is already waiting.
+    if (before.askedThisEvent) {
+      return { kind: "action", action: before.askedThisEvent };
+    }
+    const verdict = await input.decide(tx, business, before.state);
+    if (verdict.decision === "deny") {
+      return { kind: "denied", reason: verdict.reason };
+    }
+    if (!business) {
+      return { kind: "denied", reason: "that business is not in her list" };
+    }
+    if (verdict.decision === "needs_approval" && ctx.approvalsAsked >= MAX_APPROVALS_PER_RUN) {
+      return { kind: "denied", reason: "this run has already asked her to approve enough" };
+    }
+    // Asking her takes a text. A run that may send no more texts cannot ask.
+    if (verdict.decision === "needs_approval" && !mayText(ctx)) {
+      return {
+        kind: "denied",
+        reason: "this needs her approval, and no more texts can go to her in this run",
+      };
+    }
+    // Her newer request replaces an older one still waiting for her tap, and ends its link.
+    // But not while that link may still be on its way to her: a text cannot be called
+    // back, and it would arrive carrying a dead link. That covers a text being sent right
+    // now, and one whose outcome is unknown while its link is still live.
+    const inDoubt = await tx
+      .select({ payload: actions.payload, status: actions.status })
+      .from(actions)
+      .where(
+        and(eq(actions.kind, "message.send"), inArray(actions.status, ["sending", "unknown"])),
+      );
+    for (const old of before.waiting) {
+      let linkMayArrive = false;
+      for (const text of inDoubt) {
+        const carried = MessagePayload.safeParse(text.payload);
+        const link = carried.success ? carried.data.approval : undefined;
+        if (link?.actionId !== old.id) {
+          continue;
+        }
+        if (text.status === "sending" || (await ctx.approvals.isLive(tx, link.id))) {
+          linkMayArrive = true;
+        }
+      }
+      if (linkMayArrive) {
+        return { kind: "action", action: old };
+      }
+      if (!(await ctx.outbox.cancelWaiting(tx, old.id, "replaced by a newer request"))) {
+        return {
+          kind: "denied",
+          reason: "she has just approved an earlier request, and it is going out",
+        };
+      }
+      await ctx.approvals.voidFor(tx, old.id);
+    }
+    const base = {
+      customerId: ctx.scope.customerId,
+      runId: ctx.runId,
+      kind: input.kind,
+      businessId: input.businessId,
+      idempotencyKey: input.key,
+      payload: input.payload(business, before.state === "unknown_recently"),
+    };
+    const { action } =
+      verdict.decision === "allow"
+        ? await ctx.outbox.record(tx, { ...base, status: "approved", grant: verdict.grant })
+        : await ctx.outbox.record(tx, {
+            ...base,
+            status: "awaiting_approval",
+            reason: verdict.reason,
+          });
+    return { kind: "action", action };
+  });
+}
+
+/** Sends an approved action, or makes sure she has the link for one that waits for her. */
+async function carryOut(ctx: ToolContext, proposal: Proposal): Promise<ToolOutput> {
+  if (proposal.kind === "denied") {
+    return { ok: false, reason: proposal.reason };
+  }
+  const action = proposal.action;
+  if (action.status === "awaiting_approval") {
+    return ensureApprovalLink(ctx, action);
+  }
+  if (action.status !== "approved") {
+    return describeExisting(action);
+  }
+  const result = await ctx.outbox.dispatch(ctx.scope, action.id);
+  switch (result.status) {
+    case "sent":
+      return describeExisting({ ...action, status: "sent" });
+    case "skipped":
+      return { ok: true, status: "in_progress" };
+    default:
+      // Code sent her a notice. If that could not be confirmed either, this run texts no more.
+      if (result.notice === "unknown") {
+        ctx.textUnconfirmed = true;
+      }
+      return {
+        ok: false,
+        status: result.status,
+        note:
+          result.notice === "sent"
+            ? "She has been told. Do not try again."
+            : "Do not try again. The text telling her may not have reached her.",
+      };
+  }
+}
+
+const replyToCustomer = tool({
+  name: "reply_to_customer",
+  description: "Send a text message to the customer. This is the only way to speak to her.",
+  args: z.object({ text: shortText(1200) }),
+  trust: ANY_RUN,
+  async run(ctx, args) {
+    if (ctx.textUnconfirmed) {
+      return {
+        ok: false,
+        error:
+          "a text to her could not be confirmed, so no more are sent for this event. Stop here.",
+      };
+    }
+    if (ctx.textsTried >= MAX_TEXTS_PER_RUN) {
+      return { ok: false, error: "this run has already sent her enough texts. Stop here." };
+    }
+    // Tries are counted, not successes, so a provider that is failing is not hammered.
+    const status = await sendToCustomer(ctx, ctx.nextKey("reply"), args.text);
+    switch (status) {
+      case "sent":
+      case "in_progress":
+        return { ok: true, status: "sent" };
+      case "already_sent":
+        return {
+          ok: true,
+          status: "already_sent",
+          note: "An earlier run of this event already sent her this reply. Do not repeat it.",
+        };
+      case "unknown":
+        return {
+          ok: false,
+          status: "unknown",
+          note: "It could not be confirmed, and she may have received it. Do not send it again.",
+        };
+      default:
+        return { ok: false, status: "failed", note: "It did not go out." };
+    }
+  },
+});
+
+const updateCard = tool({
+  name: "update_card",
+  description:
+    "Save a fact she has just told you about herself, such as her name, a size, a shade or a budget. Use only for what she said in her own message. Never for a date of birth, insurance or payment details.",
+  args: z.object({ field: shortText(60), value: shortText(500) }),
+  trust: HER_WORDS_ONLY,
+  async run(ctx, args) {
+    if (SENSITIVE_FIELD.test(args.field)) {
+      return {
+        ok: false,
+        error: "health and payment details are not kept in her card. Do not store them here.",
+      };
+    }
+    await ctx.scope.run(async (tx) => {
+      const [card] = await tx
+        .select()
+        .from(customerCards)
+        .where(eq(customerCards.customerId, ctx.scope.customerId))
+        .limit(1);
+      const data = { ...(card?.data ?? {}), [args.field]: args.value };
+      if (card) {
+        await tx
+          .update(customerCards)
+          .set({ data, updatedAt: ctx.clock.now() })
+          .where(eq(customerCards.customerId, ctx.scope.customerId));
+      } else {
+        await tx.insert(customerCards).values({ customerId: ctx.scope.customerId, data });
+      }
+    });
+    return { ok: true };
+  },
+});
+
+const addBusiness = tool({
+  name: "add_business",
+  description:
+    "Add or update a salon, office or shop that she has named in her own message. Include the phone number only if she gave it. Code checks both against her messages.",
+  args: z.object({
+    name: shortText(120),
+    kind: z.enum(["salon", "medical", "retail", "other"]),
+    phone: z
+      .string()
+      .regex(/^\+[1-9]\d{6,14}$/, "use the form +15550100199")
+      .optional(),
+    notes: shortText(300).optional(),
+  }),
+  trust: HER_WORDS_ONLY,
+  async run(ctx, args) {
+    // The model says she named this business. Code checks her own words before believing it.
+    const grounded = groundInHerWords({
+      trust: ctx.trust,
+      herWords: ctx.herWords,
+      name: args.name,
+      phone: args.phone,
+    });
+    const now = ctx.clock.now();
+    const wanted = normaliseName(args.name);
+    const { row, ownNumber } = await ctx.scope.run(async (tx) => {
+      await lockCustomer(tx, ctx.scope.customerId);
+      // A business's number is never her own, whatever she wrote next to it.
+      const ownNumber = args.phone !== undefined && args.phone === (await customerPhone(tx));
+      const phone = grounded.phoneGiven && !ownNumber ? args.phone : undefined;
+      const known = await tx.select().from(businesses).limit(500);
+      // One row per place: "Halo Nails" and "halo  nails" are the same business.
+      const existing = known.find((business) => normaliseName(business.name) === wanted);
+      if (existing) {
+        const changedNumber = phone !== undefined && phone !== existing.phone;
+        const [updated] = await tx
+          .update(businesses)
+          .set({
+            phone: phone ?? existing.phone,
+            namedByCustomerAt: existing.namedByCustomerAt ?? (grounded.named ? now : null),
+            notes: args.notes ?? existing.notes,
+            // Her approval to share health details was for the office at the old number.
+            ...(changedNumber ? { healthSharingApprovedAt: null } : {}),
+          })
+          .where(eq(businesses.id, existing.id))
+          .returning();
+        return { row: updated, ownNumber };
+      }
+      const [created] = await tx
+        .insert(businesses)
+        .values({
+          customerId: ctx.scope.customerId,
+          name: args.name,
+          kind: args.kind,
+          phone: phone ?? null,
+          notes: args.notes,
+          namedByCustomerAt: grounded.named ? now : null,
+        })
+        .returning();
+      return { row: created, ownNumber };
+    });
+    const notes: string[] = [];
+    if (!row?.namedByCustomerAt) {
+      notes.push(
+        "Her messages do not name this business, so Metis will not contact it. Ask her which place she means.",
+      );
+    }
+    if (ownNumber) {
+      notes.push("That is her own number, so it was not saved as the business's number.");
+    } else if (args.phone && !grounded.phoneGiven) {
+      notes.push("That phone number is not in her messages, so it was not saved. Ask her for it.");
+    }
+    return {
+      ok: true,
+      business_id: row?.id,
+      named_by_her: Boolean(row?.namedByCustomerAt),
+      has_phone_number: Boolean(row?.phone),
+      ...(notes.length > 0 ? { note: notes.join(" ") } : {}),
+    };
+  },
+});
+
+const bookByPhone = tool({
+  name: "book_by_phone",
+  description:
+    "Phone one of her businesses to book an appointment. The call is placed by Metis and opens by saying it is an AI. Set share_health_details only for a medical office that needs her date of birth or insurance.",
+  args: z.object({
+    business_id: z.uuid(),
+    service: shortText(160),
+    when: shortText(160),
+    notes: shortText(300).optional(),
+    share_health_details: z.boolean().optional(),
+  }),
+  trust: HER_WORDS_ONLY,
+  async run(ctx, args) {
+    const shareHealth = args.share_health_details === true;
+    const proposal = await propose(ctx, {
+      kind: "call.place",
+      key: ctx.nextKey("call"),
+      businessId: args.business_id,
+      decide: async (_tx, business, earlier) =>
+        decideCall({ trust: ctx.trust, business, shareHealth, earlierCall: earlier }),
+      payload: (business, repeat) => ({
+        businessId: args.business_id,
+        toNumber: business.phone ?? "",
+        service: args.service,
+        when: args.when,
+        ...(args.notes ? { notes: args.notes } : {}),
+        shareHealth,
+        ...(repeat ? { repeatAfterUnknown: true } : {}),
+      }),
+    });
+    return carryOut(ctx, proposal);
+  },
+});
+
+const proposePayment = tool({
+  name: "propose_payment",
+  description:
+    "Ask to pay a business for her. She approves on a page before any money moves. Amount is in cents.",
+  args: z.object({
+    business_id: z.uuid(),
+    amount_cents: z.number().int().positive().max(500_000),
+    what: shortText(160),
+  }),
+  trust: HER_WORDS_ONLY,
+  async run(ctx, args) {
+    const now = ctx.clock.now();
+    const proposal = await propose(ctx, {
+      kind: "payment.make",
+      key: ctx.nextKey("payment"),
+      businessId: args.business_id,
+      decide: async (tx, business, earlier) =>
+        decidePayment({
+          trust: ctx.trust,
+          business,
+          amountCents: args.amount_cents,
+          agreements: await tx
+            .select()
+            .from(agreements)
+            .where(and(eq(agreements.businessId, args.business_id), isNull(agreements.revokedAt))),
+          now,
+          earlierPayment: earlier,
+        }),
+      payload: (_business, repeat) => ({
+        businessId: args.business_id,
+        amountCents: args.amount_cents,
+        what: args.what,
+        ...(repeat ? { repeatAfterUnknown: true } : {}),
+      }),
+    });
+    return carryOut(ctx, proposal);
+  },
+});
+
+const rememberObservation = tool({
+  name: "remember_observation",
+  description:
+    "Note something a business, an email or a web page said. It is kept apart from her card until she confirms it.",
+  args: z.object({ content: shortText(1000) }),
+  trust: ANY_RUN,
+  async run(ctx, args) {
+    await ctx.scope.run((tx) =>
+      tx.insert(observations).values({
+        customerId: ctx.scope.customerId,
+        // The source is the kind of run, set by code. A note from outside stays marked as such.
+        source: ctx.trust,
+        content: args.content,
+      }),
+    );
+    return { ok: true };
+  },
+});
+
+const createTask = tool({
+  name: "create_task",
+  description: "Keep an open item for later, with an optional due time in ISO 8601 form.",
+  args: z.object({ title: shortText(200), due_at: z.iso.datetime({ offset: true }).optional() }),
+  trust: ANY_RUN,
+  async run(ctx, args) {
+    const [row] = await ctx.scope.run((tx) =>
+      tx
+        .insert(tasks)
+        .values({
+          customerId: ctx.scope.customerId,
+          title: args.title,
+          source: ctx.trust,
+          dueAt: args.due_at ? new Date(args.due_at) : null,
+          // Every task records what it rests on, so a change underneath can cancel it.
+          basis: [{ type: "event", id: ctx.eventId }],
+        })
+        .returning({ id: tasks.id }),
+    );
+    return { ok: true, task_id: row?.id };
+  },
+});
+
+const setUpkeep = tool({
+  name: "set_upkeep",
+  description:
+    "Record something she does again and again, with how many days between visits, so Metis can ask before the next one is due.",
+  args: z.object({
+    label: shortText(120),
+    cadence_days: z.number().int().min(1).max(730),
+    business_id: z.uuid().optional(),
+  }),
+  trust: HER_WORDS_ONLY,
+  async run(ctx, args) {
+    const now = ctx.clock.now();
+    return ctx.scope.run(async (tx) => {
+      // A foreign key alone would accept another customer's business id. Check it is hers.
+      if (args.business_id && !(await loadBusiness(tx, args.business_id))) {
+        return { ok: false, error: "that business is not in her list" };
+      }
+      await tx.insert(upkeepItems).values({
+        customerId: ctx.scope.customerId,
+        businessId: args.business_id,
+        label: args.label,
+        cadenceDays: args.cadence_days,
+        nextDueAt: new Date(now.getTime() + args.cadence_days * 86_400_000),
+      });
+      return { ok: true };
+    });
+  },
+});
+
+// biome-ignore lint/suspicious/noExplicitAny: the registry holds tools with different argument types.
+const ALL_TOOLS: ToolDef<any>[] = [
+  replyToCustomer,
+  updateCard,
+  addBusiness,
+  bookByPhone,
+  proposePayment,
+  rememberObservation,
+  createTask,
+  setUpkeep,
+];
+
+/** The tools a run of this kind is offered. A run never sees a tool it may not use. */
+export function toolsFor(trust: Trust): ToolSpec[] {
+  return ALL_TOOLS.filter((def) => def.trust.includes(trust)).map((def) => ({
+    name: def.name,
+    description: def.description,
+    parameters: z.toJSONSchema(def.args) as Record<string, unknown>,
+  }));
+}
+
+/**
+ * Runs one tool call from the model. The name is checked against what this run may use and
+ * the arguments are checked against the tool's schema before anything happens.
+ */
+export async function executeTool(
+  ctx: ToolContext,
+  name: string,
+  rawArguments: string,
+): Promise<ToolOutput> {
+  const def = ALL_TOOLS.find((candidate) => candidate.name === name);
+  if (!def?.trust.includes(ctx.trust)) {
+    return { ok: false, error: `the tool "${name}" is not available in this run` };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawArguments);
+  } catch {
+    return { ok: false, error: "the arguments were not valid JSON" };
+  }
+  const checked = def.args.safeParse(parsed);
+  if (!checked.success) {
+    return { ok: false, error: `invalid arguments: ${z.prettifyError(checked.error)}` };
+  }
+  try {
+    return await def.run(ctx, checked.data);
+  } catch (error) {
+    if (error instanceof ClaimLost) {
+      // Another run owns this event now. The whole run stops, not just this tool.
+      throw error;
+    }
+    // The model is told only that it failed. The details can hold database text, so they
+    // go on the run's record for a person to read, not into the conversation.
+    ctx.toolErrors.push(`${name}: ${safeErrorText(error)}`);
+    return { ok: false, error: "the tool failed. Do not try it again in this run." };
+  }
+}
+
+/** Builds the per-run key maker: the nth use of a label in one event always gets the same key. */
+export function keyMaker(eventId: string): (label: string) => string {
+  const counts = new Map<string, number>();
+  return (label) => {
+    const n = (counts.get(label) ?? 0) + 1;
+    counts.set(label, n);
+    return idempotencyKey("event", eventId, label, n);
+  };
+}
+
+/** Her own most recent messages in a thread, newest first. Call inside her scope. */
+export async function herRecentWords(tx: Tx, conversationId: string, limit = 6): Promise<string[]> {
+  const rows = await tx
+    .select({ body: messages.body })
+    .from(messages)
+    .where(and(eq(messages.conversationId, conversationId), eq(messages.direction, "in")))
+    .orderBy(desc(messages.seq))
+    .limit(limit);
+  return rows.map((row) => row.body);
+}

@@ -1,0 +1,142 @@
+# Metis
+
+An always-on agent that a customer texts. It books appointments by phoning the business, finds things to buy and shows them in the thread, and remembers what she likes.
+
+This repository is the starting framework. The runtime and its safety rules work and are tested. No outside provider is connected yet, so nothing here can text, call or charge anyone.
+
+## Try it
+
+```
+npm install
+npm run demo
+```
+
+The demo runs the whole loop on one machine: a customer's first text, a booking call handed to a stand-in voice provider, the call's result, and the text back to her. It uses an in-memory database and a scripted stand-in for the language model.
+
+```
+npm run dev
+```
+
+starts the server on port 3000 with the same stand-ins. In development it listens on this machine only and has three extra endpoints:
+
+```
+curl -X POST localhost:3000/dev/text -H "content-type: application/json" \
+  -d '{"from":"+15550100111","body":"Can you get me a gel mani at Halo Nails? Their number is +15550100199"}'
+curl localhost:3000/dev/outbox
+curl -X POST localhost:3000/dev/call-ended -H "content-type: application/json" \
+  -d '{"callId":"<callId from the outbox>","result":"booked","summary":"Booked. Thursday at 5:30."}'
+```
+
+`npm run check` runs the typecheck, the linter and the tests.
+
+## How it works
+
+Nothing runs between events. A text, the end of a call or a timer becomes one event. Each event gets one short run of the model with a small, fresh context, and all state lives in Postgres.
+
+```
+text / call result / timer
+        |
+   event router      stores the event once, finds the customer, sets how far to trust it
+        |
+      queue          one run at a time per customer
+        |
+      runner         claims the event, loads this customer's context, asks the model
+      /    \
+  policy   tools     code decides: allow, ask her first, or refuse
+      \    /
+     outbox          records the action with one key, then sends it once
+        |
+  texting / voice    behind interfaces; stand-ins for now
+
+  housekeeping       every minute: finishes or reports whatever a crash left half done
+```
+
+Three things stop and send her a link: anything that costs money, her health details going to an office for the first time, and repeating a call or payment whose first try could not be confirmed. Her tap on the page releases that one stored action.
+
+## Layout
+
+| Path              | What is in it                                                                                       |
+| ----------------- | --------------------------------------------------------------------------------------------------- |
+| `src/db/`         | Tables (`schema.ts`), the database handle, and `scope.ts`, which limits a run to one customer       |
+| `drizzle/`        | SQL migrations. `0001_row_security.sql` is hand-written: the role, grants, policies and checks      |
+| `src/events/`     | Event shapes and the router                                                                         |
+| `src/agent/`      | The run loop, the context builder, tools, policy, and the model interface with its implementations  |
+| `src/actions/`    | The action record (outbox)                                                                          |
+| `src/approvals/`  | Approval links and the page she taps                                                                |
+| `src/channels/`   | Interfaces for texting and voice, stand-ins, and the call brief with its fixed opening line         |
+| `src/secrets/`    | The vault that seals secrets, and the filter that removes card numbers and links from incoming text |
+| `src/workflows/`  | The queue: in-process for local work, Inngest for production                                        |
+| `src/http/`       | The web server: health, approval pages, development endpoints                                       |
+| `src/app.ts`      | Puts the pieces together                                                                            |
+| `test/`           | One file per rule or part. No services needed                                                       |
+| `scripts/demo.ts` | The local walk-through                                                                              |
+
+## The rules, and where they are enforced
+
+| Rule                                                                                                                                                                                                                                    | Enforced by                                                                                                 | Tests                                      |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| The model proposes and code decides. No tool takes a customer id                                                                                                                                                                        | `src/db/scope.ts`; row security, column grants and same-customer links in `drizzle/0001_row_security.sql`   | `isolation`, `runner`, `architecture`      |
+| A business is contacted only if she wrote its name, and its number, in her own messages                                                                                                                                                 | `groundInHerWords` in `src/agent/policy.ts`, checked again at send time in `src/actions/outbox.ts`          | `booking`, `policy`, `units`               |
+| An approval link releases one stored action, once, before it expires                                                                                                                                                                    | `src/approvals/service.ts`                                                                                  | `approvals`, `booking`                     |
+| The approval page describes the stored action: the number to be called and what the call will ask for. A tap does not cover a number that changed afterwards                                                                            | `summaryFor` in `src/agent/tools.ts`; the action fingerprint and number check in `src/approvals/service.ts` | `approvals`, `booking`                     |
+| The link's token never reaches the model, the message history or a stored error                                                                                                                                                         | `src/secrets/vault.ts`, `src/secrets/redact.ts`, `src/agent/tools.ts`, `src/actions/outbox.ts`              | `booking`, `approvals`, `router`, `outbox` |
+| Every outgoing action is recorded once before it is sent. It can be recorded as approved only with a grant from policy                                                                                                                  | `src/actions/outbox.ts`, `src/agent/policy.ts`                                                              | `outbox`                                   |
+| A call goes only to the number it was recorded with                                                                                                                                                                                     | `src/actions/outbox.ts`                                                                                     | `outbox`                                   |
+| An unknown outcome is not retried, she is told, and a repeat to the same place or number within a day needs her tap                                                                                                                     | `src/actions/outbox.ts`, `earlierActions` in `src/agent/tools.ts`                                           | `outbox`, `booking`, `approvals`, `policy` |
+| Messages are kept as stored and never edited or deleted                                                                                                                                                                                 | grants in `drizzle/0001_row_security.sql`                                                                   | `isolation`, `architecture`                |
+| A run started by outside content cannot call, book or pay                                                                                                                                                                               | `src/agent/tools.ts`, `src/agent/policy.ts`                                                                 | `booking`, `policy`, `units`               |
+| Health details go only to a medical office she approved, at the number she approved, and never to the model. What a call gave out is removed from its report                                                                            | `src/actions/outbox.ts`, `src/approvals/service.ts`, `src/events/router.ts`                                 | `booking`, `outbox`, `policy`              |
+| Every call opens with a fixed line that says it is an AI                                                                                                                                                                                | `src/channels/voice-brief.ts`                                                                               | `units`, `booking`                         |
+| One run holds an event at a time. A run that was replaced cannot write                                                                                                                                                                  | `src/db/scope.ts`, `src/agent/runner.ts`                                                                    | `runner`                                   |
+| An event that cannot be handled is retried three times, then given up on, and she is told                                                                                                                                               | `src/agent/runner.ts`, `src/events/router.ts`                                                               | `runner`, `router`, `booking`              |
+| A run cannot flood her: at most 3 texts (approval texts included), 2 approval links, 12 tool calls by the model and 6 model turns. After a text that could not be confirmed, the run sends no more and starts no more calls or payments | `src/agent/tools.ts`, `src/agent/runner.ts`                                                                 | `runner`, `approvals`                      |
+
+## Known limits
+
+These are true of the design as it stands. Each is a decision to revisit, not a bug waiting to be found.
+
+- **Whoever holds a live approval link can approve.** The page tells her not to forward it. Nothing checks who is tapping.
+- **Code checks that she wrote a business's name and its number. It cannot check that the number belongs to that business, or that she asked for that call.** A run started by her own message may phone any business she has named. A run started by anything else may phone nobody.
+- **A phone number is checked by looking for the wanted number in her message, as whole groups of digits.** A US number must be grouped the way US numbers are written, with or without the country code. A number from another country must have its plus sign, and if more digits follow it with only a space between, a longer reading of the number is accepted as well. Digits next to "/", ":" or a currency sign are taken for a date, a time or a price and never for part of a phone number.
+- **A date of birth or insurance number typed into the chat is stored like any other text.** Approval links are removed before storing. So is a card number, when it starts and measures like a card of a known brand, passes the standard check digit, and is written in one run or in the usual groups (fours, two eights, or the layouts printed on American Express, Diners and old Visa cards) with a space or two, a tab, a dash, a dot or a line break between them. A card written another way gets through, and so does one from a brand the list does not know. Three digits straight after a card are removed with it as its security code (four after a fifteen-digit card), unless a phone number follows. Two eight-digit dates side by side are not taken for a card. Any other number that meets all three tests is removed as well: of eight-digit order numbers written two side by side, roughly one pair in 25. Other details cannot be told apart from ordinary words. The model is told never to ask for them in the chat.
+- **The details a call gave out are removed from its report only in the forms code can recognise:** the value's letters and digits in order, with up to three other characters between each two, and a date in its common written forms. A value with fewer than four letters or digits is not looked for. A report that words them another way gets through. The voice agent is also told not to repeat them. If her details cannot be read at all, for example after the vault key changed, the report's words are withheld and only its outcome is kept.
+- **A text to her that could not be confirmed is not sent again while that event is handled.** The next run is shown it and may say it again. A text cannot carry the news of its own failure, so there is no separate notice for texts.
+- **Notes and tasks record which kind of run wrote them, not where their content came from.** A run started by her message can copy an outside claim into a note of its own, and the copy is then marked as hers. No call or payment follows from a note: those are checked against her own messages and her taps.
+- **A request waiting for her tap is not replaced while a text with its link may still arrive:** while that text is being sent, and for as long as its link lasts after a send that could not be confirmed. Until then she cannot be sent a fresh link for it.
+- **A provider that does not answer a request within 60 seconds is treated as an unknown outcome.** The request may still go through, so it is not tried again.
+- **A repeat after an unconfirmed call or payment needs her tap for 24 hours,** counted from when the outcome became unknown. After that it is treated as a new request.
+- **An approved action that has waited six hours without being sent is not sent,** whatever tries to send it. She is told and can ask again. A text to her that waited that long is dropped, and a run within a day of that is shown it.
+- **Besides the three texts a run may send, code sends one fixed notice for each call or payment that failed or could not be confirmed.** If a notice cannot be confirmed either, the run sends no more texts and starts no more calls or payments, since it could not tell her how they went.
+- **The run role is entered with `SET ROLE` on the owner's connection.** It guards against coding mistakes. It is not a defence against injected SQL, and Metis never runs SQL the model wrote. A hosted deployment should give runs their own database login.
+- **Nothing checks that an incoming event is genuine yet.** The router trusts the sender's number it is handed. Each provider's webhook route must check the provider's signature first, and none exists yet.
+- **The opening line of a call is handed to the voice provider as a fixed field.** Whether the provider speaks it word for word can only be tested with a real provider.
+- **A business's phone number must come from her own message.** A lookup of a business's number is not built.
+- **A re-run of an event asks the model again.** Actions are keyed by their position in the run (the first reply, the first call). If the second run takes a different path, the stored action wins and nothing is sent twice, but the model's second answer may not match what was already sent. Notes and tasks have no keys, so a re-run can write one twice.
+- **There is no record of an appointment as such.** The result of a call is the call's stored outcome and a text to her.
+- **Taking turns for one customer relies on a database lock that only a real Postgres server exercises.** The tests run on an in-process Postgres with one connection, so two truly simultaneous requests have never been run against each other.
+
+## Migrations
+
+The two files in `drizzle/` were edited in place while the framework was being written, because no database had been created from them. From the first commit on, a migration is never edited: add a new one. A local database made before then (a `PGLITE_DATA_DIR` folder) must be deleted and made again.
+
+## Settings
+
+See `.env.example`. With no settings, everything runs locally with stand-ins. Production needs `DATABASE_URL`, `METIS_VAULT_KEY` and `OPENAI_API_KEY`, and refuses to start without them. It also refuses to start on the stand-in providers, so production cannot start at all until a texting and a voice provider are connected.
+
+## What is not built or not yet run
+
+- **No providers.** Texting (Linq or Sendblue), voice (Retell AI or Vapi), email and payments each need an adapter behind the interfaces in `src/channels/types.ts`, plus a webhook route that checks the provider's signature.
+- **The OpenAI client has not met the live API.** `src/agent/models/openai.ts` follows the published Responses API. No key was available when it was written.
+- **The Inngest wiring has not been run.** `src/workflows/inngest.ts` type-checks against the SDK. The same runner is tested through the in-process queue.
+- **Hosted Postgres has not been run.** Every test uses PGlite, an in-process Postgres. The connection and migration path for a real server is written and untried.
+- **Not started:** product search, looking up a business's phone number, watches that poll for openings and prices, the timer that raises upkeep reminders, standing permissions on the approval page, and a secure page for her health details.
+
+## Reviews
+
+Claude wrote this code, and a model does not grade its own work, so OpenAI models reviewed it through the project's OpenAI rig: seven passes by GPT-6.1 Sol and two by GPT-6 Astra. Every pass by Sol ended in "fail". Each one confirmed the fixes for the pass before and found new problems, narrower each time. All of them were fixed or written down under "Known limits". The last fixes have tests and have not been read by a second model.
+
+Passing tests found none of those problems. See `docs/reviews.md` for what each pass found and what was changed.
+
+## Stack
+
+TypeScript on Node 20 or later, Hono for HTTP, Drizzle with Postgres (PGlite locally), Zod for every input, Inngest for the production queue, Vitest and Biome.

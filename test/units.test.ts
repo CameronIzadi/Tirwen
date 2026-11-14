@@ -1,0 +1,593 @@
+import { describe, expect, it } from "vitest";
+import { groundInHerWords, normaliseName, wroteNumber } from "../src/agent/policy.js";
+import { toolsFor } from "../src/agent/tools.js";
+import { buildCallBrief, CALL_RULES, OPENING_LINE } from "../src/channels/voice-brief.js";
+import { loadConfig } from "../src/config.js";
+import { actionDigest, idempotencyKey, newToken, stableJson } from "../src/core/ids.js";
+import { redactInbound, safeErrorText, scrubValues } from "../src/secrets/redact.js";
+import { insertSecrets, secretPlaceholder, Vault } from "../src/secrets/vault.js";
+
+describe("vault", () => {
+  it("opens what it sealed", () => {
+    const vault = Vault.ephemeral();
+    expect(vault.open(vault.seal("1999-04-02"))).toBe("1999-04-02");
+  });
+
+  it("gives a different sealed value each time", () => {
+    const vault = Vault.ephemeral();
+    expect(vault.seal("same")).not.toBe(vault.seal("same"));
+  });
+
+  it("refuses a sealed value that was changed, or sealed with another key", () => {
+    const vault = Vault.ephemeral();
+    const sealed = vault.seal("secret");
+    const changed = `${sealed.slice(0, -2)}${sealed.endsWith("AA") ? "BB" : "AA"}`;
+    expect(() => vault.open(changed)).toThrow();
+    expect(() => Vault.ephemeral().open(sealed)).toThrow();
+  });
+
+  it("needs a 32-byte key", () => {
+    expect(() => new Vault(Buffer.alloc(16))).toThrow();
+  });
+
+  it("puts secrets into a text at send time, and fails loudly if one is missing", () => {
+    const vault = Vault.ephemeral();
+    const text = `Approve here: ${secretPlaceholder("approval_link")}`;
+    expect(
+      insertSecrets(text, { approval_link: vault.seal("https://metis.test/a/abc") }, vault),
+    ).toBe("Approve here: https://metis.test/a/abc");
+    expect(() => insertSecrets(text, {}, vault)).toThrow();
+    expect(insertSecrets("no placeholders", undefined, vault)).toBe("no placeholders");
+  });
+});
+
+/** A small, well-behaved random generator with a fixed seed, so the same cases run every time. */
+function seededRandom(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** The check digit rule cards use, written apart from the code under test. */
+function passesCheckDigit(digits: string): boolean {
+  let sum = 0;
+  for (let i = 0; i < digits.length; i += 1) {
+    let n = Number(digits[digits.length - 1 - i]);
+    if (i % 2 === 1) {
+      n = n * 2 > 9 ? n * 2 - 9 : n * 2;
+    }
+    sum += n;
+  }
+  return sum % 10 === 0;
+}
+
+describe("removing what must not be stored", () => {
+  it("removes card numbers, with or without spaces and dashes", () => {
+    expect(redactInbound("card 4111 1111 1111 1111 ok")).toBe("card [card number removed] ok");
+    expect(redactInbound("card 4111-1111-1111-1111")).toBe("card [card number removed]");
+    expect(redactInbound("amex 378282246310005.")).toBe("amex [card number removed].");
+  });
+
+  it("leaves phone numbers, prices and other digit runs alone", () => {
+    const text = "call +1 555 010 0199 at 5:30, order 1234 5678 9012 3456, total $45";
+    expect(redactInbound(text)).toBe(text);
+  });
+
+  it("removes approval links", () => {
+    expect(redactInbound(`see https://metis.test/a/${"x".repeat(43)} now`)).toBe(
+      "see https://metis.test/a/[link removed] now",
+    );
+  });
+
+  it("scrubs known secret values, and ignores ones too short to be safe to match", () => {
+    expect(scrubValues("born 1999-04-02, id AB", ["1999-04-02", "AB"])).toBe(
+      "born [removed], id AB",
+    );
+  });
+
+  it("removes a card number split across lines or written with dots", () => {
+    expect(redactInbound("4111\n1111\n1111\n1111")).toBe("[card number removed]");
+    expect(redactInbound("4111\r\n1111\r\n1111\r\n1111")).toBe("[card number removed]");
+    expect(redactInbound("4111 - 1111 - 1111 - 1111")).toBe("[card number removed]");
+  });
+
+  it("removes a card pasted with double spaces or tabs, and keeps a year written after a card", () => {
+    expect(redactInbound("4111  1111  1111  1111")).toBe("[card number removed]");
+    expect(redactInbound("4111\t1111\t1111\t1111")).toBe("[card number removed]");
+    expect(redactInbound("4111 1111 1111 1111 2026")).toBe("[card number removed] 2026");
+    // A security code goes with its card, even when a year follows it.
+    expect(redactInbound("My card is 4111 1111 1111 1111 123 2026")).toBe(
+      "My card is [card number removed] 2026",
+    );
+    expect(redactInbound("My card is 3782 822463 10005 1234 2026")).toBe(
+      "My card is [card number removed] 2026",
+    );
+    // A phone number after a card is not taken for a security code.
+    expect(redactInbound("4111 1111 1111 1111 415 555 2671")).toBe(
+      "[card number removed] 415 555 2671",
+    );
+    expect(redactInbound("3782 822463 10005 1234")).toBe("[card number removed]");
+  });
+
+  it("removes a card number that has its expiry or security code next to it", () => {
+    expect(redactInbound("4111 1111 1111 1111\r\n12/29")).toBe("[card number removed]\r\n12/29");
+    expect(redactInbound("4111 1111 1111 1111 123")).toBe("[card number removed]");
+    expect(redactInbound("4111111111111111 123 ok")).toBe("[card number removed] ok");
+    expect(redactInbound("exp 12 4111-1111-1111-1111")).toBe("exp 12 [card number removed]");
+    expect(redactInbound("card: 4111.1111.1111.1111")).toBe("card: [card number removed]");
+  });
+
+  it("finds a card that has another number in front of it", () => {
+    expect(redactInbound("exp 2029 4111 1111 1111 1111")).toBe("exp 2029 [card number removed]");
+    expect(redactInbound("order 77 4111 1111 1111 1111 for Friday")).toBe(
+      "order 77 [card number removed] for Friday",
+    );
+  });
+
+  it("does not take a phone number, a date or a price for part of a card", () => {
+    for (const text of [
+      "Halo Nails +1 555 010 0199. 01/29 appointment",
+      "call 555 010 0199 or 555 010 0200 before 5:30",
+      "their number is (555) 010-0199, booked 2026-11-13 for $45.00",
+      "+44 20 7946 0958 then 1 555 010 0199 2026 11 13",
+    ]) {
+      expect(redactInbound(text), text).toBe(text);
+    }
+  });
+
+  it("finds every card and leaves a phone number beside it alone, across 600 generated texts", () => {
+    const random = seededRandom(20261113);
+    const pick = (n: number) => Math.floor(random() * n);
+    const from = <T>(items: readonly T[]): T => items[pick(items.length)] as T;
+    const makeCard = (prefix: string, length: number) => {
+      let body = prefix;
+      while (body.length < length - 1) {
+        body += String(pick(10));
+      }
+      for (let check = 0; check < 10; check += 1) {
+        if (passesCheckDigit(body + check)) {
+          return body + check;
+        }
+      }
+      throw new Error("no check digit found");
+    };
+    const brands: { name: string; prefixes: string[]; length: number; layouts: number[][] }[] = [
+      { name: "visa", prefixes: ["4"], length: 16, layouts: [[16], [4, 4, 4, 4], [8, 8]] },
+      {
+        name: "mastercard",
+        prefixes: ["51", "55", "2221", "2720"],
+        length: 16,
+        layouts: [[16], [4, 4, 4, 4], [8, 8]],
+      },
+      {
+        name: "amex",
+        prefixes: ["34", "37"],
+        length: 15,
+        layouts: [[15], [4, 6, 5], [4, 4, 4, 3]],
+      },
+      { name: "discover", prefixes: ["6011", "65"], length: 16, layouts: [[16], [4, 4, 4, 4]] },
+      { name: "jcb", prefixes: ["3530", "3589"], length: 16, layouts: [[16], [4, 4, 4, 4]] },
+      { name: "diners", prefixes: ["36", "300"], length: 14, layouts: [[14], [4, 6, 4]] },
+    ];
+    const PHONE = "+1 555 010 0199";
+    const before = ["", "my card is ", "exp 2029 ", `call ${PHONE}, card `, "1 of 2: ", "ref 12 "];
+    const after = [
+      "",
+      " thanks",
+      " 123",
+      "\r\n12/29",
+      " exp 01/29",
+      `. Call ${PHONE}`,
+      " 555 010 0199",
+      ", $45.00 at 5:30",
+      " on 2026-11-13",
+    ];
+    const gaps = [" ", "-", ".", "\r\n", "\n", " - "];
+    const seen = { grouped: 0, gaps: new Map<string, number>(), brands: new Map<string, number>() };
+
+    for (let n = 0; n < 600; n += 1) {
+      const brand = from(brands);
+      const card = makeCard(from(brand.prefixes), brand.length);
+      const layout = from(brand.layouts);
+      const gap = from(gaps);
+      let at = 0;
+      const written = layout
+        .map((size) => {
+          at += size;
+          return card.slice(at - size, at);
+        })
+        .join(gap);
+      const text = from(before) + written + from(after);
+      const cleaned = redactInbound(text);
+
+      seen.brands.set(brand.name, (seen.brands.get(brand.name) ?? 0) + 1);
+      if (layout.length > 1) {
+        seen.grouped += 1;
+        seen.gaps.set(gap, (seen.gaps.get(gap) ?? 0) + 1);
+      }
+      expect(cleaned, text).toContain("[card number removed]");
+      expect(cleaned.replace(/\D/g, ""), text).not.toContain(card);
+      if (text.includes(PHONE)) {
+        expect(cleaned, text).toContain(PHONE);
+      }
+      if (text.endsWith(" 555 010 0199")) {
+        expect(cleaned, text).toContain("555 010 0199");
+      }
+      if (text.endsWith(" on 2026-11-13")) {
+        expect(cleaned, text).toContain("2026-11-13");
+      }
+    }
+    // The generator really did cover the layouts, so the checks above mean something.
+    expect(seen.grouped).toBeGreaterThan(250);
+    for (const gap of gaps) {
+      expect(seen.gaps.get(gap) ?? 0, JSON.stringify(gap)).toBeGreaterThan(25);
+    }
+    for (const brand of brands) {
+      expect(seen.brands.get(brand.name) ?? 0, brand.name).toBeGreaterThan(50);
+    }
+  });
+
+  it("leaves dates, phone numbers, prices and times alone, across 600 generated texts", () => {
+    const random = seededRandom(13112026);
+    const pick = (n: number) => Math.floor(random() * n);
+    const two = (n: number) => String(n).padStart(2, "0");
+    const date = () => ({
+      y: String(2024 + pick(8)),
+      m: two(1 + pick(12)),
+      d: two(1 + pick(28)),
+    });
+    const phone = () => [
+      String(200 + pick(800)),
+      String(pick(1000)).padStart(3, "0"),
+      String(pick(10000)).padStart(4, "0"),
+    ];
+    const makers = [
+      () => {
+        const [a, b] = [date(), date()];
+        return `Available ${a.y}-${a.m}-${a.d} - ${b.y}-${b.m}-${b.d}`;
+      },
+      () => {
+        const [a, b] = [date(), date()];
+        return `free ${a.y}-${a.m}-${a.d} ${b.y}-${b.m}-${b.d} or later`;
+      },
+      () => {
+        const [a, b] = [date(), date()];
+        return `from ${a.m}/${a.d}/${a.y} to ${b.m}/${b.d}/${b.y}`;
+      },
+      () => {
+        const [a, b] = [date(), date()];
+        return `${a.m}-${a.d}-${a.y} - ${b.m}-${b.d}-${b.y} works`;
+      },
+      () => {
+        const [a, b] = [date(), date()];
+        return `${a.y}.${a.m}.${a.d} - ${b.y}.${b.m}.${b.d}`;
+      },
+      () => `call +1 ${phone().join(" ")} or ${phone().join(" ")} ${phone().join(" ")}`,
+      () => {
+        const [p, q] = [phone(), phone()];
+        return `(${p[0]}) ${p[1]}-${p[2]} or ${q.join(".")} before ${1 + pick(12)}:${two(pick(60))}`;
+      },
+      () =>
+        `$${10 + pick(990)}.${two(pick(100))} at ${1 + pick(12)}:${two(pick(60))} on ${two(1 + pick(12))}/${two(1 + pick(28))}`,
+      () => `order ${100000 + pick(900000)} ${100000 + pick(900000)}, table ${1 + pick(40)}`,
+      () =>
+        `${1 + pick(12)}-${1 + pick(28)}-${2024 + pick(8)} ${phone().join("-")} ${2024 + pick(8)}`,
+    ];
+    for (let n = 0; n < 600; n += 1) {
+      const text = (makers[n % makers.length] as () => string)();
+      expect(redactInbound(text), text).toBe(text);
+    }
+  });
+
+  it("removes a card typed in two halves, and leaves a date range alone", () => {
+    expect(redactInbound("41111111 11111111")).toBe("[card number removed]");
+    expect(redactInbound("Available 23112026 - 25112026")).toBe("Available 23112026 - 25112026");
+    expect(redactInbound("11232026 11252026 or 20261123 20261125")).toBe(
+      "11232026 11252026 or 20261123 20261125",
+    );
+    expect(redactInbound("Available 2026-11-13 - 2026-11-19")).toBe(
+      "Available 2026-11-13 - 2026-11-19",
+    );
+  });
+
+  it("scrubs a date of birth in the forms an office would write or read back", () => {
+    const secrets = ["1999-04-02", "Acme Health 12345"];
+    for (const said of [
+      "April 2, 1999",
+      "Apr 2nd 1999",
+      "2 April 1999",
+      "2nd of April, 1999",
+      "4/2/1999",
+      "04-02-1999",
+      "02.04.1999",
+      "4/2/99",
+      "1999/04/02",
+    ]) {
+      expect(scrubValues(`DOB ${said} on file`, secrets), said).toBe("DOB [removed] on file");
+    }
+    expect(scrubValues("insurance ACME  health-12345 ok", secrets)).toBe("insurance [removed] ok");
+    // A value is matched by its letters and digits, however they are grouped.
+    expect(scrubValues("member ABCD 1234, also abcd-12-34.", ["ABCD1234"])).toBe(
+      "member [removed], also [removed].",
+    );
+    expect(scrubValues("id ABCD:1234 / A.B.C.D_1234", ["ABCD1234"])).toBe(
+      "id [removed] / [removed]",
+    );
+    // Other dates are left alone.
+    expect(scrubValues("booked for April 12, 2026 at 4/2", secrets)).toBe(
+      "booked for April 12, 2026 at 4/2",
+    );
+  });
+
+  it("removes a link's token from an error even when the token is full of dashes", () => {
+    const token = "ab--_-cd__--EF-_-_gh0123456789ijklmnopqrstu";
+    const text = safeErrorText(new Error(`URL token rejected: ${token}`), [
+      `https://metis.test/a/${token}`,
+      token,
+    ]);
+    expect(text).toBe("URL token rejected: [removed]");
+  });
+
+  it("makes an error safe to store", () => {
+    const error = new Error(
+      "rejected: Approve here: https://metis.test/a/abcdefghijklmnopqrstuvwxyz0123456789 for 1999-04-02",
+    );
+    const text = safeErrorText(error, ["1999-04-02"]);
+    expect(text).toContain("rejected");
+    expect(text).not.toContain("abcdefghijklmnopqrstuvwxyz");
+    expect(text).not.toContain("1999-04-02");
+    expect(safeErrorText(new Error("x".repeat(2000))).length).toBe(500);
+  });
+});
+
+describe("call brief", () => {
+  const input = {
+    callId: "00000000-0000-4000-8000-000000000001",
+    business: { name: "Halo Nails", phone: "+15550100199" },
+    customerName: "Priya",
+    callbackNumber: "+15550100111",
+    service: "gel manicure",
+    when: "Thursday after 5",
+    notes: undefined,
+    healthDetails: undefined,
+  };
+
+  it("always opens with the fixed line that says it is an AI", () => {
+    const brief = buildCallBrief(input);
+    expect(brief.openingLine).toBe(OPENING_LINE);
+    expect(brief.openingLine).toContain("AI assistant");
+    expect(brief.rules).toEqual([...CALL_RULES]);
+    expect(brief.rules.join(" ")).toContain("Never give a card number");
+    expect(brief.callId).toBe(input.callId);
+  });
+
+  it("lists health details only when they are passed in", () => {
+    const without = buildCallBrief(input).facts.map((fact) => fact.label);
+    expect(without).not.toContain("Client's date of birth");
+    const withDetails = buildCallBrief({
+      ...input,
+      healthDetails: { dateOfBirth: "1999-04-02", insurance: "Acme Health 12345" },
+    }).facts;
+    expect(withDetails).toContainEqual({ label: "Client's date of birth", value: "1999-04-02" });
+    expect(withDetails).toContainEqual({ label: "Client's insurance", value: "Acme Health 12345" });
+  });
+});
+
+describe("tools offered by kind of run", () => {
+  it("offers acting tools only to a run started by her own message", () => {
+    const names = (trust: "customer" | "third_party" | "system") =>
+      toolsFor(trust)
+        .map((tool) => tool.name)
+        .sort();
+    expect(names("customer")).toEqual([
+      "add_business",
+      "book_by_phone",
+      "create_task",
+      "propose_payment",
+      "remember_observation",
+      "reply_to_customer",
+      "set_upkeep",
+      "update_card",
+    ]);
+    expect(names("third_party")).toEqual([
+      "create_task",
+      "remember_observation",
+      "reply_to_customer",
+    ]);
+    expect(names("system")).toEqual(names("third_party"));
+  });
+});
+
+describe("ids and config", () => {
+  it("makes the same key from the same parts, and different keys otherwise", () => {
+    expect(idempotencyKey("event", "abc", "reply", 1)).toBe(
+      idempotencyKey("event", "abc", "reply", 1),
+    );
+    expect(idempotencyKey("event", "abc", "reply", 1)).not.toBe(
+      idempotencyKey("event", "abc", "reply", 2),
+    );
+    expect(idempotencyKey("ab", "c")).not.toBe(idempotencyKey("a", "bc"));
+  });
+
+  it("fingerprints an action the same way whatever order its fields are in", () => {
+    expect(stableJson({ b: 1, a: [2, { d: 3, c: 4 }] })).toBe('{"a":[2,{"c":4,"d":3}],"b":1}');
+    expect(actionDigest("payment.make", { amountCents: 4500, what: "x" })).toBe(
+      actionDigest("payment.make", { what: "x", amountCents: 4500 }),
+    );
+    expect(actionDigest("payment.make", { amountCents: 4500 })).not.toBe(
+      actionDigest("payment.make", { amountCents: 9000 }),
+    );
+  });
+
+  it("makes long random tokens", () => {
+    expect(newToken()).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(newToken()).not.toBe(newToken());
+  });
+
+  it("refuses to start in production without its secrets", () => {
+    expect(() => loadConfig({ METIS_ENV: "production" } as NodeJS.ProcessEnv)).toThrow(
+      /DATABASE_URL, METIS_VAULT_KEY, OPENAI_API_KEY/,
+    );
+    expect(loadConfig({} as NodeJS.ProcessEnv).MODEL_MAIN).toBe("gpt-6.1-sol");
+  });
+});
+
+describe("what a check of her own words accepts", () => {
+  it("finds a US number however it is written, with or without its country code", () => {
+    for (const text of [
+      "call +1 415 555 2671",
+      "call 415-555-2671 today",
+      "(415) 555-2671",
+      "+1 (415) 555-2671",
+      "1-415-555-2671",
+      "415.555.2671",
+      "4155552671",
+      "+14155552671",
+      "415 5552671",
+      "tel:+14155552671",
+    ]) {
+      expect(wroteNumber(text, "+14155552671"), text).toBe(true);
+    }
+    expect(wroteNumber("see you at 5:30 on 12/03, table 4", "+14155552671")).toBe(false);
+    expect(wroteNumber("call 415 555 2672", "+14155552671")).toBe(false);
+  });
+
+  it("is not thrown by a year, a date, a time or a price beside the number", () => {
+    const wanted = "+14155552671";
+    for (const text of [
+      "Halo Nails +1 415 555 2671. 01/29 appointment",
+      "Halo Nails 2026 415 555 2671",
+      "Nov 13 2026 415 555 2671",
+      "11 13 2026 415 555 2671",
+      "415 555 2671 2026 works",
+      "$45 415 555 2671 5:30",
+      "Suite 200 415 555 2671",
+    ]) {
+      expect(wroteNumber(text, wanted), text).toBe(true);
+    }
+    // A reading that runs a year into the number is not accepted for a US number.
+    expect(wroteNumber("Halo Nails 2026 415 555 2671", "+12026415555")).toBe(false);
+    expect(wroteNumber("+1 415 555 2671. 01/29", "+1415555267101")).toBe(false);
+  });
+
+  it("copes with pasted spacing: double spaces, tabs, line breaks and other dashes", () => {
+    const wanted = "+14155552671";
+    for (const text of [
+      "415  555 2671",
+      "+1 (415)  555-2671",
+      "415\u00a0555\u00a02671",
+      "415\t555\t2671",
+      "415\n555 2671",
+      "415\u2013555\u20132671",
+      "415\u2011555\u20112671",
+      "415\u2014555\u20142671",
+      "415 - 555 - 2671",
+    ]) {
+      expect(wroteNumber(text, wanted), JSON.stringify(text)).toBe(true);
+    }
+    // Other marks between the groups do not join them into a number.
+    expect(wroteNumber("Suite 415? 555? 2671?", wanted)).toBe(false);
+    expect(wroteNumber("415, 555, 2671", wanted)).toBe(false);
+  });
+
+  it("reads a country code written against the area code, and does not borrow one", () => {
+    const wanted = "+14155552671";
+    expect(wroteNumber("+1415-555-2671", wanted)).toBe(true);
+    expect(wroteNumber("1415-555-2671", wanted)).toBe(true);
+    expect(wroteNumber("1415 5552671", wanted)).toBe(true);
+    // Ten digits after another country's code are not a US number.
+    expect(wroteNumber("+91 650 555 2671", "+16505552671")).toBe(false);
+    expect(wroteNumber("+91 650 555 2671", "+916505552671")).toBe(true);
+    // A price is not a phone number, wherever its currency sign is.
+    expect(wroteNumber("My budget is 4155552671$", wanted)).toBe(false);
+    expect(wroteNumber("My budget is $4155552671", wanted)).toBe(false);
+    expect(wroteNumber("+44 (0) 20 7946 0958", "+442079460958")).toBe(true);
+    expect(wroteNumber("+49 (0) 30 12345678", "+493012345678")).toBe(true);
+  });
+
+  it("finds a number from another country only when it is written with its plus sign", () => {
+    expect(wroteNumber("their UK line is +44 20 7946 0958", "+442079460958")).toBe(true);
+    expect(wroteNumber("+44 (0)20 7946 0958", "+442079460958")).toBe(true);
+    expect(wroteNumber("Halo Nails +44 20 7946 0958 01/29 appointment", "+442079460958")).toBe(
+      true,
+    );
+    expect(wroteNumber("+33 1 42 68 53 00 2026", "+33142685300")).toBe(true);
+    expect(wroteNumber("44 20 7946 0958", "+442079460958")).toBe(false);
+    // Digits that belong to a date or a time are never read as part of the number.
+    expect(wroteNumber("+44 20 7946 0958 01/29 appointment", "+44207946095801")).toBe(false);
+    expect(wroteNumber("+44 20 7946 0958 5:30", "+4420794609585")).toBe(false);
+  });
+
+  it("finds the number in 900 generated texts, with other numbers on both sides", () => {
+    const random = seededRandom(7);
+    const pick = (n: number) => Math.floor(random() * n);
+    const from = <T>(items: readonly T[]): T => items[pick(items.length)] as T;
+    const layouts = [
+      (a: string, b: string, c: string) => `+1 ${a} ${b} ${c}`,
+      (a: string, b: string, c: string) => `+1${a}${b}${c}`,
+      (a: string, b: string, c: string) => `+1 (${a}) ${b}-${c}`,
+      (a: string, b: string, c: string) => `(${a}) ${b}-${c}`,
+      (a: string, b: string, c: string) => `${a}-${b}-${c}`,
+      (a: string, b: string, c: string) => `${a}.${b}.${c}`,
+      (a: string, b: string, c: string) => `${a} ${b} ${c}`,
+      (a: string, b: string, c: string) => `1-${a}-${b}-${c}`,
+      (a: string, b: string, c: string) => `${a}${b}${c}`,
+      (a: string, b: string, c: string) => `${a}  ${b}  ${c}`,
+      (a: string, b: string, c: string) => `${a}\u2013${b}\u2013${c}`,
+      (a: string, b: string, c: string) => `${a}\u00a0${b}\u00a0${c}`,
+    ];
+    const before = [
+      "",
+      "Their number is ",
+      "Halo Nails ",
+      "call ",
+      "2026 ",
+      "Nov 13 2026 ",
+      "11/13 ",
+      "Suite 200 ",
+      "$45 ",
+      "at 5:30 ",
+    ];
+    const after = [
+      "",
+      ". 01/29 appointment",
+      ", open 9:00-17:30",
+      " after 5",
+      ". Book for 2026-11-13",
+      "\nThanks!",
+      " (ask for Kim)",
+      " 2026",
+      " 01/29",
+      " 5:30",
+      " $45",
+    ];
+    for (let n = 0; n < 900; n += 1) {
+      const a = String(200 + pick(800));
+      const b = String(pick(1000)).padStart(3, "0");
+      const c = String(pick(10000)).padStart(4, "0");
+      const layout = layouts[n % layouts.length] as (typeof layouts)[0];
+      const text = from(before) + layout(a, b, c) + from(after);
+      const right = `+1${a}${b}${c}`;
+      expect(wroteNumber(text, right), JSON.stringify(text)).toBe(true);
+      // The same number with its last digit changed was not written.
+      const wrong = `+1${a}${b}${c.slice(0, 3)}${(Number(c[3]) + 1) % 10}`;
+      expect(wroteNumber(text, wrong), JSON.stringify(text)).toBe(false);
+    }
+  });
+
+  it("matches a name only as whole words, and a number only exactly", () => {
+    const her = ["This is my number +15550100199"];
+    expect(
+      groundInHerWords({ trust: "customer", herWords: her, name: "hi", phone: "+445550100199" }),
+    ).toEqual({ named: false, phoneGiven: false });
+    expect(
+      groundInHerWords({ trust: "customer", herWords: her, name: "numb", phone: "+15550100199" }),
+    ).toEqual({ named: false, phoneGiven: true });
+    expect(normaliseName("  Halo   NAILS! ")).toBe("halo nails");
+  });
+});

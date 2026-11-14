@@ -1,0 +1,16 @@
+node_modules/
+dist/
+coverage/
+
+# Secrets and local settings
+.env
+.env.*
+!.env.example
+
+# Local development database (PGlite data folder)
+.data/
+
+# Editor and OS files
+.DS_Store
+Thumbs.db
+*.log
