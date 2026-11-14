@@ -356,6 +356,7 @@ describe("removing what must not be stored", () => {
       nudged: 0,
       nineteen: 0,
       paired: 0,
+      oddPaired: 0,
     };
 
     for (let n = 0; n < 600; n += 1) {
@@ -511,6 +512,62 @@ describe("removing what must not be stored", () => {
       expect(cleaned.replace(`Ref ${ref}`, ""), JSON.stringify(text)).not.toMatch(/\d{4}/);
     }
     expect(used.paired).toBeGreaterThan(150);
+
+    // Cards of the less usual lengths: as the second of two cards side by side, and with a
+    // four-digit reference in front, joined by each separator. Whatever is kept, no run of
+    // four or more of a card's own digits may be left.
+    const lessUsual: { prefixes: string[]; length: number; layouts: number[][] }[] = [
+      {
+        prefixes: ["4"],
+        length: 13,
+        layouts: [
+          [4, 4, 4, 1],
+          [4, 3, 3, 3],
+        ],
+      },
+      { prefixes: ["36", "300"], length: 14, layouts: [[4, 6, 4]] },
+      {
+        prefixes: ["34", "37"],
+        length: 15,
+        layouts: [
+          [4, 6, 5],
+          [4, 4, 4, 3],
+        ],
+      },
+      { prefixes: ["6011"], length: 18, layouts: [[4, 4, 4, 4, 2]] },
+      { prefixes: ["4", "6011"], length: 19, layouts: [[4, 4, 4, 4, 3]] },
+    ];
+    for (let n = 0; n < 800; n += 1) {
+      const kind = lessUsual[n % lessUsual.length] as (typeof lessUsual)[0];
+      const layout = from(kind.layouts);
+      const odd = makeCard(from(kind.prefixes), kind.length);
+      const first = makeCard(from(["4", "51", "6011"]), 16);
+      const pair = `Cards ${write(first, fours, from(gaps))} ${write(odd, layout, from(gaps))}`;
+      const cleanedPair = redactInbound(pair);
+      distinct.add(shapeOf(pair));
+      expect(cleanedPair, JSON.stringify(pair)).toContain("[card number removed]");
+      expect(cleanedPair, JSON.stringify(pair)).not.toMatch(/\d{4}/);
+
+      const joint = joints[n % joints.length] as string;
+      let ref = 4000 + pick(1000);
+      // Half the references before a card that starts with three fours are chosen to pair.
+      if (n % 2 === 0 && layout[1] === 4 && layout[2] === 4) {
+        for (
+          let tries = 0;
+          tries < 1000 && !passesCheckDigit(`${ref}${odd.slice(0, 12)}`);
+          tries += 1
+        ) {
+          ref = ref === 4999 ? 4000 : ref + 1;
+        }
+        used.oddPaired += 1;
+      }
+      const withRef = `Ref ${ref}${joint}${write(odd, layout, " ")}`;
+      const cleanedRef = redactInbound(withRef);
+      distinct.add(shapeOf(withRef));
+      expect(cleanedRef, JSON.stringify(withRef)).toContain("[card number removed]");
+      expect(cleanedRef.replace(`Ref ${ref}`, ""), JSON.stringify(withRef)).not.toMatch(/\d{4}/);
+    }
+    expect(used.oddPaired).toBeGreaterThan(150);
     for (const gap of gaps) {
       expect(used.gaps.get(gap) ?? 0, JSON.stringify(gap)).toBeGreaterThan(20);
     }
@@ -1286,6 +1343,11 @@ describe("what a check of her own words accepts", () => {
         `see https://shop.test/o/${a}-${b}-${c} thanks`,
         `http://${a}${b}${c}/`,
         `orders/${a}${b}${c}`,
+        // A country code and a bracketed zero inside the link, and a link with no scheme.
+        `https://shop.test/?order=+44(0)${a}${b}${c}`,
+        `https://shop.test/?order=+1(0)${a}${b}${c}`,
+        `www.shop.test/?order=${a}${b}${c}`,
+        `see www.shop.test/o/${a}-${b}-${c} thanks`,
       ]) {
         expect(wroteNumber(link, right), link).toBe(false);
       }
