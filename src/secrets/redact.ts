@@ -215,8 +215,9 @@ function removeCards(text: string): string {
  *
  * A card number is recognised when it starts and measures like a card of a known brand,
  * passes the standard check digit, and is written the way cards are written: in one run,
- * or in groups (fours, two eights, or the layouts printed on some cards) with a single
- * space, dash, dot or line break between them. A card written some other way gets
+ * or in groups (fours, two eights, or the layouts printed on some cards) with a space or
+ * two, a tab, a dash (the ASCII one or U+2010 to U+2015, alone or with a space on each
+ * side), a dot or a line break between them. A card written some other way gets
  * through. Dates of birth and insurance numbers cannot be told apart from ordinary text,
  * so they are not caught here.
  */

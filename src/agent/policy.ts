@@ -74,7 +74,10 @@ export function normaliseName(text: string): string {
 const PHONE_GAP =
   /^(?:[ \t\u00a0]{1,2}|[ \u00a0]?[-\u2010-\u2015][ \u00a0]?|\.|\)[ \u00a0]{0,2}|\)-|\)\r?\n|[ \u00a0]{0,2}\(|\r?\n)$/;
 
-/** A slash, a colon or a currency sign next to digits marks a date, a time or a price. */
+/**
+ * A slash, a colon or a currency sign next to digits marks a date, a time or a price. A
+ * slash or a colon does so only with a digit on its far side too.
+ */
 const MARKS_BEFORE = /[/:$\u20ac\u00a3]/;
 const MARKS_AFTER = /[/:$\u20ac\u00a3]/;
 const COLON_OR_SLASH = /[/:]/;
@@ -114,13 +117,17 @@ const US_LAYOUTS_WITH_CODE = new Set([
  *
  *  - A US number may be written with or without its country code, and must be grouped the
  *    way US numbers are (415 555 2671, not 2026 415 555).
+ *  - A US reading is refused when its digits are joined to an earlier number that began
+ *    with a plus sign, unless that earlier number is a complete US one (+1 and ten digits).
  *  - A number of any other country must be written with its plus sign.
- *  - Digits that belong to a date, a time or a price (next to "/", ":" or "$") are never
- *    part of a phone number.
+ *  - Digits that belong to a time or a date (a ":" or a "/" with a digit on both sides) or
+ *    to a price (a currency sign against them, or one space away) are never part of a
+ *    phone number.
  *
- * It shows that she wrote these digits. It cannot show whose number it is. And for a number
- * outside the US, if more digits follow it with only a space between, a longer reading of
- * the number is accepted too.
+ * It shows that she wrote these digits. It cannot show whose number it is. For a number
+ * outside the US, if more digits follow it joined by anything PHONE_GAP allows (a line
+ * break included), a longer reading of the number is accepted too. And two numbers joined
+ * by a slash are both taken for a date and not read.
  */
 export function wroteNumber(text: string, wanted: string): boolean {
   const digits = wanted.replace(/\D/g, "");

@@ -832,6 +832,14 @@ describe("what a check of her own words accepts", () => {
       // The same number with its last digit changed was not written.
       const wrong = `+1${a}${b}${c.slice(0, 3)}${(Number(c[3]) + 1) % 10}`;
       expect(wroteNumber(text, wrong), JSON.stringify(text)).toBe(false);
+      // The same digits as the tail of another country's number are not this US number.
+      for (const foreign of [
+        `+49 30 ${a} ${b} ${c}`,
+        `+49 1${a} ${b}${c}`,
+        `+44-20-${a}-${b}${c}`,
+      ]) {
+        expect(wroteNumber(foreign, right), foreign).toBe(false);
+      }
     }
     for (const lead of before) {
       expect(used.before.get(lead) ?? 0, JSON.stringify(lead)).toBeGreaterThan(30);
