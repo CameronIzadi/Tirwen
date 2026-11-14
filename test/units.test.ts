@@ -568,6 +568,54 @@ describe("removing what must not be stored", () => {
       expect(cleanedRef.replace(`Ref ${ref}`, ""), JSON.stringify(withRef)).not.toMatch(/\d{4}/);
     }
     expect(used.oddPaired).toBeGreaterThan(150);
+
+    // A phone number, written 3-3-4 or as seven digits, after a second card of fifteen or
+    // nineteen digits and after a card behind a reference. The phone number may lose
+    // digits. No run of four or more of a card's own digits may be left.
+    const phones = [" 555 010 0199", " 5550199"];
+    const withoutPhone = (cleaned: string, phone: string) => {
+      // What is left of the phone number stands at the end: take the longest such end off.
+      for (let cut = 0; cut < phone.length; cut += 1) {
+        if (cleaned.endsWith(phone.slice(cut))) {
+          return cleaned.slice(0, cleaned.length - (phone.length - cut));
+        }
+      }
+      return cleaned;
+    };
+    for (let n = 0; n < 600; n += 1) {
+      const kind = (n % 2 === 0 ? lessUsual[2] : lessUsual[4]) as (typeof lessUsual)[0];
+      const layout = from(kind.layouts);
+      const odd = makeCard(from(kind.prefixes), kind.length);
+      const first = makeCard(from(["4", "51", "6011"]), 16);
+      const phone = phones[n % 3 === 0 ? 1 : 0] as string;
+      const pair = `Cards ${write(first, fours, from(gaps))} ${write(odd, layout, from(gaps))}${phone}`;
+      const cleanedPair = redactInbound(pair);
+      distinct.add(shapeOf(pair));
+      expect(cleanedPair, JSON.stringify(pair)).toContain("[card number removed]");
+      expect(withoutPhone(cleanedPair, phone), JSON.stringify(pair)).not.toMatch(/\d{4}/);
+
+      const joint = joints[n % joints.length] as string;
+      const behind = n % 4 < 2 ? first : odd;
+      const behindLayout = n % 4 < 2 ? fours : layout;
+      let ref = 4000 + pick(1000);
+      if (n % 2 === 0 && behindLayout[1] === 4 && behindLayout[2] === 4) {
+        for (
+          let tries = 0;
+          tries < 1000 && !passesCheckDigit(`${ref}${behind.slice(0, 12)}`);
+          tries += 1
+        ) {
+          ref = ref === 4999 ? 4000 : ref + 1;
+        }
+      }
+      const withRef = `Ref ${ref}${joint}${write(behind, behindLayout, " ")}${phone}`;
+      const cleanedRef = redactInbound(withRef);
+      distinct.add(shapeOf(withRef));
+      expect(cleanedRef, JSON.stringify(withRef)).toContain("[card number removed]");
+      expect(
+        withoutPhone(cleanedRef, phone).replace(`Ref ${ref}`, ""),
+        JSON.stringify(withRef),
+      ).not.toMatch(/\d{4}/);
+    }
     for (const gap of gaps) {
       expect(used.gaps.get(gap) ?? 0, JSON.stringify(gap)).toBeGreaterThan(20);
     }
