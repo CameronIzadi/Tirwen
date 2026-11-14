@@ -1,5 +1,7 @@
 import { type Handler, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import { HTTPException } from "hono/http-exception";
+import { routePath } from "hono/route";
 import { z } from "zod";
 import { renderApprovalPage, renderResultPage } from "../approvals/page.js";
 import type { Approvals } from "../approvals/service.js";
@@ -41,6 +43,22 @@ const DevCallEnded = z.object({
 
 export function createHttpApp(deps: HttpDeps): Hono {
   const app = new Hono();
+
+  // One place for every failure in a handler. An error from the database carries the row
+  // it was writing, which can be her text and number, and a path can hold an approval
+  // token. So the log gets the method, the route as it was registered and the error's
+  // class, and never the error's words, its cause, its stack or the path as requested.
+  app.onError((error, c) => {
+    if (error instanceof HTTPException) {
+      // Hono's own refusals, such as a body over the limit, carry their fixed answer.
+      return error.getResponse();
+    }
+    const kind = error instanceof Error ? error.constructor.name : typeof error;
+    console.error(
+      `http: ${c.req.method} ${routePath(c, -1)} failed (${/^\w{1,60}$/.test(kind) ? kind : "Error"})`,
+    );
+    return c.json({ error: "internal error" }, 500);
+  });
 
   app.get("/health", (c) => c.json({ ok: true }));
 
@@ -91,6 +109,10 @@ export function createHttpApp(deps: HttpDeps): Hono {
       bodyLimit({ maxSize: LINQ_MAX_BODY_BYTES }),
       async (c) => {
         const body = new Uint8Array(await c.req.arrayBuffer());
+        if (body.byteLength > LINQ_MAX_BODY_BYTES) {
+          // The check above trusts a Content-Length header when there is one.
+          return c.json({ error: "the body is too large" }, 413);
+        }
         const verified = verifyLinqSignature({
           secret: linq.webhookSecret,
           id: c.req.header("webhook-id"),
@@ -130,8 +152,8 @@ export function createHttpApp(deps: HttpDeps): Hono {
           console.error(`linq: could not read event ${read.eventId}: ${read.reason}`);
           return c.json({ error: "the event could not be read" }, 500);
         }
-        // If this throws, the request fails with 500 and Linq retries. The router's dedupe
-        // key drops the repeat if the first try was stored after all.
+        // If this throws, onError answers 500 and Linq retries. The router's dedupe key
+        // drops the repeat if the first try was stored after all.
         const result = await deps.router.ingestExternal(read.event);
         // Linq is told the outcome and not our ids.
         return c.json(

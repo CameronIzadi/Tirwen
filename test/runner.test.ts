@@ -56,6 +56,33 @@ describe("one run per event", () => {
     expect(h.messaging.bodies()).toEqual(["Sure, one moment."]);
   });
 
+  it("ends the run when a later turn has no text and no tool calls, and sends her nothing more", async () => {
+    // The live API closes a run this way: a message whose text is empty.
+    for (const closing of [
+      { toolCalls: [], text: "" },
+      { toolCalls: [] },
+      { toolCalls: [], text: "   " },
+    ]) {
+      const h = harness(database, {
+        script: [{ toolCalls: [call("reply_to_customer", { text: "Which salon?" })] }, closing],
+      });
+      const result = await h.text(newPhone(), "Can you book my nails?");
+      if (result.status !== "accepted") {
+        throw new Error("the text was not accepted");
+      }
+      expect(h.model.requests).toHaveLength(2);
+      expect(h.messaging.bodies()).toEqual(["Which salon?"]);
+      expect(h.messaging.sent).toHaveLength(1);
+      const [event] = await systemRun(h.metis.db, (tx) =>
+        tx
+          .select({ status: events.status, attempts: events.attempts })
+          .from(events)
+          .where(eq(events.id, result.eventId)),
+      );
+      expect(event).toEqual({ status: "done", attempts: 1 });
+    }
+  });
+
   it("shows the model her own history and card, and nothing of another customer's", async () => {
     const h = harness(database, {
       script: (request) => {

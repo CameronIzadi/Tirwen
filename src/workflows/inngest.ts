@@ -1,4 +1,5 @@
 import { Inngest } from "inngest";
+import { serve } from "inngest/hono";
 import type { EventQueue, Job } from "./queue.js";
 
 export const EVENT_RECEIVED = "metis/event.received";
@@ -26,15 +27,66 @@ export interface WorkflowOptions {
 }
 
 /**
+ * Settings the SDK reads from the environment by itself, each of which moves where it sends
+ * our events and keys, whatever isDev says: a URL in INNGEST_DEV, and the three base
+ * addresses. Production refuses to start with any of them set.
+ *
+ * Left alone on purpose, because they change neither the destination nor the signature
+ * check: INNGEST_ENV and the hosting platforms' branch names (a header naming the
+ * environment), INNGEST_SIGNING_KEY_FALLBACK (a second key, for rotating), INNGEST_SERVE_ORIGIN,
+ * INNGEST_SERVE_HOST and INNGEST_SERVE_PATH (the address we tell Inngest to call us back
+ * on), INNGEST_STREAMING and INNGEST_ALLOW_IN_BAND_SYNC. INNGEST_ENABLE_UNAUTHED_SYNC is
+ * overruled by the option given to serve() below.
+ */
+const REDIRECTING_SETTINGS = [
+  "INNGEST_DEV",
+  "INNGEST_BASE_URL",
+  "INNGEST_API_BASE_URL",
+  "INNGEST_EVENT_API_BASE_URL",
+] as const;
+
+/** What Inngest and the log are told when a run throws. The event's own row has the reason. */
+export const RUN_FAILED = "the run failed; the event's stored error says why";
+export const HOUSEKEEPING_FAILED = "housekeeping failed";
+
+/**
+ * Runs the work and hides why it failed. The SDK copies a thrown error, message and
+ * stack, into its answer to Inngest and into the log, and a provider's error can quote a
+ * key. So a fresh error with fixed words goes up, with no cause attached.
+ */
+async function quietly(work: () => Promise<unknown>, said: string): Promise<void> {
+  let failed = false;
+  try {
+    await work();
+  } catch {
+    failed = true;
+  }
+  if (failed) {
+    throw new Error(said);
+  }
+}
+
+/**
  * The production queue: Inngest holds the events, runs one at a time per customer, and
  * retries a run that crashed. A retried run is safe because every action keeps its key.
  *
  * Run against the local Inngest dev server (inngest-cli 1.53.0) on 2026-11-14: both
  * functions registered, events ran once each, one at a time per customer, a failing run
- * was retried, and the cron fired each minute. It has not been run against Inngest's
- * cloud, where requests are signed, so the path with real keys is still untried.
+ * was retried, and the cron fired each minute. Run there again the same day after the
+ * handler moved in here, unsigned sync was switched off and errors were given fixed words:
+ * registration, one text, a failing run and the cron. It has not been run against
+ * Inngest's cloud, where requests are signed, so the path with real keys is still untried.
  */
 export function createWorkflows(deps: WorkflowDeps, options: WorkflowOptions) {
+  if (!options.isDev) {
+    const set = REDIRECTING_SETTINGS.filter((name) => process.env[name]);
+    if (set.length > 0) {
+      // Names only: a value here may be an address with a key in it.
+      throw new Error(
+        `production must not have these settings in the environment, because the Inngest SDK reads them and would send events and keys elsewhere: ${set.join(", ")}`,
+      );
+    }
+  }
   const inngest = new Inngest({
     id: "metis",
     isDev: options.isDev,
@@ -59,7 +111,7 @@ export function createWorkflows(deps: WorkflowDeps, options: WorkflowOptions) {
     async ({ event, step }) => {
       const eventId = String((event.data as Job).eventId);
       await step.run("run", async () => {
-        await deps.processEvent(eventId);
+        await quietly(() => deps.processEvent(eventId), RUN_FAILED);
         return { eventId };
       });
     },
@@ -69,7 +121,7 @@ export function createWorkflows(deps: WorkflowDeps, options: WorkflowOptions) {
     { id: "housekeeping", triggers: [{ cron: "* * * * *" }] },
     async ({ step }) => {
       await step.run("housekeeping", async () => {
-        await deps.housekeeping();
+        await quietly(() => deps.housekeeping(), HOUSEKEEPING_FAILED);
         return { ok: true };
       });
     },
@@ -81,5 +133,12 @@ export function createWorkflows(deps: WorkflowDeps, options: WorkflowOptions) {
     },
   };
 
-  return { inngest, functions: [processEvent, housekeeping], queue };
+  const functions = [processEvent, housekeeping];
+  // Built here so its options sit beside isDev. Without enableUnauthedSync: false the SDK
+  // lets anyone who can reach /api/inngest in production send an unsigned PUT, which makes
+  // this process register itself with Inngest using its key. The option only matters in
+  // production: a local dev server registers with an unsigned PUT either way.
+  const handler = serve({ client: inngest, functions, enableUnauthedSync: false });
+
+  return { inngest, functions, queue, handler };
 }

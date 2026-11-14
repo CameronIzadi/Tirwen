@@ -35,13 +35,22 @@ const MIGRATE_LOCK = 4_815_162_342;
 
 async function freshServerDatabase(serverUrl: string): Promise<Database> {
   const name = `metis_test_${randomUUID().replaceAll("-", "")}`;
-  const url = new URL(serverUrl);
+  let url: URL;
+  try {
+    url = new URL(serverUrl);
+  } catch {
+    // A fresh error with no cause: the parser's own error carries the whole address,
+    // password included.
+    throw new Error("TEST_DATABASE_URL is not a valid connection address");
+  }
   url.pathname = `/${name}`;
   // One connection, because a session lock belongs to the connection that took it.
   const admin = postgres(serverUrl, { max: 1, onnotice: () => {} });
-  let database: Database;
+  let database: Database | undefined;
+  let created = false;
   try {
     await admin.unsafe(`create database ${name}`);
+    created = true;
     database = createDatabase({ url: url.href });
     // Roles belong to the whole server, and test files run side by side. Two migrations
     // that create and grant metis_app at the same moment can fail, so they take turns.
@@ -51,14 +60,23 @@ async function freshServerDatabase(serverUrl: string): Promise<Database> {
     } finally {
       await admin`select pg_advisory_unlock(${MIGRATE_LOCK})`;
     }
+  } catch (error) {
+    // Setup failed part-way, and the caller gets nothing to close. So close the new
+    // database's connections here and remove it, as far as that can be done.
+    await database?.close().catch(() => {});
+    if (created) {
+      await admin.unsafe(`drop database if exists ${name} with (force)`).catch(() => {});
+    }
+    throw error;
   } finally {
     await admin.end({ timeout: 5 });
   }
+  const ready = database;
   return {
-    db: database.db,
-    migrate: () => database.migrate(),
+    db: ready.db,
+    migrate: () => ready.migrate(),
     async close() {
-      await database.close();
+      await ready.close();
       // Best effort: a database left behind does no harm to the next run.
       const cleaner = postgres(serverUrl, { max: 1, onnotice: () => {} });
       try {

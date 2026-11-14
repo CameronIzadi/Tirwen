@@ -1,5 +1,4 @@
 import type { Handler, Hono } from "hono";
-import { serve as inngestServe } from "inngest/hono";
 import { Outbox } from "./actions/outbox.js";
 import type { ModelClient } from "./agent/model.js";
 import { DemoModel } from "./agent/models/demo.js";
@@ -161,7 +160,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
       },
     );
     queue = workflows.queue;
-    inngestHandler = inngestServe({ client: workflows.inngest, functions: workflows.functions });
+    inngestHandler = workflows.handler;
   } else {
     inlineQueue = new InlineQueue(overrides.inlineQueueMode ?? "immediate");
     inlineQueue.setHandler((job) => runner.processEvent(job.eventId));

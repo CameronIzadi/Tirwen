@@ -19,6 +19,10 @@ export const LINQ_TIMESTAMP_TOLERANCE_SECONDS = 300;
 export const LINQ_RECONCILED_MAX_AGE_MINUTES = 15;
 /** What stands in for the words of a message that had only attachments. */
 export const LINQ_MEDIA_ONLY_BODY = "[attachment, no text]";
+/** What stands in for words that were too long to keep whole. A cut text is never acted on. */
+export const LINQ_TOO_LONG_BODY = "[a message too long to be read here. Its words were not kept]";
+/** What marks the place of a part that is not text, a link or an attachment. */
+export const LINQ_UNREADABLE_PART_BODY = "[a card or app message, which cannot be read here]";
 /** The one webhook layout this file reads. */
 export const LINQ_WEBHOOK_VERSION = "2026-02-03";
 
@@ -30,8 +34,8 @@ const PLAIN_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 const MAX_KEY_LENGTH = 255;
 const MAX_BODY_LENGTH = 10_000;
+/** Linq's limit on attachments by address in a message we send. Nothing limits what comes in. */
 const MAX_MEDIA = 40;
-const MAX_ERROR_DETAIL = 200;
 const MAX_SIGNATURES = 10;
 /** Statuses with which Linq itself turns a request down before anything is queued. */
 const REFUSAL_STATUSES = new Set([400, 401, 403, 422, 429]);
@@ -74,6 +78,10 @@ export class LinqMessaging implements MessagingAdapter {
   /**
    * One request and never a second. A DefiniteFailure means Linq refused, or the message
    * was never offered to it. Any other error means the outcome is unknown.
+   *
+   * No error from here carries words that Linq or anything else on the way wrote: only
+   * fixed wording, the HTTP status and Linq's numeric code. An answer can repeat what it
+   * was sent, an approval link included.
    */
   async send(message: OutboundMessage, idempotencyKey: string): Promise<{ providerRef: string }> {
     const media = message.media ?? [];
@@ -165,34 +173,33 @@ export class LinqMessaging implements MessagingAdapter {
           `Linq answered HTTP ${status} without a message id, so the text probably went out and cannot be matched`,
         );
       }
+      if (isRecord(body) && (body.success === false || (body.error ?? null) !== null)) {
+        throw new Error(
+          `Linq answered HTTP ${status} with a message id and an error together, so it is not known whether the text went out`,
+        );
+      }
       // Accepted by Linq. Whether it was delivered arrives later, by webhook.
       return { providerRef: id.data.chat.message.id };
     }
 
-    const envelope = ErrorEnvelope.safeParse(body);
-    if (!envelope.success) {
-      throw new Error(
-        `HTTP ${status} came back without Linq's own error body, so it is not known who answered or whether the text went out`,
-      );
-    }
-    const detail = this.describe(envelope.data.error);
-    if (REFUSAL_STATUSES.has(status)) {
+    const refusal = Refusal.safeParse(body);
+    // A refusal is believed only when everything about it agrees: a status Linq refuses
+    // with, its whole error body, the same status inside, and a code from the ranges its
+    // docs give for a request or a permission to fix.
+    if (REFUSAL_STATUSES.has(status) && refusal.success && refusal.data.error.status === status) {
       throw new DefiniteFailure(
-        `Linq refused the text and nothing was queued: HTTP ${status}, ${detail}`,
+        `Linq refused the text and nothing was queued: HTTP ${status}, Linq code ${refusal.data.error.code}`,
       );
     }
-    // 404 can be a reused key whose message was deleted, 409 a chat that a concurrent request
-    // is still creating, and a 5xx is a failure part-way. None proves that nothing went out.
+    // Everything else leaves it open. 404 can be a reused key whose message was deleted, 409
+    // a chat that a concurrent request is still creating, a 5xx a failure part-way, and a
+    // malformed or contradictory answer may not be Linq's at all.
+    const code = isRecord(body) && isRecord(body.error) ? body.error.code : undefined;
     throw new Error(
-      `Linq answered HTTP ${status}, so it is not known whether the text went out: ${detail}`,
+      `HTTP ${status} is not a clear refusal by Linq, so it is not known whether the text went out${
+        Number.isSafeInteger(code) ? ` (Linq code ${code})` : ""
+      }`,
     );
-  }
-
-  private describe(error: { code: number; message?: unknown }): string {
-    const said = typeof error.message === "string" ? error.message : "";
-    // Linq has no reason to repeat the key, and it is removed all the same.
-    const shown = said.split(this.options.apiKey).join("[key]").slice(0, MAX_ERROR_DETAIL);
-    return shown ? `Linq code ${error.code}: ${shown}` : `Linq code ${error.code}`;
   }
 }
 
@@ -200,9 +207,19 @@ const SendResult = z.object({
   chat: z.object({ message: z.object({ id: z.string().min(1) }) }),
 });
 
-const ErrorEnvelope = z.object({
+/**
+ * Linq's error body, as its schema requires it, with a code that means "nothing was
+ * queued". Its docs call 1xxx "fix the request" and 2xxx "fix auth or resource reference".
+ * 3xxx is a server fault, and 4xxx (delivery) and 5xxx (attachments) are "sometimes".
+ * The message must be there, as the schema says, and is never repeated.
+ */
+const Refusal = z.object({
   success: z.literal(false),
-  error: z.object({ code: z.number(), message: z.unknown().optional() }),
+  error: z.object({
+    status: z.number(),
+    code: z.number().int().min(1000).max(2999),
+    message: z.string(),
+  }),
 });
 
 /**
@@ -301,7 +318,8 @@ const Handle = z.object({ handle: z.string(), is_me: z.boolean().nullish() });
 
 /** message.received in the 2026-02-03 layout. Fields this file does not use are left out. */
 const ReceivedData = z.object({
-  id: z.string().min(1).max(200),
+  // Linq's ids are UUIDs. Anything else is not stored as an event's id.
+  id: z.string().regex(PLAIN_ID),
   direction: z.string(),
   sender_handle: Handle,
   parts: z.array(z.looseObject({ type: z.string() })),
@@ -340,6 +358,16 @@ export function readLinqEvent(raw: unknown, options: { ourNumber: string; now: D
 function eventIdOf(raw: unknown): string {
   const id = isRecord(raw) ? raw.event_id : undefined;
   return typeof id === "string" && PLAIN_ID.test(id) ? id : "unknown";
+}
+
+/**
+ * A string the database can hold. Postgres refuses a NUL and half of a surrogate pair, and
+ * would refuse the whole event on every retry until Linq gave up. Each becomes U+FFFD.
+ */
+function storable(text: string): string {
+  // toWellFormed is in Node 20 and newer than this project's TypeScript library setting.
+  const whole = (text as string & { toWellFormed(): string }).toWellFormed();
+  return whole.replaceAll(String.fromCharCode(0), String.fromCharCode(0xfffd));
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -394,6 +422,14 @@ function read(raw: unknown, options: { ourNumber: string; now: Date }): LinqEven
   if (owner !== undefined && owner !== options.ourNumber) {
     return ignored("a message to another line on the account");
   }
+  // Linq's schema lets both of these be null. A text is taken as a customer's only when it
+  // is known to be hers alone and to our line. Not knowing is an error, so that it shows.
+  if (data.chat.is_group !== false) {
+    return unreadable("the message does not say whether its thread is a group");
+  }
+  if (owner === undefined) {
+    return unreadable("the message does not say which line it was sent to");
+  }
   const from = data.sender_handle.handle;
   if (!E164.test(from)) {
     // iMessage can come from an email address, and a customer is known by her phone number.
@@ -411,6 +447,8 @@ function read(raw: unknown, options: { ourNumber: string; now: Date }): LinqEven
 
   const words: string[] = [];
   const media: { url: string; contentType?: string }[] = [];
+  let attachments = 0;
+  let marked = false;
   for (const part of data.parts) {
     if (part.type === "text" || part.type === "link") {
       if (typeof part.value !== "string") {
@@ -420,29 +458,36 @@ function read(raw: unknown, options: { ourNumber: string; now: Date }): LinqEven
         words.push(part.value);
       }
     } else if (part.type === "media") {
-      // Stored as Linq hands it over. The address may stop working later.
+      attachments += 1;
+      // Stored as Linq hands it over. The address may stop working later. One that could
+      // not be stored, or is not an address, is left out, and the attachment still counts.
       if (
         typeof part.url === "string" &&
-        MediaUrl.safeParse(part.url).success &&
-        media.length < MAX_MEDIA
+        storable(part.url) === part.url &&
+        MediaUrl.safeParse(part.url).success
       ) {
         media.push({
           url: part.url,
-          ...(typeof part.mime_type === "string" ? { contentType: part.mime_type } : {}),
+          ...(typeof part.mime_type === "string" ? { contentType: storable(part.mime_type) } : {}),
         });
       }
+    } else if (!marked) {
+      // A card from an iMessage app, an app clip, or a kind this file does not know. Its
+      // words and addresses are an app's and not hers, so none is copied. One marker, at
+      // the place of the first, says something was there.
+      words.push(LINQ_UNREADABLE_PART_BODY);
+      marked = true;
     }
-    // Other kinds of part (an iMessage app, an app clip) carry nothing the agent can read.
   }
-  // The router takes at most 10,000 characters and would drop a longer message whole.
-  let body = words.join("\n").slice(0, MAX_BODY_LENGTH);
-  const last = body.charCodeAt(body.length - 1);
-  if (last >= 0xd800 && last <= 0xdbff) {
-    // The cut fell inside one character. Half of one cannot be stored.
-    body = body.slice(0, -1);
+  let body = storable(words.join("\n"));
+  if (body.length > MAX_BODY_LENGTH) {
+    // The router takes at most 10,000 characters. A cut text could lose the end of what she
+    // asked ("...do not book it"), so none of it is kept and nothing acts on part of it.
+    body = LINQ_TOO_LONG_BODY;
   }
   if (body.length === 0) {
-    if (media.length === 0) {
+    if (attachments === 0) {
+      // No parts at all, or only text parts with nothing in them.
       return ignored("no text and no attachment");
     }
     body = LINQ_MEDIA_ONLY_BODY;

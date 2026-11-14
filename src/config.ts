@@ -38,6 +38,13 @@ const MODEL_EFFORT_PAIRS = [
   ["MODEL_ROUTINE", "MODEL_ROUTINE_EFFORT"],
 ] as const;
 
+/**
+ * A key travels in a header. A stray newline, space or other odd character in one makes
+ * the request fail with an error that quotes the whole header, key included. So a key must
+ * be visible ASCII with nothing else, and a bad one is refused at start, by name.
+ */
+const headerSafeKey = () => z.string().regex(/^[!-~]+$/);
+
 const Env = z.object({
   METIS_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().int().positive().default(3000),
@@ -49,7 +56,7 @@ const Env = z.object({
   PGLITE_DATA_DIR: z.string().min(1).optional(),
   /** 32 random bytes, base64. Seals health details, payment details and approval links. */
   METIS_VAULT_KEY: z.string().min(1).optional(),
-  OPENAI_API_KEY: z.string().min(1).optional(),
+  OPENAI_API_KEY: headerSafeKey().optional(),
   OPENAI_BASE_URL: z.url().default("https://api.openai.com/v1"),
   MODEL_MAIN: z.string().default("gpt-6.1-sol"),
   MODEL_ROUTINE: z.string().default("gpt-6.1-terra"),
@@ -75,11 +82,11 @@ const Env = z.object({
   /** Set to "inngest" to hand events to Inngest. Otherwise they run in this process. */
   QUEUE: z.enum(["inline", "inngest"]).default("inline"),
   /** Lets this process send events to Inngest's cloud. Needed in production with QUEUE=inngest. */
-  INNGEST_EVENT_KEY: z.string().min(1).optional(),
+  INNGEST_EVENT_KEY: headerSafeKey().optional(),
   /** Proves a request to /api/inngest came from Inngest. Needed in production with QUEUE=inngest. */
-  INNGEST_SIGNING_KEY: z.string().min(1).optional(),
+  INNGEST_SIGNING_KEY: headerSafeKey().optional(),
   /** Linq's API token. Texting goes through Linq only when all three LINQ_ settings below are set. */
-  LINQ_API_KEY: z.string().min(1).optional(),
+  LINQ_API_KEY: headerSafeKey().optional(),
   /** The signing_secret Linq returned when the webhook subscription was created. */
   LINQ_WEBHOOK_SECRET: z.string().min(1).optional(),
   /** Our line's number, E.164. */

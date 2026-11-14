@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { loadConfig, loadEnvFile } from "../src/config.js";
+import { freshDatabase } from "./helpers.js";
 
 // Made up for these tests. They only look like keys.
 const LOOKS_SECRET = "sk-live-9f8e7d6c5b4a-looks-like-a-key";
@@ -115,6 +116,56 @@ describe("settings", () => {
     }
     const both = whatItSays(() => loadConfig(env({ PORT: "x", QUEUE: "y" })));
     expect(both).toContain("these settings are not valid: PORT, QUEUE");
+  });
+});
+
+describe("keys", () => {
+  const KEYS = ["OPENAI_API_KEY", "LINQ_API_KEY", "INNGEST_EVENT_KEY", "INNGEST_SIGNING_KEY"];
+  // A newline, a space, a tab and a letter outside ASCII, each inside an otherwise good key.
+  const SPOILERS = ["\n", " ", "\t", "\u00e9"];
+
+  it.each(KEYS)("refuses %s with an odd character, by name and without its value", (name) => {
+    for (const spoiler of SPOILERS) {
+      const said = whatItSays(() => loadConfig(env({ [name]: `sk-PRIVATE77${spoiler}tail88` })));
+      expect(said).toContain(`these settings are not valid: ${name}`);
+      expect(said).not.toContain("PRIVATE77");
+      expect(said).not.toContain("tail88");
+    }
+  });
+
+  it("accepts keys of the usual shapes", () => {
+    const config = loadConfig(
+      env({
+        OPENAI_API_KEY: LOOKS_SECRET,
+        INNGEST_EVENT_KEY: "aB3_-xyz.Q",
+        INNGEST_SIGNING_KEY: "signkey-prod-00ff",
+      }),
+    );
+    expect(config.OPENAI_API_KEY).toBe(LOOKS_SECRET);
+  });
+});
+
+describe("the test database address", () => {
+  it("is refused without being printed when it cannot be read", async () => {
+    vi.stubEnv(
+      "TEST_DATABASE_URL",
+      "postgres://review_user:DUMMY_PASSWORD@host1:5432,host2:5432/postgres",
+    );
+    let caught: unknown;
+    try {
+      await freshDatabase();
+    } catch (error) {
+      caught = error;
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(caught).toBeInstanceOf(Error);
+    const error = caught as Error & { input?: unknown };
+    expect(error.message).toBe("TEST_DATABASE_URL is not a valid connection address");
+    expect(error.cause).toBeUndefined();
+    expect(`${error.stack} ${JSON.stringify(error)} ${String(error.input)}`).not.toContain(
+      "DUMMY_PASSWORD",
+    );
   });
 });
 

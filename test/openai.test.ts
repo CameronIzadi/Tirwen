@@ -1,3 +1,4 @@
+import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ModelRequest } from "../src/agent/model.js";
 import { OpenAIModel } from "../src/agent/models/openai.js";
@@ -5,6 +6,8 @@ import { createMetis, type Metis } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { ManualClock } from "../src/core/clock.js";
 import type { Database } from "../src/db/client.js";
+import { events } from "../src/db/schema.js";
+import { systemRun } from "../src/db/scope.js";
 import { Vault } from "../src/secrets/vault.js";
 import { freshDatabase, newPhone } from "./helpers.js";
 
@@ -167,6 +170,61 @@ describe("the OpenAI client", () => {
     expect(response.toolCalls).toHaveLength(1);
     expect(response.toolCalls[0]?.name).toBe("reply_to_customer");
     expect(response.toolCalls[0]?.arguments).toBe('{"text":"Hi"}');
+  });
+
+  it("reads the live API's closing turn, a message with an empty text, as nothing said", async () => {
+    // The shape the live API returned on 2026-11-14 after a tool's output was handed back.
+    const { fn } = fakeFetch(() => ({
+      status: "completed",
+      output: [
+        {
+          type: "message",
+          phase: "final_answer",
+          content: [{ type: "output_text", text: "", annotations: [], logprobs: [] }],
+        },
+      ],
+      usage: {
+        input_tokens: 10,
+        output_tokens: 1,
+        input_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
+        output_tokens_details: { reasoning_tokens: 0 },
+      },
+    }));
+    const response = await new OpenAIModel({ apiKey: DUMMY_KEY, fetch: fn }).respond(request);
+    expect(response).toEqual({
+      text: undefined,
+      toolCalls: [],
+      usage: { inputTokens: 10, outputTokens: 1 },
+    });
+    expect("text" in response && response.text !== undefined).toBe(false);
+  });
+
+  it("reads one tool call from a completed response, whatever else the item carries", async () => {
+    const { fn } = fakeFetch(() => ({
+      status: "completed",
+      error: null,
+      output: [
+        {
+          type: "function_call",
+          id: "fc_123",
+          call_id: "call_live_1",
+          name: "reply_to_customer",
+          arguments: '{"text":"Which salon?"}',
+          status: "completed",
+          phase: "commentary",
+          something_new: { nested: [1, 2] },
+        },
+      ],
+      usage: { input_tokens: 900, output_tokens: 40 },
+    }));
+    const response = await new OpenAIModel({ apiKey: DUMMY_KEY, fetch: fn }).respond(request);
+    expect(response).toEqual({
+      text: undefined,
+      toolCalls: [
+        { id: "call_live_1", name: "reply_to_customer", arguments: '{"text":"Which salon?"}' },
+      ],
+      usage: { inputTokens: 900, outputTokens: 40 },
+    });
   });
 
   it("throws on a response cut off by the cap, and hands back nothing from it", async () => {
@@ -391,5 +449,223 @@ describe("effort and cap through the whole app", () => {
     await text(metis, newPhone(), "hi").catch(() => undefined);
     expect(sent.length).toBeGreaterThanOrEqual(1);
     expect(metis.fakes?.messaging.bodies() ?? []).not.toContain("This must not be sent.");
+  });
+});
+
+// Made up. It only looks like a key, and the line break is what the runtime objects to.
+const KEY_WITH_BREAK = "sk-review-DUMMY-SECRET\nX";
+const KEY_PART = "sk-review-DUMMY-SECRET";
+
+/** A fetch that builds the headers as the real one does, so a bad header value throws the same way. */
+function headerCheckingFetch() {
+  let tried = 0;
+  const fn = (async (_input: unknown, init?: RequestInit) => {
+    tried += 1;
+    new Headers(init?.headers);
+    return new Response(JSON.stringify(textBody("Hi.")), { status: 200 });
+  }) as typeof fetch;
+  return { fn, tried: () => tried };
+}
+
+function rawFetch(body: string) {
+  let tried = 0;
+  const fn = (async () => {
+    tried += 1;
+    return new Response(body, { status: 200 });
+  }) as typeof fetch;
+  return { fn, tried: () => tried };
+}
+
+/** Everything an error shows: its message, its printed form, its stack and whatever it wraps. */
+async function whatItSays(work: Promise<unknown>): Promise<{ said: string; error: Error }> {
+  try {
+    await work;
+  } catch (error) {
+    if (!(error instanceof Error)) {
+      throw new Error("something other than an Error was thrown");
+    }
+    return {
+      said: [error.message, String(error), error.stack ?? "", String(error.cause)].join("\n"),
+      error,
+    };
+  }
+  throw new Error("nothing was thrown");
+}
+
+/** The stored state of an event and everything the queue kept about its failure. */
+async function afterText(metis: Metis, body = "hi") {
+  const result = await text(metis, newPhone(), body);
+  if (result.status !== "accepted") {
+    throw new Error("the text was not accepted");
+  }
+  const [row] = await systemRun(metis.db, (tx) =>
+    tx
+      .select({ status: events.status, error: events.error })
+      .from(events)
+      .where(eq(events.id, result.eventId)),
+  );
+  const failures = (metis.inlineQueue?.failures ?? []).map(({ error }) =>
+    error instanceof Error ? `${error.message}\n${error.stack}\n${String(error.cause)}` : "",
+  );
+  return { status: row?.status, error: row?.error ?? "", failures: failures.join("\n") };
+}
+
+const FAILED_WITH_TOOL_CALL: Json = {
+  status: "failed",
+  error: { code: "server_error", message: "PRIVATE42" },
+  output: [
+    {
+      type: "function_call",
+      call_id: "c1",
+      name: "reply_to_customer",
+      arguments: '{"text":"from a failed response"}',
+    },
+  ],
+};
+
+describe("a response that is not a completed one", () => {
+  it("throws with fixed wording and hands back nothing", async () => {
+    const good = toolBody("reply_to_customer", { text: "from a response that must not be used" });
+    const cases: [Json, string][] = [
+      [FAILED_WITH_TOOL_CALL, "not a completed one (status: failed)"],
+      [{ status: "failed", output: [] }, "not a completed one (status: failed)"],
+      [{ error: { message: "bad PRIVATE42" } }, "status: missing or not a known one"],
+      [{ status: "completed" }, "had no list of output"],
+      [{ ...good, status: "PRIVATE42" }, "status: missing or not a known one"],
+      [{ ...good, status: "in_progress" }, "status: in_progress"],
+      [{ ...good, status: "queued" }, "status: queued"],
+      [{ ...good, status: "cancelled" }, "status: cancelled"],
+      [{ ...good, status: undefined }, "status: missing or not a known one"],
+      [{ ...good, status: ["completed"] }, "status: missing or not a known one"],
+      [{ ...good, error: { message: "PRIVATE42" } }, "carried an error"],
+      [{ ...good, error: "PRIVATE42" }, "carried an error"],
+      [{ ...good, error: false }, "carried an error"],
+      [{ ...good, output: { 0: good.output } }, "had no list of output"],
+      [{ ...good, output: null }, "had no list of output"],
+    ];
+    for (const [body, expected] of cases) {
+      const { fn } = fakeFetch(() => body);
+      const model = new OpenAIModel({ apiKey: DUMMY_KEY, fetch: fn });
+      const { said, error } = await whatItSays(model.respond(request));
+      expect(said).toContain(expected);
+      expect(said).not.toContain("PRIVATE42");
+      expect(said).not.toContain("from a");
+      expect(error.cause).toBeUndefined();
+    }
+  });
+
+  it("still takes a completed response with nothing in it, and one whose error is null", async () => {
+    for (const body of [
+      { status: "completed", output: [] },
+      { status: "completed", error: null, output: [] },
+    ]) {
+      const { fn } = fakeFetch(() => body);
+      const response = await new OpenAIModel({ apiKey: DUMMY_KEY, fetch: fn }).respond(request);
+      expect(response).toEqual({ text: undefined, toolCalls: [], usage: undefined });
+    }
+  });
+
+  it("sends her nothing through the whole app and leaves the event failed", async () => {
+    const { fn, sent } = fakeFetch(() => FAILED_WITH_TOOL_CALL);
+    const metis = appOn(fn);
+    const after = await afterText(metis);
+    expect(sent).toHaveLength(1);
+    expect(metis.fakes?.messaging.bodies()).toEqual([]);
+    expect(after.status).toBe("failed");
+    expect(after.error).toContain("not a completed one (status: failed)");
+    expect(after.error + after.failures).not.toContain("PRIVATE42");
+  });
+});
+
+describe("errors from the transport and the parser", () => {
+  it("does not pass on a runtime error that repeats the key", async () => {
+    const { fn, tried } = headerCheckingFetch();
+    const model = new OpenAIModel({ apiKey: KEY_WITH_BREAK, fetch: fn });
+    const { said, error } = await whatItSays(model.respond(request));
+    expect(tried()).toBe(1);
+    expect(error.message).toBe("the model request could not be completed");
+    expect(said).not.toContain(KEY_PART);
+    expect(said).not.toContain("Bearer");
+    expect(error.cause).toBeUndefined();
+  });
+
+  it("does not pass on an error thrown before the fetch returns a promise", async () => {
+    const fn = (() => {
+      throw new Error(`refused ${KEY_PART}`);
+    }) as unknown as typeof fetch;
+    const model = new OpenAIModel({ apiKey: DUMMY_KEY, fetch: fn });
+    const { said, error } = await whatItSays(model.respond(request));
+    expect(error.message).toBe("the model request could not be completed");
+    expect(said).not.toContain(KEY_PART);
+    expect(error.cause).toBeUndefined();
+  });
+
+  it("says so when its own timeout ended the request", async () => {
+    const fn = ((_input: unknown, init?: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new Error(`gave up ${KEY_PART}`)));
+      })) as typeof fetch;
+    const model = new OpenAIModel({ apiKey: DUMMY_KEY, fetch: fn, timeoutMs: 20 });
+    const { said, error } = await whatItSays(model.respond(request));
+    expect(error.message).toBe("the model request could not be completed (timed out)");
+    expect(said).not.toContain(KEY_PART);
+    expect(error.cause).toBeUndefined();
+  });
+
+  it("does not pass on a parser's error that quotes the body", async () => {
+    for (const body of [
+      "PRIVATE42",
+      '{"status":"completed","output":[PRIVATE42',
+      "",
+      "null",
+      '"PRIVATE42"',
+      "42",
+    ]) {
+      const { fn, tried } = rawFetch(body);
+      const model = new OpenAIModel({ apiKey: DUMMY_KEY, fetch: fn });
+      const { said, error } = await whatItSays(model.respond(request));
+      expect(tried()).toBe(1);
+      expect(error.message).toBe("the model's answer was not JSON");
+      expect(said).not.toContain("PRIVATE42");
+      expect(error.cause).toBeUndefined();
+    }
+  });
+
+  it("still names the status of a refused request, and nothing from its body", async () => {
+    const fn = (async () => new Response("PRIVATE42", { status: 401 })) as typeof fetch;
+    const model = new OpenAIModel({ apiKey: DUMMY_KEY, fetch: fn });
+    const { said, error } = await whatItSays(model.respond(request));
+    expect(error.message).toBe("the model request failed with status 401");
+    expect(said).not.toContain("PRIVATE42");
+  });
+
+  it("keeps the key out of the stored event through the whole app", async () => {
+    const { fn, tried } = headerCheckingFetch();
+    const config = loadConfig({
+      METIS_ENV: "test",
+      PUBLIC_BASE_URL: "https://metis.test",
+    } as NodeJS.ProcessEnv);
+    // Set past loadConfig, which may refuse such a key at start. The client must hold alone.
+    const metis = createMetis(
+      { ...config, OPENAI_API_KEY: KEY_WITH_BREAK },
+      { database, clock: new ManualClock(), vault: Vault.ephemeral(), fetch: fn },
+    );
+    const after = await afterText(metis);
+    expect(tried()).toBe(1);
+    expect(after.status).toBe("failed");
+    expect(after.error).toContain("the model request could not be completed");
+    expect(after.error + after.failures).not.toContain(KEY_PART);
+    expect(metis.fakes?.messaging.bodies()).toEqual([]);
+  });
+
+  it("keeps an unreadable body out of the stored event through the whole app", async () => {
+    const { fn, tried } = rawFetch("PRIVATE42");
+    const metis = appOn(fn);
+    const after = await afterText(metis);
+    expect(tried()).toBe(1);
+    expect(after.status).toBe("failed");
+    expect(after.error).toContain("the model's answer was not JSON");
+    expect(after.error + after.failures).not.toContain("PRIVATE42");
+    expect(metis.fakes?.messaging.bodies()).toEqual([]);
   });
 });

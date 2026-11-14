@@ -1,12 +1,15 @@
 import { createHmac } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { ScriptedModel } from "../src/agent/models/scripted.js";
+import type { ModelRequest, ModelResponse } from "../src/agent/model.js";
+import { type Script, ScriptedModel, call as toolCall } from "../src/agent/models/scripted.js";
 import { createMetis, type Metis } from "../src/app.js";
 import { FakeMessaging, FakeVoice } from "../src/channels/fake.js";
 import {
   decodeLinqSecret,
   LINQ_MEDIA_ONLY_BODY,
+  LINQ_TOO_LONG_BODY,
+  LINQ_UNREADABLE_PART_BODY,
   LinqMessaging,
   readLinqEvent,
   verifyLinqSignature,
@@ -15,10 +18,10 @@ import { DefiniteFailure } from "../src/channels/types.js";
 import { loadConfig } from "../src/config.js";
 import { ManualClock } from "../src/core/clock.js";
 import type { Database } from "../src/db/client.js";
-import { actions, customerIdentities, events } from "../src/db/schema.js";
+import { actions, businesses, customerIdentities, events } from "../src/db/schema.js";
 import { customerScope, systemRun } from "../src/db/scope.js";
 import { Vault } from "../src/secrets/vault.js";
-import { freshDatabase, newPhone, replyOnce } from "./helpers.js";
+import { freshDatabase, knownBusinessId, newPhone, replyOnce, toolOutputs } from "./helpers.js";
 
 // Made up for these tests. None of them is a real key, secret or number.
 const API_KEY = "linq-test-key-that-must-not-leak";
@@ -197,13 +200,76 @@ describe("the Linq adapter", () => {
     [422, 1003],
     [429, 1007],
   ])("calls HTTP %i with Linq's own error body a refusal", async (status, code) => {
-    const { fn, calls } = fakeFetch(() => linqError(status, code, "nothing was sent"));
+    const { fn, calls } = fakeFetch(() => linqError(status, code, "words written by Linq"));
     const result = await outcome(adapter(fn).send(hello, "k"));
     expect(result.definite).toBe(true);
     expect(result.message).toContain(`HTTP ${status}`);
     expect(result.message).toContain(`Linq code ${code}`);
-    expect(result.message).toContain("nothing was sent");
+    expect(result.message).not.toContain("words written by Linq");
     expect(calls).toHaveLength(1);
+  });
+
+  // Each of these has a status Linq refuses with, and still does not prove a refusal.
+  const complete = (inner: number, code: unknown) =>
+    JSON.stringify({ success: false, error: { status: inner, code, message: "m", doc_url: "d" } });
+  it.each([
+    [
+      "403 with a code and nothing else",
+      403,
+      JSON.stringify({ success: false, error: { code: 4006 } }),
+    ],
+    [
+      "400 that says 504 inside and that the message may still go out",
+      400,
+      JSON.stringify({
+        success: false,
+        error: { status: 504, code: 4006, message: "Message may still go out" },
+      }),
+    ],
+    ["403 with delivery code 4008", 403, complete(403, 4008)],
+    ["400 with attachment code 5007", 400, complete(400, 5007)],
+    ["403 with server code 3001", 403, complete(403, 3001)],
+    ["403 with a code below Linq's ranges", 403, complete(403, 999)],
+    ["403 with a code that is not whole", 403, complete(403, 2024.5)],
+    ["403 with the code as text", 403, complete(403, "2024")],
+    ["403 that says 401 inside", 403, complete(401, 2024)],
+    [
+      "403 with no message",
+      403,
+      JSON.stringify({ success: false, error: { status: 403, code: 2024 } }),
+    ],
+    [
+      "403 with success not false",
+      403,
+      JSON.stringify({ success: true, error: { status: 403, code: 2024, message: "m" } }),
+    ],
+  ])("calls HTTP %s unknown", async (_name, status, body) => {
+    const { fn, calls } = fakeFetch(() => new Response(body, { status }));
+    const result = await outcome(adapter(fn).send(hello, "k"));
+    expect(result.definite).toBe(false);
+    expect(result.message).toContain(`HTTP ${status}`);
+    expect(calls).toHaveLength(1);
+  });
+
+  it.each([
+    ["success false", { success: false, chat: { message: { id: "m-1" } } }],
+    ["an error object", { error: { code: 4006 }, chat: { message: { id: "m-1" } } }],
+    ["an error that is only text", { error: "failed", chat: { message: { id: "m-1" } } }],
+  ])("calls a 2xx that carries a message id and %s unknown", async (_name, body) => {
+    const { fn, calls } = fakeFetch(() => new Response(JSON.stringify(body), { status: 201 }));
+    expect((await outcome(adapter(fn).send(hello, "k"))).definite).toBe(false);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("takes a 2xx whose error field is null as accepted", async () => {
+    const { fn } = fakeFetch(
+      () =>
+        new Response(
+          JSON.stringify({ success: true, error: null, chat: { message: { id: "m-2" } } }),
+          { status: 201 },
+        ),
+    );
+    expect(await adapter(fn).send(hello, "k")).toEqual({ providerRef: "m-2" });
   });
 
   it.each([400, 401, 403, 422, 429])(
@@ -324,17 +390,30 @@ describe("the Linq adapter", () => {
     expect(stalledBody.calls).toHaveLength(1);
   });
 
-  it("never puts the API key in an error, and keeps at most 200 characters of Linq's words", async () => {
-    const echo = `the header was Authorization: Bearer ${API_KEY} ${"x".repeat(500)}`;
+  it("never repeats what Linq wrote, the text that was sent or the API key in an error", async () => {
+    const note = "a private note";
+    // Linq's answer repeats the request: its text, its key and the header.
+    const echo = (call: Call) =>
+      `could not send "${call.json.message.parts[0]?.value}" with key ${call.json.message.idempotency_key}, header Authorization: Bearer ${API_KEY}`;
     for (const status of [403, 503]) {
-      const { fn } = fakeFetch(() => linqError(status, 2005, echo));
-      const result = await outcome(adapter(fn).send({ ...hello, body: "a private note" }, "k"));
+      const { fn } = fakeFetch((call) => {
+        expect(echo(call)).toContain(note);
+        return linqError(status, 2005, echo(call));
+      });
+      const result = await outcome(adapter(fn).send({ ...hello, body: note }, "the-action-key"));
+      expect(result.definite).toBe(status === 403);
+      expect(result.message).toContain("Linq code 2005");
       expect(result.message).not.toContain(API_KEY);
-      expect(result.message).not.toContain("a private note");
-      expect(result.message).not.toContain("x".repeat(201));
+      expect(result.message).not.toContain(note);
+      expect(result.message).not.toContain("the-action-key");
+      expect(result.message).not.toContain("could not send");
     }
-    const { fn } = fakeFetch(() => new Response(`<html>${API_KEY}</html>`, { status: 403 }));
-    expect((await outcome(adapter(fn).send(hello, "k"))).message).not.toContain(API_KEY);
+    const { fn } = fakeFetch(
+      () => new Response(`<html>${API_KEY} ${note}</html>`, { status: 403 }),
+    );
+    const result = await outcome(adapter(fn).send({ ...hello, body: note }, "k"));
+    expect(result.message).not.toContain(API_KEY);
+    expect(result.message).not.toContain(note);
   });
 
   it("refuses before sending what Linq would not take, without calling fetch", async () => {
@@ -487,11 +566,11 @@ const linqEnv = {
   LINQ_FROM_NUMBER: OUR_NUMBER,
 } as NodeJS.ProcessEnv;
 
-function linqApp(fetchFn: typeof fetch, replyText = "Got it.") {
+function linqApp(fetchFn: typeof fetch, reply: string | Script = "Got it.") {
   const clock = new ManualClock();
   const metis = createMetis(loadConfig(linqEnv), {
     database,
-    model: new ScriptedModel(replyOnce(replyText)),
+    model: new ScriptedModel(typeof reply === "string" ? replyOnce(reply) : reply),
     clock,
     vault: Vault.ephemeral(),
     fetch: fetchFn,
@@ -716,6 +795,9 @@ describe("the Linq webhook", () => {
 
     const huge = JSON.stringify({ event_type: "message.sent", filler: "x".repeat(1024 * 1024) });
     expect((await deliver(app, huge)).status).toBe(413);
+    // The same body under a Content-Length header that understates it.
+    const understated = await deliver(app, huge, { headers: { "content-length": "10" } });
+    expect(understated.status).toBe(413);
 
     const notJson = await deliver(app, "this is not JSON");
     expect(notJson.status).toBe(400);
@@ -748,7 +830,11 @@ describe("the Linq webhook", () => {
       received(clock, { reconciled_at: clock.now().toISOString(), sent_at: "yesterday" }),
       received(clock, { parts: [] }),
       received(clock, { parts: [{ type: "text", value: "" }] }),
-      received(clock, { parts: [{ type: "imessage_app" }] }),
+      // Known to be a group, or known to be another line, whatever else is missing.
+      received(clock, { chat: { id: "c", is_group: true, owner_handle: null } }),
+      received(clock, {
+        chat: { id: "c", is_group: null, owner_handle: { handle: "+15550108888" } },
+      }),
     ];
     for (const payload of notForUs) {
       const response = await deliver(app, payload);
@@ -831,6 +917,8 @@ describe("the Linq webhook", () => {
       { ...oldLayout, webhook_version: "2026-02-03" },
       received(clock, { id: undefined }),
       received(clock, { id: "i".repeat(201) }),
+      received(clock, { id: "an id with spaces" }),
+      received(clock, { id: `89e3566e${String.fromCharCode(0)}` }),
       received(clock, { service: "WhatsApp" }),
       received(clock, { parts: "a private sentence" }),
       received(clock, { parts: [{ type: "text", value: 7 }] }),
@@ -851,6 +939,181 @@ describe("the Linq webhook", () => {
     expect(lines).not.toContain("a private sentence");
     expect(reached).not.toHaveBeenCalled();
     expect(await stored(app.metis, "89e3566e-1d13-49e5-a8ee-48490d5bfeb7")).toHaveLength(0);
+  });
+
+  it("answers 500 when a message does not say it is one person's thread to our own line", async () => {
+    const { fn, calls } = fakeFetch(() => acceptedResponse());
+    const app = linqApp(fn);
+    const reached = vi.spyOn(app.metis.router, "ingestExternal");
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { clock } = app;
+    const ours = { handle: OUR_NUMBER, is_me: true };
+
+    const unknown: [Payload, string][] = [
+      [received(clock, { chat: { id: "c", is_group: false, owner_handle: null } }), "which line"],
+      [received(clock, { chat: { id: "c", is_group: null, owner_handle: ours } }), "is a group"],
+      [received(clock, { chat: { id: "c", is_group: null, owner_handle: null } }), "is a group"],
+      [received(clock, { chat: { id: "c", is_group: false } }), "which line"],
+      [received(clock, { chat: { id: "c", owner_handle: ours } }), "is a group"],
+      [received(clock, { chat: { id: "c" } }), "is a group"],
+      [
+        received(clock, { chat: { id: "c", is_group: false, owner_handle: { handle: null } } }),
+        "layout",
+      ],
+    ];
+    for (const [payload, reason] of unknown) {
+      logged.mockClear();
+      const response = await deliver(app, payload);
+      expect(response.status).toBe(500);
+      expect(logged.mock.calls.join(" ")).toContain(reason);
+      expect(await stored(app.metis, messageId(payload))).toHaveLength(0);
+    }
+    expect(reached).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(0);
+  });
+
+  it("logs the route and the kind of error, and nothing of hers, when the router fails", async () => {
+    const { fn } = fakeFetch(() => acceptedResponse());
+    const app = linqApp(fn);
+    const printed = [
+      vi.spyOn(console, "error").mockImplementation(() => {}),
+      vi.spyOn(console, "log").mockImplementation(() => {}),
+      vi.spyOn(console, "warn").mockImplementation(() => {}),
+    ];
+    const lines = () =>
+      printed.flatMap((spy) => spy.mock.calls.map((call) => call.join(" "))).join("\n");
+    const payload = received(app.clock, {
+      parts: [{ type: "text", value: "PRIVATE_REVIEW_TEXT" }],
+    });
+    // As the database driver fails: the row it was writing is in the message and the cause.
+    class QueryError extends Error {}
+    const failure = new QueryError(
+      `Failed query: insert into events params: ${sender(payload)} PRIVATE_REVIEW_TEXT`,
+      { cause: new Error(`${sender(payload)} PRIVATE_REVIEW_TEXT`) },
+    );
+    vi.spyOn(app.metis.router, "ingestExternal").mockRejectedValue(failure);
+
+    const response = await deliver(app, payload);
+    // Still an error answer, so Linq sends it again.
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: "internal error" });
+    expect(lines()).toBe("http: POST /webhooks/linq failed (QueryError)");
+
+    const token = "tok_live_abcdefghijklmnopqrstuvwxyz0123456789";
+    vi.spyOn(app.metis.approvals, "view").mockRejectedValue(new Error(`no row for ${token}`));
+    vi.spyOn(app.metis.approvals, "redeem").mockRejectedValue(new Error(`no row for ${token}`));
+    expect((await app.metis.http.request(`/a/${token}`)).status).toBe(500);
+    expect((await app.metis.http.request(`/a/${token}`, { method: "POST" })).status).toBe(500);
+    expect(lines()).toContain("http: GET /a/:token failed (Error)");
+    expect(lines()).toContain("http: POST /a/:token failed (Error)");
+    expect(lines()).not.toContain(token);
+    expect(lines()).not.toContain("PRIVATE_REVIEW_TEXT");
+    expect(lines()).not.toContain(sender(payload));
+  });
+
+  it("stores a text that holds a NUL or half a character, with a mark in its place", async () => {
+    const { fn } = fakeFetch(() => acceptedResponse());
+    const app = linqApp(fn);
+    const mark = String.fromCharCode(0xfffd);
+    for (const bad of [
+      String.fromCharCode(0),
+      String.fromCharCode(0xd800),
+      String.fromCharCode(0xdc00),
+    ]) {
+      const payload = received(app.clock, {
+        parts: [{ type: "text", value: `PRIVATE_REVIEW_TEXT${bad}TAIL` }],
+      });
+      const response = await deliver(app, payload);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ status: "accepted" });
+      const rows = await stored(app.metis, messageId(payload));
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.payload).toMatchObject({ body: `PRIVATE_REVIEW_TEXT${mark}TAIL` });
+    }
+    // A whole character outside the basic plane is left as it is.
+    const nails = String.fromCodePoint(0x1f485);
+    const whole = received(app.clock, { parts: [{ type: "text", value: `gel ${nails}` }] });
+    await deliver(app, whole);
+    expect((await stored(app.metis, messageId(whole)))[0]?.payload).toMatchObject({
+      body: `gel ${nails}`,
+    });
+  });
+
+  it("stores a message whose attachment's address or type holds a NUL or half a character", async () => {
+    const { fn } = fakeFetch(() => acceptedResponse());
+    const app = linqApp(fn);
+    const nul = String.fromCharCode(0);
+    const half = String.fromCharCode(0xd800);
+    const mark = String.fromCharCode(0xfffd);
+    const payload = received(app.clock, {
+      parts: [
+        { type: "media", url: `https://cdn.linqapp.com/a${nul}.jpg`, mime_type: "image/jpeg" },
+        { type: "media", url: `https://cdn.linqapp.com/b${half}.jpg`, mime_type: "image/jpeg" },
+        {
+          type: "media",
+          url: "https://cdn.linqapp.com/c.jpg",
+          mime_type: `image/${nul}jp${half}eg`,
+        },
+      ],
+    });
+    const response = await deliver(app, payload);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ status: "accepted" });
+    expect((await stored(app.metis, messageId(payload)))[0]?.payload).toMatchObject({
+      body: LINQ_MEDIA_ONLY_BODY,
+      media: [{ url: "https://cdn.linqapp.com/c.jpg", contentType: `image/${mark}jp${mark}eg` }],
+    });
+
+    // Attachments with no usable address at all still count as a message.
+    const none = received(app.clock, {
+      parts: [
+        { type: "media", url: `https://cdn.linqapp.com/a${nul}.jpg`, mime_type: "image/jpeg" },
+      ],
+    });
+    expect(await (await deliver(app, none)).json()).toEqual({ status: "accepted" });
+    const kept = (await stored(app.metis, messageId(none)))[0]?.payload as Record<string, unknown>;
+    expect(kept.body).toBe(LINQ_MEDIA_ONLY_BODY);
+    expect(kept.media).toBeUndefined();
+  });
+
+  it("keeps a card or app message as one fixed marker, and none of the card's own words", async () => {
+    const { fn } = fakeFetch(() => acceptedResponse());
+    const app = linqApp(fn);
+    const appCard = {
+      type: "imessage_app",
+      app: { name: "CARD_APP_NAME", bundle_id: "com.example.card" },
+      url: "https://card.test/CARD_ADDRESS",
+      fallback_text: "CARD_FALLBACK_WORDS",
+      layout: { title: "CARD_TITLE", subtitle: "CARD_SUBTITLE" },
+    };
+    const clip = {
+      type: "app_clip",
+      value: "https://clip.test/CARD_ADDRESS",
+      title: "CARD_TITLE",
+      description: "CARD_DESCRIPTION",
+    };
+    const cases: [unknown[], string][] = [
+      [[appCard], LINQ_UNREADABLE_PART_BODY],
+      [[clip], LINQ_UNREADABLE_PART_BODY],
+      [[{ type: "a_kind_from_next_year", value: "CARD_WORDS" }], LINQ_UNREADABLE_PART_BODY],
+      [
+        [
+          { type: "text", value: "Book this one" },
+          appCard,
+          clip,
+          { type: "text", value: "please" },
+        ],
+        `Book this one\n${LINQ_UNREADABLE_PART_BODY}\nplease`,
+      ],
+    ];
+    for (const [parts, body] of cases) {
+      const payload = received(app.clock, { parts });
+      const response = await deliver(app, payload);
+      expect(await response.json()).toEqual({ status: "accepted" });
+      const [row] = await stored(app.metis, messageId(payload));
+      expect((row?.payload as { body: string } | undefined)?.body).toBe(body);
+      expect(JSON.stringify(row?.payload)).not.toContain("CARD_");
+    }
   });
 
   it("reads text, link and media parts, and marks a message that is only an attachment", async () => {
@@ -880,7 +1143,7 @@ describe("the Linq webhook", () => {
     expect((await stored(app.metis, messageId(mixed)))[0]?.payload).toMatchObject({
       // The router's channels have no RCS.
       channel: "sms",
-      body: "Like this one\nhttps://shop.test/dress\nin a medium",
+      body: `Like this one\nhttps://shop.test/dress\n${LINQ_UNREADABLE_PART_BODY}\nin a medium`,
       media: [{ url: photo.url, contentType: "image/jpeg" }],
     });
 
@@ -893,19 +1156,47 @@ describe("the Linq webhook", () => {
     });
   });
 
-  it("cuts a very long text to what the router takes, without splitting a character", async () => {
-    const options = { ourNumber: OUR_NUMBER, now: new ManualClock().now() };
-    const clock = new ManualClock();
-    // Two code units, so the cut at 10,000 falls in the middle of one.
-    const twoUnits = String.fromCodePoint(0x1f485);
-    const long = received(clock, { parts: [{ type: "text", value: `a${twoUnits.repeat(6000)}` }] });
-    const read = readLinqEvent(long, options);
-    if (read.kind !== "message") {
-      throw new Error(`expected a message, got ${read.kind}`);
-    }
-    expect(read.event.body).toHaveLength(9999);
-    expect(read.event.body.endsWith(twoUnits)).toBe(true);
+  it("keeps none of a text that is too long, so that no cut instruction is acted on", async () => {
+    const { fn } = fakeFetch(() => acceptedResponse());
+    const app = linqApp(fn);
+    const photo = { type: "media", url: "https://cdn.linqapp.com/p.jpg", mime_type: "image/jpeg" };
+    const long = received(app.clock, {
+      parts: [{ type: "text", value: `${"a".repeat(9998)}\nDo NOT book it` }, photo],
+    });
+    expect(await (await deliver(app, long)).json()).toEqual({ status: "accepted" });
+    const [row] = await stored(app.metis, messageId(long));
+    expect(row?.payload).toMatchObject({
+      body: LINQ_TOO_LONG_BODY,
+      media: [{ url: photo.url, contentType: "image/jpeg" }],
+    });
+    expect(JSON.stringify(row?.payload)).not.toContain("aaaa");
+    expect(JSON.stringify(row?.payload)).not.toContain("Do NOT book it");
 
+    // Split over parts it is just as long.
+    const options = { ourNumber: OUR_NUMBER, now: app.clock.now() };
+    const split = readLinqEvent(
+      received(app.clock, {
+        parts: [
+          { type: "text", value: "a".repeat(6000) },
+          { type: "link", value: `https://shop.test/${"b".repeat(4000)}` },
+        ],
+      }),
+      options,
+    );
+    expect(split.kind === "message" && split.event.body).toBe(LINQ_TOO_LONG_BODY);
+
+    // Exactly as long as the router takes is kept whole.
+    const most = `${"a".repeat(9985)}\nDo NOT book it`;
+    expect(most).toHaveLength(10_000);
+    const whole = readLinqEvent(
+      received(app.clock, { parts: [{ type: "text", value: most }] }),
+      options,
+    );
+    expect(whole.kind === "message" && whole.event.body).toBe(most);
+  });
+
+  it("keeps every attachment that comes in, however many", () => {
+    const clock = new ManualClock();
     const many = received(clock, {
       parts: Array.from({ length: 45 }, (_, index) => ({
         type: "media",
@@ -913,8 +1204,8 @@ describe("the Linq webhook", () => {
         mime_type: "image/jpeg",
       })),
     });
-    const readMany = readLinqEvent(many, options);
-    expect(readMany.kind === "message" && readMany.event.media).toHaveLength(40);
+    const read = readLinqEvent(many, { ourNumber: OUR_NUMBER, now: clock.now() });
+    expect(read.kind === "message" && read.event.media).toHaveLength(45);
   });
 
   it("never throws, whatever it is handed", () => {
@@ -993,6 +1284,7 @@ describe("the whole app on Linq", () => {
     const [action] = await textActions(app.metis, sender(payload));
     expect(action?.status).toBe("failed");
     expect(action?.error).toContain("Linq code 2024");
+    expect(action?.error).not.toContain("opted out");
     expect(action?.error).not.toContain(API_KEY);
     expect(calls).toHaveLength(1);
   });
@@ -1081,6 +1373,78 @@ describe("the whole app on Linq", () => {
     await metis.housekeeping();
     expect(calls).toHaveLength(1);
   });
+
+  /** A model that asks to pay her salon, which needs her tap and so sends an approval link. */
+  const paymentScript = (request: ModelRequest): ModelResponse => {
+    const id = knownBusinessId(request);
+    if (!id || toolOutputs(request).length >= 1) {
+      return { toolCalls: [] };
+    }
+    return {
+      toolCalls: [
+        toolCall("propose_payment", { business_id: id, amount_cents: 4500, what: "A deposit" }),
+      ],
+    };
+  };
+
+  it.each([
+    ["an unknown outcome", 503, 4004, "unknown"],
+    ["a refusal", 403, 2005, "failed"],
+  ])(
+    "stores no part of an approval link that Linq's error repeats, after %s",
+    async (_name, status, code, expected) => {
+      const tokens: string[] = [];
+      const { fn } = fakeFetch((call) => {
+        const token = /\/a\/([A-Za-z0-9_-]+)/.exec(call.json.message.parts[0]?.value ?? "")?.[1];
+        if (!token) {
+          return acceptedResponse();
+        }
+        tokens.push(token);
+        // Padded so that a cut at 200 characters would fall one short of the token's end.
+        return linqError(status, code, "X".repeat(158) + token);
+      });
+      const app = linqApp(fn, paymentScript);
+      const first = received(app.clock);
+      await deliver(app, first);
+      const phone = sender(first);
+      const [identity] = await systemRun(app.metis.db, (tx) =>
+        tx
+          .select({ customerId: customerIdentities.customerId })
+          .from(customerIdentities)
+          .where(eq(customerIdentities.value, phone)),
+      );
+      const scope = customerScope(app.metis.db, identity?.customerId ?? "");
+      await scope.run((tx) =>
+        tx.insert(businesses).values({
+          customerId: scope.customerId,
+          name: "Halo Nails",
+          kind: "salon",
+          phone: "+15550100199",
+          namedByCustomerAt: app.clock.now(),
+        }),
+      );
+      await deliver(
+        app,
+        received(app.clock, {
+          sender_handle: { handle: phone, is_me: false },
+          parts: [{ type: "text", value: "Pay the deposit at Halo Nails" }],
+        }),
+      );
+
+      expect(tokens).toHaveLength(1);
+      const token = tokens[0] ?? "";
+      expect(token.length).toBeGreaterThanOrEqual(40);
+      const texts = await textActions(app.metis, phone);
+      const carried = texts.filter((action) => action.status === expected);
+      expect(carried).toHaveLength(1);
+      const everything = JSON.stringify(texts.map((action) => action.error));
+      expect(everything).toContain(`Linq code ${code}`);
+      for (let at = 0; at + 20 <= token.length; at += 1) {
+        expect(everything).not.toContain(token.slice(at, at + 20));
+      }
+      expect(everything).not.toContain("XXXX");
+    },
+  );
 
   it("has no way to pose as a customer in development once Linq is connected", async () => {
     const { fn } = fakeFetch(() => acceptedResponse());
