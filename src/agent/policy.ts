@@ -79,6 +79,12 @@ const MARKS_BEFORE = /[/:$\u20ac\u00a3]/;
 const MARKS_AFTER = /[/:$\u20ac\u00a3]/;
 const COLON_OR_SLASH = /[/:]/;
 const DIGIT = /\d/;
+/**
+ * Any currency sign against the digits, or one space away from them. A sign one space away
+ * that touches other digits on its far side ("2671 $45") belongs to that amount instead.
+ */
+const PRICE_BEFORE = /\p{Sc}$|(?:^|\D)\p{Sc}[  ]$/u;
+const PRICE_AFTER = /^\p{Sc}|^[  ]\p{Sc}(?!\d)/u;
 
 /** Whether the digits that start at this place have a plus sign in front of them. */
 function hasPlus(text: string, at: number): boolean {
@@ -135,6 +141,8 @@ export function wroteNumber(text: string, wanted: string): boolean {
       // A colon or a slash counts only with a digit on its far side as well ("10:30",
       // "11/14"). After a label ("Phone:415...") or before words it is punctuation.
       other:
+        PRICE_BEFORE.test(cleaned.slice(Math.max(0, group.start - 4), group.start)) ||
+        PRICE_AFTER.test(cleaned.slice(group.end, group.end + 4)) ||
         (MARKS_BEFORE.test(cleaned.charAt(group.start - 1)) &&
           (!COLON_OR_SLASH.test(cleaned.charAt(group.start - 1)) ||
             DIGIT.test(cleaned.charAt(group.start - 2)))) ||
