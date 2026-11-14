@@ -24,6 +24,11 @@ export const MessagePayload = z.object({
    * never reaches her, the list she did get stays good.
    */
   options: z.object({ retires: z.array(z.uuid()).max(500) }).optional(),
+  /**
+   * Set on a text that tells her how a booking went: the booking's action. Until one such
+   * text is recorded as sent, the result counts as not told, and code sends it again.
+   */
+  about: z.uuid().optional(),
 });
 export type MessagePayload = z.infer<typeof MessagePayload>;
 

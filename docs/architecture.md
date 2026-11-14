@@ -160,12 +160,13 @@ Housekeeping (`Metis.housekeeping` in `src/app.ts`) runs every minute and calls 
 - **A pick by names needs the rest of the message to be joining words or that offer's own time.** The contract says the business's name as whole words. Read that widely and "not Luna", "is Luna any good" or "Luna at 3pm" would count as a pick of Luna's 11:00. The rule was tightened five times while it was built, each time because the person implementing it found messages that picked an offer she had not plainly chosen. `docs/reviews.md` has the list.
 - **A business may have one short name on file** ("Luna" for "Luna Salon"), set by us when it is connected, and it counts as the business's name.
 - **A newer list retires all older offers when it is recorded as sent,** not before. A confirmed booking retires the rest of its list. A refusal by the platform retires that one offer. A retired offer is refused at the tap and again at send time, however its booking came to be approved. The database lets an offer's life run one way only (a trigger in `drizzle/0003_booking_security.sql`).
-- **Option numbers carry on from her newest list for two days,** and start again at 1 after 99.
+- **Option numbers carry on from her newest list for two days,** and start again at 1 after 99. "Newest" is by the application clock's time of writing, which two lists can share. A tie-proof order needs a new column and was left for a later migration.
 - **One list at a time is on its way to her.** After a crash this can hold a new look back for some minutes.
 - **Her answer must arrive strictly after the list was recorded as sent,** by the application's clock.
 - **A refusing word anywhere in her message stops the reader,** even inside a place's name.
 - **A short name is one word, or made of the business's own words.**
 - **A time that needs a deposit is shown and marked,** not hidden.
+- **The result of a booking is told in code's stored words until it is recorded as sent.** Once more in the same run if the first text clearly failed, then first thing in each later run (`tellBookingResults`, called by the runner before the model is asked anything), with no limit of age. Texts about a booking carry the booking's action id, and that is how code knows whether she has been told.
 - **The options text, the confirmation of a booking and the notice that one failed each count as one of the run's three texts.** A run with none left does not look and does not book. The notices for a call stay outside the count, as before. A run may look at most twice.
 - **For a booking, "the same place" is the same connected business, and "the same slot" is the same business, person and start.**
 - **One of her own businesses is taken for a connected one when exactly one connected business has the same name.**

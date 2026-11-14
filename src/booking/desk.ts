@@ -29,6 +29,21 @@ function isMoney(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= MOST_CENTS;
 }
 
+/**
+ * Whether a value from a platform's answer holds one of the secrets that went into the
+ * request. A platform's error is scrubbed of them. A platform's answer is refused instead:
+ * a name with a credential in it would be stored, shown to her and given to the model.
+ */
+function holdsSecret(value: unknown, secrets: readonly string[]): boolean {
+  if (typeof value === "string") {
+    return secrets.some((secret) => secret.length >= 4 && value.includes(secret));
+  }
+  if (isRecord(value)) {
+    return Object.values(value).some((inner) => holdsSecret(inner, secrets));
+  }
+  return false;
+}
+
 function isInstant(value: unknown): value is Date {
   return value instanceof Date && !Number.isNaN(value.getTime());
 }
@@ -81,12 +96,13 @@ export class BookingDesk {
     const found = await this.read(business, (adapter, connection) =>
       adapter.listServices(connection),
     );
+    const secrets = this.secretsFor(business);
     const services: OfferedService[] = [];
     for (const raw of Array.isArray(found) ? found : []) {
       if (services.length >= MOST_RETURNED) {
         break;
       }
-      if (!isRecord(raw)) {
+      if (!isRecord(raw) || holdsSecret(raw, secrets)) {
         continue;
       }
       const serviceId = cleanRef(raw.serviceId);
@@ -111,12 +127,13 @@ export class BookingDesk {
     const found = await this.read(business, (adapter, connection) =>
       adapter.openTimes(connection, query),
     );
+    const secrets = this.secretsFor(business);
     const slots: OpenSlot[] = [];
     for (const raw of Array.isArray(found) ? found : []) {
       if (slots.length >= MOST_RETURNED) {
         break;
       }
-      if (!isRecord(raw)) {
+      if (!isRecord(raw) || holdsSecret(raw, secrets)) {
         continue;
       }
       const serviceId = cleanRef(raw.serviceId);
@@ -187,7 +204,9 @@ export class BookingDesk {
     const result = await adapter.book(connection, request, idempotencyKey);
     // A platform's booking reference can be longer than its ids for services and people.
     const providerRef = cleanRef(result?.providerRef, MOST_REF);
-    if (providerRef === undefined) {
+    // A reference with the business's credentials in it is not kept either. The platform
+    // may well have booked, so this too is an unknown outcome and not a refusal.
+    if (providerRef === undefined || holdsSecret(providerRef, this.secretsFor(business))) {
       // The platform answered, but not with a booking we can point at. Whether it booked
       // is not known, so this is an ordinary error: the outcome is unknown, she is told to
       // check, and nothing is tried again. It is never reported to her as booked.

@@ -1,6 +1,13 @@
-import { and, desc, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import type { Tx } from "./client.js";
-import { approvals, type Channel, conversations, customerIdentities, messages } from "./schema.js";
+import {
+  actions,
+  approvals,
+  type Channel,
+  conversations,
+  customerIdentities,
+  messages,
+} from "./schema.js";
 
 /** Ends every unused approval link for an action, so it can no longer be approved. */
 export async function endApprovals(tx: Tx, actionId: string, now: Date): Promise<void> {
@@ -84,4 +91,64 @@ export async function ensureCustomerConversation(
     throw new Error("could not create the customer conversation");
   }
   return raced.id;
+}
+
+/** A booking whose result has not reached her, with the stored words that say it. */
+export interface UntoldBookingResult {
+  bookingActionId: string;
+  body: string;
+}
+
+/** The most recent bookings looked at when asking which results she has not been told. */
+const BOOKINGS_LOOKED_AT = 20;
+
+/**
+ * The bookings that are over, one way or another, and that she has not been told about: no
+ * text about the booking is recorded as sent, and none is on its way. Each comes with the
+ * fixed words code wrote for it when it happened. This is not bounded by age: a result she
+ * was never told stays here until a text carrying it has gone out. Call inside her scope.
+ */
+export async function untoldBookingResults(
+  tx: Tx,
+  onlyBookingActionId?: string,
+): Promise<UntoldBookingResult[]> {
+  const settled = await tx
+    .select({ id: actions.id })
+    .from(actions)
+    .where(
+      and(
+        eq(actions.kind, "booking.make"),
+        inArray(actions.status, ["sent", "unknown", "failed"]),
+        ...(onlyBookingActionId ? [eq(actions.id, onlyBookingActionId)] : []),
+      ),
+    )
+    .orderBy(desc(actions.updatedAt))
+    .limit(BOOKINGS_LOOKED_AT);
+  if (settled.length === 0) {
+    return [];
+  }
+  const about = sql<string>`${actions.payload}->>'about'`;
+  const texts = await tx
+    .select({ about, status: actions.status, body: sql<string>`${actions.payload}->>'body'` })
+    .from(actions)
+    .where(
+      and(
+        eq(actions.kind, "message.send"),
+        inArray(
+          about,
+          settled.map((row) => row.id),
+        ),
+      ),
+    );
+  const untold: UntoldBookingResult[] = [];
+  for (const booking of settled) {
+    const mine = texts.filter((text) => text.about === booking.id);
+    const first = mine[0];
+    const told = mine.some((text) => text.status === "sent");
+    const onItsWay = mine.some((text) => text.status === "approved" || text.status === "sending");
+    if (first && !told && !onItsWay) {
+      untold.push({ bookingActionId: booking.id, body: first.body });
+    }
+  }
+  return untold;
 }

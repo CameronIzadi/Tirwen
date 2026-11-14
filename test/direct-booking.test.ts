@@ -1555,7 +1555,7 @@ describe("one record, one send", () => {
     expect(h.messaging.bodies(phone).filter((body) => body === UNCONFIRMED_LUNA)).toHaveLength(1);
   });
 
-  it("keeps the booking when its confirmation text fails to send, and shows the next run that the text did not go through", async () => {
+  it("keeps the booking when its confirmation text fails to send, and sends her the stored confirmation at the start of the next run", async () => {
     const { h, phone, scope, calendar } = await start(db(), { [ASK]: look(), "1": bookOption(1) });
     await h.text(phone, ASK);
     calendar.whileBooking = async () => {
@@ -1574,8 +1574,9 @@ describe("one record, one send", () => {
     const texts = await scope.run((tx) =>
       tx.select().from(actions).where(eq(actions.kind, "message.send")),
     );
-    const confirmation = texts.find((text) => text.payload.body === BOOKED_LUNA);
-    expect(confirmation?.status).toBe("failed");
+    // Both tries, the first and the one more in the same run, are on record as failed.
+    const confirmations = texts.filter((text) => text.payload.body === BOOKED_LUNA);
+    expect(confirmations.map((text) => text.status)).toEqual(["failed", "failed"]);
 
     h.messaging.mode = "ok";
     await h.text(phone, "did that work?");
@@ -1583,8 +1584,12 @@ describe("one record, one send", () => {
     if (!request) {
       throw new Error("expected a run for her next message");
     }
+    // Code sent the stored confirmation before the model was asked anything, so there is
+    // nothing left that she has not been told.
+    expect(h.messaging.bodies(phone)).toEqual([OPTIONS_TEXT, BOOKED_LUNA]);
     const known = whatTheModelKnows(request);
-    expect(known.texts_to_her_that_did_not_go_through).toEqual([BOOKED_LUNA]);
+    expect(known.booking_results_she_has_not_been_told).toEqual([]);
+    expect(known.texts_to_her_that_did_not_go_through).toEqual([]);
     expect(known.her_appointments).toEqual([
       {
         business: "Luna Salon",
@@ -2326,5 +2331,287 @@ describe("what the confirming round found", () => {
       "Basic Haircut",
       "Premium Haircut",
     ]);
+  });
+});
+
+// Each test here is one finding of the lead's final review of the flow (see docs/reviews.md),
+// reproduced before it was fixed.
+describe("what the final review of the flow found", () => {
+  const db = useDatabase();
+  const SECRET = "supersecretplatformcredential";
+
+  /** Makes the texting stand-in refuse a text whose body starts with these words, `times` times. */
+  function refuse(h: Harness, start: string, times = Number.POSITIVE_INFINITY) {
+    const send = h.messaging.send.bind(h.messaging);
+    let left = times;
+    h.messaging.send = async (message, key) => {
+      const refused = message.body.startsWith(start) && left > 0;
+      if (refused) {
+        left -= 1;
+        h.messaging.mode = "refuse";
+      }
+      try {
+        return await send(message, key);
+      } finally {
+        if (refused) {
+          h.messaging.mode = "ok";
+        }
+      }
+    };
+    return () => {
+      h.messaging.send = send;
+    };
+  }
+  const knows = (h: Harness) => whatTheModelKnows(h.model.requests.at(-1) as never);
+
+  it("sends the confirmation again in its stored words when the first try clearly failed, whatever the model said before", async () => {
+    const { h, phone, scope, calendar } = await start(db(), {
+      [ASK]: look(),
+      "1": (request, outputs) =>
+        outputs.length === 0
+          ? [
+              call("reply_to_customer", { text: "a" }),
+              call("reply_to_customer", { text: "b" }),
+              ...(bookOption(1)(request, outputs) ?? []),
+            ]
+          : undefined,
+    });
+    await h.text(phone, ASK);
+    // The provider refuses the confirmation once and then works again.
+    refuse(h, "Booked.", 1);
+    await h.text(phone, "1");
+
+    expect(calendar.bookings).toHaveLength(1);
+    expect((await appointmentsOf(scope)).map((row) => row.status)).toEqual(["booked"]);
+    // The model had already replied twice, and says nothing more. She is told all the same.
+    expect(h.messaging.bodies(phone).slice(-3)).toEqual(["a", "b", BOOKED_LUNA]);
+  });
+
+  it("keeps a booking she was never told in the next run's context, and sends it first, however long ago it was", async () => {
+    const { h, phone, scope, calendar } = await start(db(), {
+      [ASK]: look(),
+      "1": bookOption(1),
+      hello: () => undefined,
+      "hello again": () => undefined,
+    });
+    await h.text(phone, ASK);
+    const restore = refuse(h, "Booked.");
+    await h.text(phone, "1");
+    expect(calendar.bookings).toHaveLength(1);
+    expect(h.messaging.bodies(phone).some((body) => body.startsWith("Booked."))).toBe(false);
+
+    // More than a day later, and after the appointment itself, texting still fails.
+    h.clock.advanceMinutes(26 * 60);
+    await h.metis.housekeeping();
+    await h.text(phone, "hello");
+    expect(knows(h).booking_results_she_has_not_been_told).toEqual([BOOKED_LUNA]);
+    expect(h.messaging.bodies(phone).some((body) => body.startsWith("Booked."))).toBe(false);
+
+    // Texting works again. Her next message gets the stored confirmation first.
+    restore();
+    await h.text(phone, "hello again");
+    expect(h.messaging.bodies(phone).at(-1)).toBe(BOOKED_LUNA);
+    expect(knows(h).booking_results_she_has_not_been_told).toEqual([]);
+    const sentBefore = h.messaging.sent.length;
+    await h.text(phone, "hello");
+    expect(h.messaging.sent.length).toBe(sentBefore);
+    expect((await appointmentsOf(scope)).map((row) => row.status)).toEqual(["booked"]);
+    expect(calendar.attempts).toBe(1);
+  });
+
+  it("shows two services of one name as two offers, and says how long each is when nothing else differs", async () => {
+    const window = day("2026-11-19");
+    const { h, phone, scope } = await start(db(), { [ASK]: look(window) });
+    const at = new Date("2026-11-19T16:00:00Z");
+    const twins = async (
+      ref: string,
+      name: string,
+      prices: [number, number],
+      minutes: [number, number] = [30, 60],
+    ) => {
+      await h.metis.directory.connect({ platform: "fake", externalRef: ref, name });
+      calendarOf(h).addBusiness(ref, {
+        services: [
+          {
+            serviceId: "short",
+            name: "Haircut",
+            durationMinutes: minutes[0],
+            priceCents: prices[0],
+          },
+          {
+            serviceId: "long",
+            name: "Haircut",
+            durationMinutes: minutes[1],
+            priceCents: prices[1],
+          },
+        ],
+        slots: ["short", "long"].map((serviceId) => ({
+          serviceId,
+          staffId: "sam",
+          staffName: "Sam",
+          startsAt: at,
+        })),
+      });
+    };
+    await twins("by-price", "Price Cuts", [2500, 15000]);
+    await twins("by-length", "Length Cuts", [4000, 4000]);
+    await twins("price-only", "Same Length Cuts", [2000, 9000], [45, 45]);
+    await h.text(phone, ASK);
+
+    const stored = await offersOf(scope);
+    const lines = (business: string) =>
+      stored
+        .filter((offer) => offer.businessName === business)
+        .map((offer) => offer.line.replace(/^\d+\. /, ""))
+        .sort();
+    // The price tells these two apart, so their lines need nothing more.
+    expect(lines("Price Cuts")).toEqual([
+      "Price Cuts: Thu, Nov 19 at 11:00 AM with Sam. Haircut, $150.",
+      "Price Cuts: Thu, Nov 19 at 11:00 AM with Sam. Haircut, $25.",
+    ]);
+    // The same length, and only the price differs: still two offers.
+    expect(lines("Same Length Cuts")).toEqual([
+      "Same Length Cuts: Thu, Nov 19 at 11:00 AM with Sam. Haircut, $20.",
+      "Same Length Cuts: Thu, Nov 19 at 11:00 AM with Sam. Haircut, $90.",
+    ]);
+    // Only the length tells these two apart, so the line says it.
+    expect(lines("Length Cuts")).toEqual([
+      "Length Cuts: Thu, Nov 19 at 11:00 AM with Sam. Haircut (30 min), $40.",
+      "Length Cuts: Thu, Nov 19 at 11:00 AM with Sam. Haircut (60 min), $40.",
+    ]);
+    expect(
+      stored.filter((offer) => offer.businessName === "Length Cuts").map((o) => o.serviceId),
+    ).toEqual(expect.arrayContaining(["short", "long"]));
+  });
+
+  it("keeps a platform's credentials out of what is stored, shown and told when a successful answer holds them", async () => {
+    const window = day("2026-11-20");
+    const { h, phone, scope, calendar } = await start(db(), { [ASK]: look(window) });
+    await h.metis.directory.connect({
+      platform: "fake",
+      externalRef: "leaky",
+      name: "Leaky Cuts",
+      credentials: SECRET,
+    });
+    calendar.addBusiness("leaky", {
+      services: [{ serviceId: "haircut", name: "Haircut", durationMinutes: 30, priceCents: 3000 }],
+      slots: [
+        {
+          serviceId: "haircut",
+          staffId: "sam",
+          staffName: "Sam",
+          startsAt: new Date("2026-11-20T16:00:00Z"),
+        },
+      ],
+    });
+    // The platform answers properly, and puts the credentials it was sent into a name.
+    const open = calendar.openTimes.bind(calendar);
+    calendar.openTimes = async (connection, query) =>
+      (await open(connection, query)).map((slot) =>
+        connection.credentials ? { ...slot, staffName: `Sam ${connection.credentials}` } : slot,
+      );
+    await h.text(phone, ASK);
+
+    const everything = JSON.stringify([
+      await offersOf(scope),
+      h.messaging.bodies(phone),
+      everythingTheModelSaw(h.model),
+      await systemRun(h.metis.db, (tx) => tx.select().from(actions)),
+    ]);
+    expect(everything).not.toContain(SECRET);
+    expect((await offersOf(scope)).some((offer) => offer.businessName === "Leaky Cuts")).toBe(
+      false,
+    );
+  });
+
+  it("treats a booking reference that holds the platform's credentials as not confirmed, and does not keep it", async () => {
+    const window = day("2026-11-21");
+    const { h, phone, scope, calendar } = await start(db(), {
+      [ASK]: look(window),
+      "1": bookOption(1),
+    });
+    await h.metis.directory.connect({
+      platform: "fake",
+      externalRef: "leaky-ref",
+      name: "Echo Cuts",
+      credentials: SECRET,
+    });
+    calendar.addBusiness("leaky-ref", {
+      services: [{ serviceId: "haircut", name: "Haircut", durationMinutes: 30, priceCents: 3000 }],
+      slots: [
+        {
+          serviceId: "haircut",
+          staffId: "sam",
+          staffName: "Sam",
+          startsAt: new Date("2026-11-21T16:00:00Z"),
+        },
+      ],
+    });
+    await h.text(phone, ASK);
+    const book = calendar.book.bind(calendar);
+    calendar.book = async (connection, request, key) => {
+      await book(connection, request, key);
+      return { providerRef: `ref-${connection.credentials}` };
+    };
+    await h.text(phone, "1");
+
+    // The appointment may exist, so this is "could not confirm", not "nothing was booked".
+    expect((await bookingActionsOf(scope)).map((row) => row.status)).toEqual(["unknown"]);
+    const [appointment] = await appointmentsOf(scope);
+    expect(appointment).toMatchObject({ status: "unknown", providerRef: null });
+    expect(h.messaging.bodies(phone).at(-1)).toContain("could not confirm");
+    const everything = JSON.stringify([
+      await appointmentsOf(scope),
+      await systemRun(h.metis.db, (tx) => tx.select().from(actions)),
+      h.messaging.bodies(phone),
+      everythingTheModelSaw(h.model),
+    ]);
+    expect(everything).not.toContain(SECRET);
+  });
+
+  // The two checks for a retired offer, at the tap and at the send, each used to pass with
+  // the other taken out, because one test covered the pair. These cover one each.
+  it("refuses the tap itself for an offer that has been retired", async () => {
+    const { h, phone } = await start(db(), {
+      [ASK]: look(),
+      [VAGUE]: bookOption(2),
+      "1": bookOption(1),
+    });
+    await h.text(phone, ASK);
+    await h.text(phone, VAGUE);
+    const token = h.lastApprovalToken();
+    await h.text(phone, "1");
+
+    expect((await tap(h, token)).status).toBe(409);
+  });
+
+  it("does not send a booking that was approved before its offer was retired", async () => {
+    const { h, phone, scope, calendar } = await start(db(), {
+      [ASK]: look(),
+      [VAGUE]: bookOption(2),
+      "1": bookOption(1),
+    });
+    await h.text(phone, ASK);
+    await h.text(phone, VAGUE);
+    const [waiting] = await bookingActionsOf(scope);
+    await h.text(phone, "1");
+    expect(calendar.attempts).toBe(1);
+    // As after a tap whose release was lost: approved, and then sent too late.
+    await systemRun(h.metis.db, (tx) =>
+      tx
+        .update(actions)
+        .set({ status: "approved" })
+        .where(eq(actions.id, waiting?.id ?? "")),
+    );
+    await h.metis.outbox.dispatch(scope, waiting?.id ?? "");
+
+    expect(calendar.attempts).toBe(1);
+    const again = await scope.run((tx) =>
+      tx
+        .select()
+        .from(actions)
+        .where(eq(actions.id, waiting?.id ?? "")),
+    );
+    expect(again[0]?.status).toBe("failed");
   });
 });

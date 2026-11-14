@@ -13,6 +13,19 @@ export interface SlotWords {
   priceCents: number | null;
   depositCents?: number;
   cancellationFeeCents: number;
+  /** When it ends, where it is known. Used to say how long it is. */
+  endsAt?: Date | string;
+}
+
+/** How long it is, in whole minutes, or nothing when that cannot be worked out. */
+export function lengthMinutes(slot: Pick<SlotWords, "startsAt" | "endsAt">): number | undefined {
+  if (slot.endsAt === undefined) {
+    return undefined;
+  }
+  const minutes = Math.round(
+    (new Date(slot.endsAt).getTime() - new Date(slot.startsAt).getTime()) / 60_000,
+  );
+  return Number.isFinite(minutes) && minutes > 0 ? minutes : undefined;
 }
 
 /**
@@ -117,11 +130,16 @@ function feeText(cents: number): string {
   return `${money(cents)} fee if you cancel late or do not come.`;
 }
 
-/** One numbered line of the options text. */
-export function offerLine(optionNumber: number, slot: SlotWords): string {
+/**
+ * One numbered line of the options text. `withLength` adds how long it is, for the case
+ * where two lines would otherwise read the same: two services of one name and one price.
+ */
+export function offerLine(optionNumber: number, slot: SlotWords, withLength = false): string {
+  const minutes = withLength ? lengthMinutes(slot) : undefined;
+  const service = minutes === undefined ? slot.serviceName : `${slot.serviceName} (${minutes} min)`;
   const parts = [
     `${optionNumber}. ${slot.businessName}: ${whenText(slot.startsAt, slot.timezone)} with ${slot.staffName}.`,
-    `${slot.serviceName}, ${priceText(slot.priceCents)}.`,
+    `${service}, ${priceText(slot.priceCents)}.`,
   ];
   if (slot.cancellationFeeCents > 0) {
     parts.push(feeText(slot.cancellationFeeCents));
@@ -195,6 +213,10 @@ export function bookingSummary(
     `${whenText(slot.startsAt, slot.timezone)}.`,
     slot.priceCents === null ? "Price: not listed." : `Price: ${money(slot.priceCents)}.`,
   ];
+  const minutes = lengthMinutes(slot);
+  if (minutes !== undefined) {
+    lines.push(`Length: ${minutes} minutes.`);
+  }
   if (slot.cancellationFeeCents > 0) {
     lines.push(
       `Cancellation fee: ${money(slot.cancellationFeeCents)} if you cancel late or do not come.`,

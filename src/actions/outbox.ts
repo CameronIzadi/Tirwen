@@ -8,7 +8,12 @@ import { buildCallBrief, OPENING_LINE_VERSION } from "../channels/voice-brief.js
 import type { Clock } from "../core/clock.js";
 import { idempotencyKey } from "../core/ids.js";
 import type { Db, Tx } from "../db/client.js";
-import { customerPhone, ensureCustomerConversation, lockCustomer } from "../db/queries.js";
+import {
+  customerPhone,
+  ensureCustomerConversation,
+  lockCustomer,
+  untoldBookingResults,
+} from "../db/queries.js";
 import {
   type ActionKind,
   actions,
@@ -290,6 +295,45 @@ export class Outbox {
       providerRef: sent.providerRef,
       ...(told ? { notice: told.status } : {}),
     };
+  }
+
+  /**
+   * Sends her the result of a booking again, in the words code stored for it, if no text
+   * about that booking is recorded as sent. One recorded text per `occasion`, so the same
+   * occasion never sends twice. She must not stay booked and untold because one text
+   * failed, and telling her must not hang on what the model then says.
+   */
+  async tellBookingResult(
+    scope: Scope,
+    bookingActionId: string,
+    occasion: string,
+  ): Promise<NoticeOutcome> {
+    const text = await scope.run(async (tx) => {
+      await lockCustomer(tx, scope.customerId);
+      const [untold] = await untoldBookingResults(tx, bookingActionId);
+      if (!untold) {
+        return undefined;
+      }
+      const { action, created } = await this.record(tx, {
+        customerId: scope.customerId,
+        kind: "message.send",
+        idempotencyKey: idempotencyKey("booking-result", bookingActionId, occasion),
+        payload: {
+          conversationId: await ensureCustomerConversation(tx, scope.customerId),
+          body: untold.body,
+          notice: true,
+          about: bookingActionId,
+        },
+        status: "approved",
+        grant: allowMessageToCustomer(`the result of booking ${bookingActionId}, sent again`),
+      });
+      return created ? action : undefined;
+    });
+    if (!text) {
+      return "skipped";
+    }
+    const result = await this.dispatch(scope, text.id);
+    return result.status;
   }
 
   /**
@@ -696,6 +740,7 @@ export class Outbox {
             conversationId: await ensureCustomerConversation(tx, action.customerId),
             body: bookedText(payload),
             notice: true,
+            about: action.id,
           },
           status: "approved",
           grant: allowMessageToCustomer(`the confirmation of booking ${action.id}`),
@@ -845,7 +890,12 @@ export class Outbox {
       runId: action.runId ?? undefined,
       kind: "message.send",
       idempotencyKey: idempotencyKey("notice", action.id),
-      payload: { conversationId, body, notice: true },
+      payload: {
+        conversationId,
+        body,
+        notice: true,
+        ...(action.kind === "booking.make" ? { about: action.id } : {}),
+      },
       status: "approved",
       grant: allowMessageToCustomer(`a notice about action ${action.id}`),
     });

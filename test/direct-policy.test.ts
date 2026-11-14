@@ -1318,14 +1318,16 @@ describe("what the confirming round on the decision found", () => {
 
   it("needs her tap when the listed record differs in anything the reader uses", () => {
     const listed = shown[0] as OfferFacts;
-    for (const change of [
-      { optionNumber: 2 },
-      { serviceName: "Color" },
-      { timezone: "America/Los_Angeles" },
-      { businessName: "Luna Salon Two" },
-      { businessAlsoCalled: null },
-    ]) {
-      const verdict = decide({ shownWith: [{ ...listed, ...change }], herAnswer: "1" });
+    for (const [change, herAnswer] of [
+      // The listed record says number 2, and she answers "2": the reader picks it, and
+      // only the comparison of the two numbers stops the model's offer 1 being booked.
+      [{ optionNumber: 2 }, "2"],
+      [{ serviceName: "Color" }, "1"],
+      [{ timezone: "America/Los_Angeles" }, "1"],
+      [{ businessName: "Luna Salon Two" }, "1"],
+      [{ businessAlsoCalled: null }, "1"],
+    ] as const) {
+      const verdict = decide({ shownWith: [{ ...listed, ...change }], herAnswer });
       expect(verdict.decision, JSON.stringify(change)).toBe("needs_approval");
     }
   });
@@ -1372,6 +1374,89 @@ describe("what the last probe of the reader found", () => {
     ];
     expect(pick("Luna with Dana please", polite)).toBeUndefined();
     expect(pick("1", polite)).toBe("offer-1");
+  });
+});
+
+describe("what the final review of the reader found", () => {
+  const sunday = new Date("2026-11-15T16:00:00.000Z");
+  const luna = offer(1, "Luna Salon", "Dana", { businessAlsoCalled: "Luna", startsAt: sunday });
+  // A name that holds a day's name can never pick. It must still be able to stop a pick.
+  const besidePlace = [luna, offer(2, "Luna Sun", "Kim")];
+  const besidePerson = [luna, offer(2, "Halo Nails", "Luna Sun")];
+
+  it("does not take the name of a place called Luna Sun for Luna on a Sunday", () => {
+    for (const message of ["Luna Sun", "Luna Sun please", "I'll take Luna Sun", "luna sun!"]) {
+      expect(pick(message, besidePlace), message).toBeUndefined();
+    }
+    // By its number each can still be picked, and without that place on the list the
+    // same words are Luna on its Sunday.
+    expect(pick("1", besidePlace)).toBe("offer-1");
+    expect(pick("2", besidePlace)).toBe("offer-2");
+    expect(pick("Luna Sun", [luna])).toBe("offer-1");
+  });
+
+  it("does not take the name of a person called Luna Sun for Luna on a Sunday", () => {
+    for (const message of ["Luna Sun", "Luna Sun please", "Luna", "Luna with Dana"]) {
+      expect(pick(message, besidePerson), message).toBeUndefined();
+    }
+    expect(pick("1", besidePerson)).toBe("offer-1");
+  });
+
+  it("does not let either of those reach a booking without her tap", () => {
+    const now = new Date("2026-11-14T15:00:00.000Z");
+    for (const list of [besidePlace, besidePerson]) {
+      const verdict = decideBooking({
+        trust: "customer",
+        offer: {
+          ...luna,
+          depositCents: 0,
+          cancellationFeeCents: 0,
+          expiresAt: new Date("2026-11-15T14:00:00.000Z"),
+          retiredAt: null,
+          shownSeq: 10,
+          shownAt: new Date("2026-11-14T14:00:00.000Z"),
+        },
+        shownWith: list,
+        textStatus: "sent",
+        herMessageSeq: 11,
+        herMessageAt: now,
+        herAnswer: "Luna Sun",
+        herName: "Ava",
+        herPhone: "+15550100123",
+        now,
+        earlier: "none",
+      });
+      expect(verdict.decision).toBe("needs_approval");
+    }
+  });
+
+  it("does not let a name it cannot use hide which place she named", () => {
+    // A place whose only name is ordinary words, beside Luna on a Saturday.
+    const saturday = offer(1, "Luna Salon", "Dana", { businessAlsoCalled: "Luna" });
+    const ordinary = [saturday, offer(2, "The Saturday", "Kim")];
+    expect(pick("Luna the Saturday", ordinary)).toBeUndefined();
+    expect(pick("Luna on Saturday", ordinary)).toBe("offer-1");
+    // A place called by a number, beside Luna at 11.
+    const numbered = [saturday, offer(2, "Studio 11", "Kim")];
+    expect(pick("Luna at Studio 11", numbered)).toBeUndefined();
+    expect(pick("Luna at 11", numbered)).toBe("offer-1");
+  });
+
+  it("takes take as a joining word only after I'll, not after a stray ll", () => {
+    expect(pick("ll take Luna")).toBeUndefined();
+    expect(pick("we ll take Luna")).toBeUndefined();
+    expect(pick("I'll take Luna")).toBe("offer-1");
+    expect(pick("I ll take Luna with Dana")).toBe("offer-1");
+  });
+
+  it("does not match a person whose name holds a month, with no other Dana on the list", () => {
+    // No two people here share a word, so only the rule about calendar words stops this.
+    const mays = [
+      offer(1, "Luna Salon", "Dana May", { businessAlsoCalled: "Luna" }),
+      offer(2, "Luna Salon", "Kim", { businessAlsoCalled: "Luna" }),
+    ];
+    expect(pick("Luna with Dana May 14th", mays)).toBeUndefined();
+    expect(pick("Luna with Kim", mays)).toBe("offer-2");
   });
 });
 
@@ -2334,5 +2419,151 @@ describe("reading which offer she picked, generated", () => {
     for (const size of [1, 2, 3, 4, 5, 6]) {
       expect(sizes.get(size) ?? 0, `batches of ${size}`).toBeGreaterThanOrEqual(30);
     }
+  });
+});
+
+// Found by the final review: a name the reader cannot use for a pick was dropped before it
+// asked whether her words were ambiguous, so with a place or a person called "Luna Sun" on
+// the list, her "Luna Sun" was read as Luna on its Sunday. These lists are built round
+// exactly that: a name made of another place's short name and a calendar word.
+describe("names that hold a calendar word and another place's short name, generated", () => {
+  const BASES = [
+    { name: "Luna Salon", short: "Luna" },
+    { name: "Halo Nails", short: "Halo" },
+    { name: "Glow Studio", short: "Glow" },
+    { name: "Rose Room", short: "Rose" },
+  ] as const;
+  const STAFF = ["Dana", "Kim", "Priya", "Jo", "Maya"] as const;
+  const DAYS = [
+    ["Sun", "Sunday"],
+    ["Mon", "Monday"],
+    ["Tue", "Tuesday"],
+    ["Wed", "Wednesday"],
+    ["Thu", "Thursday"],
+    ["Fri", "Friday"],
+    ["Sat", "Saturday"],
+  ] as const;
+  // Calendar words that are no part of any offer's own time here: every offer is in
+  // November, in the morning, and a bare month is never a time phrase.
+  const OTHER_TAILS = ["May", "June", "April", "Noon", "Night", "Evening", "Nov"] as const;
+  const KINDS = [
+    "a place called by the short name and the word",
+    "a person called by the short name and the word",
+    "a person at the same place with the word as a surname",
+    "no such name on the list",
+  ] as const;
+  const TEMPLATES = [
+    "the short name and the word",
+    "the same, with please",
+    "the same, after I'll take",
+    "the short name, the person and the word",
+    "the first number",
+    "the second number",
+  ] as const;
+
+  it("never takes such a name for the other place and its day, across 720 generated lists", () => {
+    const random = seededRandom(20261115);
+    const upTo = (n: number) => Math.floor(random() * n);
+    const from = <T>(items: readonly T[]): T => items[upTo(items.length)] as T;
+    // Every kind with every template, thirty times each, in a shuffled order.
+    const pack = KINDS.flatMap((kind) =>
+      TEMPLATES.flatMap((template) => Array.from({ length: 30 }, () => ({ kind, template }))),
+    );
+    for (let i = pack.length - 1; i > 0; i -= 1) {
+      const j = upTo(i + 1);
+      [pack[i], pack[j]] = [pack[j] as (typeof pack)[number], pack[i] as (typeof pack)[number]];
+    }
+
+    const seen = new Set<string>();
+    const drawn = new Map<string, number>();
+    let picksByName = 0;
+    let nothingByName = 0;
+    let wordWasItsDay = 0;
+    for (const { kind, template } of pack) {
+      const a = from(BASES);
+      const b = from(BASES.filter((base) => base !== a));
+      const person = from(STAFF);
+      const other = from(STAFF.filter((name) => name !== person));
+      // 1 November 2026 is a Sunday, and 11:00 AM in New York is 16:00 UTC after the 1st.
+      const day = 2 + upTo(27);
+      const [short, full] = DAYS[(day - 1) % 7] as (typeof DAYS)[number];
+      const startsAt = new Date(Date.UTC(2026, 10, day, 16, 0));
+      // Half the time the word is the offer's own weekday, which is the dangerous case.
+      const itsDay = upTo(2) === 0;
+      const word = itsDay
+        ? from([short, full])
+        : from([...OTHER_TAILS, ...DAYS.filter((names) => names[0] !== short).flat()]);
+      const confusing = `${a.short} ${word}`;
+
+      const target = offer(1, a.name, person, { businessAlsoCalled: a.short, startsAt });
+      const second =
+        kind === "a place called by the short name and the word"
+          ? offer(2, confusing, other, { startsAt })
+          : kind === "a person called by the short name and the word"
+            ? offer(2, b.name, confusing, { businessAlsoCalled: b.short, startsAt })
+            : kind === "a person at the same place with the word as a surname"
+              ? offer(2, a.name, `${person} ${word}`, { businessAlsoCalled: a.short, startsAt })
+              : offer(2, b.name, other, { businessAlsoCalled: b.short, startsAt });
+      const list = [target, second];
+
+      const message =
+        template === "the short name and the word"
+          ? confusing
+          : template === "the same, with please"
+            ? `${confusing} please`
+            : template === "the same, after I'll take"
+              ? `I'll take ${confusing}`
+              : template === "the short name, the person and the word"
+                ? `${a.short} with ${person} ${word}`
+                : template === "the first number"
+                  ? "1"
+                  : "option 2";
+
+      // What she plainly chose, worked out from how the case was built and from nothing
+      // the reader computes. A number picks its line. Otherwise her words are the short
+      // name of the first place and one calendar word, perhaps with its person.
+      let expected: string | undefined;
+      if (template === "the first number") {
+        expected = target.id;
+      } else if (template === "the second number") {
+        expected = second.id;
+      } else if (kind === "no such name on the list") {
+        // Nothing else on the list answers to those words, so they pick the first offer
+        // exactly when the word is that offer's own weekday.
+        expected = itsDay ? target.id : undefined;
+      } else if (
+        kind === "a place called by the short name and the word" &&
+        template === "the short name, the person and the word"
+      ) {
+        // "Luna with Dana Sun" does not hold the other place's name: the person stands
+        // between its two words. It names Luna and Dana, and the word is their day or not.
+        expected = itsDay ? target.id : undefined;
+      } else {
+        // The words are, or may be, the name of the other place or of a person on the list.
+        expected = undefined;
+      }
+
+      const got = readHerPick(message, list);
+      expect(got, JSON.stringify({ kind, template, message, list })).toBe(expected);
+
+      seen.add(`${message}|${list.map((o) => `${o.businessName}/${o.staffName}`).join("|")}`);
+      drawn.set(`${kind} / ${template}`, (drawn.get(`${kind} / ${template}`) ?? 0) + 1);
+      if (!template.endsWith("number")) {
+        picksByName += expected === undefined ? 0 : 1;
+        nothingByName += expected === undefined ? 1 : 0;
+        wordWasItsDay += itsDay ? 1 : 0;
+      }
+    }
+
+    // The generator has to vary, or the 720 cases prove little.
+    expect(seen.size).toBeGreaterThanOrEqual(430);
+    expect(drawn.size).toBe(KINDS.length * TEMPLATES.length);
+    for (const [name, count] of drawn) {
+      expect(count, name).toBe(30);
+    }
+    // Both answers in bulk, and the dangerous case (the word is the offer's own day) often.
+    expect(picksByName).toBeGreaterThanOrEqual(40);
+    expect(nothingByName).toBeGreaterThanOrEqual(300);
+    expect(wordWasItsDay).toBeGreaterThanOrEqual(180);
   });
 });

@@ -947,6 +947,19 @@ describe("Directory, connecting a business", () => {
     });
   });
 
+  it("takes a short name only if it is one word or made of the name's own words", async () => {
+    const base = { platform: "fake", externalRef: "short-names", name: "Luna Park Spa" };
+    for (const alsoCalled of ["I changed my mind", "The Moon Place", "Luna Salon", "Spa Day"]) {
+      expect(await thrown(directory.connect({ ...base, alsoCalled })), alsoCalled).toBeInstanceOf(
+        Error,
+      );
+    }
+    for (const alsoCalled of ["Luna", "Luna Park", "LPS", "Moonlight"]) {
+      const id = await directory.connect({ ...base, alsoCalled });
+      expect((await stored(id)).alsoCalled, alsoCalled).toBe(alsoCalled);
+    }
+  });
+
   it("rejects an empty name, a bad timezone and an unusable platform id", async () => {
     const base = { platform: "fake", externalRef: "rejected", name: "Rejected" };
     for (const input of [

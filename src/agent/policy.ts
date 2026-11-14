@@ -581,6 +581,13 @@ function wordsToLookFor(name: string | null): string[] | undefined {
   return words.some((word) => !COMMON_WORDS.has(word)) ? words : undefined;
 }
 
+/** The words of a stored name or label, lower-case, with nothing empty among them. */
+function wordsIn(text: string): string[] {
+  return normaliseName(text)
+    .split(" ")
+    .filter((word) => word !== "");
+}
+
 /** Where a name's words stand in her message, next to each other and in order. */
 function runsOf(tokens: readonly string[], words: readonly string[]): number[] {
   const starts: number[] = [];
@@ -770,6 +777,10 @@ export function readHerPick(herAnswer: string, offers: readonly OfferFacts[]): s
   }
 
   const namesByBusiness = new Map<string, string[][]>();
+  // Every name a business has on file, as words, whether or not it can be used to pick.
+  // A name that cannot authorise a pick must still be able to stop one: with a "Luna Sun"
+  // on the list, her "Luna Sun" names that place, and is not Luna on a Sunday.
+  const everyNameByBusiness = new Map<string, string[][]>();
   const otherWords = new Set<string>();
   const staff = new Map<string, string[]>();
   // One business has one name and one short name. If two offers of one business disagree,
@@ -797,8 +808,14 @@ export function readHerPick(herAnswer: string, offers: readonly OfferFacts[]): s
       names.push(short);
     }
     namesByBusiness.set(offer.connectedBusinessId, names);
+    everyNameByBusiness.set(
+      offer.connectedBusinessId,
+      [offer.businessName, offer.businessAlsoCalled ?? ""]
+        .map((name) => wordsIn(name))
+        .filter((words) => words.length > 0),
+    );
     for (const text of [offer.businessName, offer.businessAlsoCalled ?? "", offer.serviceName]) {
-      for (const word of normaliseName(text).split(" ")) {
+      for (const word of wordsIn(text)) {
         otherWords.add(word);
       }
     }
@@ -812,7 +829,9 @@ export function readHerPick(herAnswer: string, offers: readonly OfferFacts[]): s
   // A person whose name holds a word of a place's name or of a service ("Luna" at another
   // salon, a stylist called "Gel"): her word for one cannot be told from her word for the
   // other, so nothing is picked by names in this batch.
-  if ([...staff.values()].some((words) => words.some((word) => otherWords.has(word)))) {
+  // Every person's name counts here, including one that is never matched: "Luna Sun"
+  // the stylist is still what her "Luna Sun" may mean.
+  if (offers.some((offer) => wordsIn(offer.staffName).some((word) => otherWords.has(word)))) {
     return undefined;
   }
   // The same goes for two people who share a word of their names: "Dana" and "Dana Sun",
@@ -840,15 +859,17 @@ export function readHerPick(herAnswer: string, offers: readonly OfferFacts[]): s
       .filter((token) => token !== ""),
   ]);
 
-  // A person's name alone is not enough, and nor are two businesses.
-  const named = [...namesByBusiness].filter(([, names]) =>
-    names.some((words) => runsOf(tokens, words).length > 0),
+  // A person's name alone is not enough, and nor are two businesses. Which businesses
+  // she named is asked of every name on file. Whether the one she named may be picked is
+  // asked of its usable names only.
+  const named = [...everyNameByBusiness].filter(([, every]) =>
+    every.some((words) => runsOf(tokens, words).length > 0),
   );
-  const only = named.length === 1 ? named[0] : undefined;
-  if (!only) {
+  const business = named.length === 1 ? named[0]?.[0] : undefined;
+  const names = business === undefined ? [] : (namesByBusiness.get(business) ?? []);
+  if (business === undefined || !names.some((words) => runsOf(tokens, words).length > 0)) {
     return undefined;
   }
-  const [business, names] = only;
 
   const used = tokens.map(() => false);
   for (const words of [...names].sort(longerFirst)) {
@@ -893,7 +914,7 @@ export function readHerPick(herAnswer: string, offers: readonly OfferFacts[]): s
       return i === 0;
     }
     if (token === "take") {
-      return tokens[i - 1] === "ll";
+      return tokens[i - 1] === "ll" && tokens[i - 2] === "i";
     }
     if (token === "want") {
       return tokens[i - 1] === "i";

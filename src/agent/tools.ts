@@ -14,6 +14,7 @@ import { chooseSlots, matchesService } from "../booking/search.js";
 import type { OpenSlot } from "../booking/types.js";
 import {
   bookingSummary,
+  lengthMinutes,
   offerForModel,
   offerLine,
   optionsText,
@@ -22,7 +23,7 @@ import {
 import type { Clock } from "../core/clock.js";
 import { idempotencyKey } from "../core/ids.js";
 import type { Tx } from "../db/client.js";
-import { customerPhone, lockCustomer } from "../db/queries.js";
+import { customerPhone, lockCustomer, untoldBookingResults } from "../db/queries.js";
 import {
   type ActionStatus,
   actions,
@@ -655,6 +656,14 @@ async function carryOut(ctx: ToolContext, proposal: Proposal): Promise<ToolOutpu
     return describeExisting(action);
   }
   const result = await ctx.outbox.dispatch(ctx.scope, action.id);
+  // The text that tells her how a booking went is code's, in fixed words. If it clearly
+  // did not go out, the same stored words are sent once more here, as a recorded text of
+  // its own. Whether she is told does not hang on what the model says next, or on whether
+  // it has already replied in this run.
+  if (action.kind === "booking.make" && result.status !== "skipped" && result.notice === "failed") {
+    const again = await ctx.outbox.tellBookingResult(ctx.scope, action.id, `again:${ctx.eventId}`);
+    result.notice = again === "skipped" ? "failed" : again;
+  }
   switch (result.status) {
     case "sent":
       // A booking's confirmation is a text from code. It counts as her answer for this
@@ -1133,17 +1142,26 @@ const findOpenTimes = tool({
         }
       }),
     );
-    // Two different times that would read the same to her are never both shown: on the
-    // night the clocks go back, 1:30 comes twice. The earlier one is kept.
+    // Two offers that would read the same to her in every word are never both shown: on
+    // the night the clocks go back 1:30 comes twice, and a business can list one service
+    // twice. The earlier one is kept. Two services of one name that differ in price, terms
+    // or length are two offers, and their lines say what differs.
     const reads = new Set<string>();
     const distinct = [...found]
-      .sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime())
+      .sort(
+        (a, b) =>
+          a.startsAt.getTime() - b.startsAt.getTime() || a.serviceId.localeCompare(b.serviceId),
+      )
       .filter((entry) => {
         const words = [
           entry.businessId,
           entry.staffName,
           entry.slot.serviceName,
           whenText(entry.startsAt, entry.timezone),
+          entry.slot.priceCents,
+          entry.slot.terms.depositCents,
+          entry.slot.terms.cancellationFeeCents,
+          lengthMinutes(entry.slot),
         ].join("|");
         if (reads.has(words)) {
           return false;
@@ -1163,6 +1181,16 @@ const findOpenTimes = tool({
       };
     }
 
+    const rowWords = (entry: (typeof chosen)[number]) => ({
+      businessName: entry.businessName,
+      serviceName: entry.slot.serviceName,
+      staffName: entry.slot.staffName,
+      startsAt: entry.slot.startsAt,
+      timezone: entry.timezone,
+      priceCents: entry.slot.priceCents,
+      depositCents: entry.slot.terms.depositCents,
+      cancellationFeeCents: entry.slot.terms.cancellationFeeCents,
+    });
     const numbered = (first: number) =>
       chosen.map((entry, index) => {
         const optionNumber = first + index;
@@ -1188,7 +1216,11 @@ const findOpenTimes = tool({
           ),
           createdAt: now,
         };
-        return { ...row, line: offerLine(optionNumber, row) };
+        // Where another line would read the same without it, the line says how long it is.
+        const twins = chosen.filter(
+          (other) => offerLine(0, rowWords(other)) === offerLine(0, row),
+        ).length;
+        return { ...row, line: offerLine(optionNumber, row, twins > 1) };
       });
     const { action } = await ctx.scope.run(async (tx) => {
       await lockCustomer(tx, ctx.scope.customerId);
@@ -1259,6 +1291,36 @@ const findOpenTimes = tool({
     return { ...(await reportOptions(ctx, action, await dispatchText(ctx, action))), ...reach };
   },
 });
+
+/** The most booking results one run sends her again at its start. */
+const MAX_RESULTS_RETOLD = 2;
+
+/**
+ * Sends her, in the words code stored for it, any booking result she has not been told.
+ * The runner calls this before the model is asked anything. Each is a recorded text of its
+ * own, once per event, and counts as one of the run's texts. It does not count as the
+ * run's reply: her new message still gets its answer.
+ */
+export async function tellBookingResults(ctx: ToolContext): Promise<void> {
+  const untold = await ctx.scope.run((tx) => untoldBookingResults(tx));
+  for (const result of untold.slice(0, MAX_RESULTS_RETOLD)) {
+    if (!mayText(ctx)) {
+      return;
+    }
+    const outcome = await ctx.outbox.tellBookingResult(
+      ctx.scope,
+      result.bookingActionId,
+      ctx.eventId,
+    );
+    if (outcome === "skipped") {
+      continue;
+    }
+    ctx.textsTried += 1;
+    if (outcome === "unknown") {
+      ctx.textUnconfirmed = true;
+    }
+  }
+}
 
 /** The message that started this event, as stored, and where it sits in the order of messages. */
 async function startingMessage(
