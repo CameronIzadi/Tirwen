@@ -69,10 +69,10 @@ export function normaliseName(text: string): string {
 /**
  * What may stand between two groups of one phone number: a space or two (also a tab or a
  * non-breaking space, as pasted text has), a dash with or without spaces round it, a dot,
- * the brackets round an area code, or a line break.
+ * the brackets round an area code (the closing one may end a line), or a line break.
  */
 const PHONE_GAP =
-  /^(?:[ \t\u00a0]{1,2}|[ \u00a0]?[-\u2010-\u2015][ \u00a0]?|\.|\)[ \u00a0]{0,2}|\)-|[ \u00a0]{0,2}\(|\r?\n)$/;
+  /^(?:[ \t\u00a0]{1,2}|[ \u00a0]?[-\u2010-\u2015][ \u00a0]?|\.|\)[ \u00a0]{0,2}|\)-|\)\r?\n|[ \u00a0]{0,2}\(|\r?\n)$/;
 
 /** A slash, a colon or a currency sign next to digits marks a date, a time or a price. */
 const MARKS_BEFORE = /[/:$\u20ac\u00a3]/;
@@ -102,6 +102,7 @@ const US_LAYOUTS_WITH_CODE = new Set([
   // The country code written against the area code, as in 1415-555-2671.
   "4-3-4",
   "4-7",
+  "7-4",
 ]);
 
 /**

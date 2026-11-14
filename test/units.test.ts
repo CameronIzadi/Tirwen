@@ -556,6 +556,30 @@ describe("what a check of her own words accepts", () => {
     expect(wroteNumber("Call 415-555-2671/415-555-2672", wanted)).toBe(false);
   });
 
+  it("P4: takes digits beside any currency sign for a price, with or without a space between", () => {
+    const wanted = "+14155552671";
+    for (const text of [
+      "Budget 4155552671¥",
+      "Budget ₹4155552671",
+      "Budget 4155552671 €",
+      "Budget 4155552671 €",
+      "Budget ₹ 4155552671",
+    ]) {
+      expect(wroteNumber(text, wanted), JSON.stringify(text)).toBe(false);
+    }
+    // A sign that touches another amount belongs to that amount, not to the number.
+    expect(wroteNumber("415 555 2671 $45", wanted)).toBe(true);
+    expect(wroteNumber("45€ 415 555 2671", wanted)).toBe(true);
+  });
+
+  it("P5: reads the country code written against six digits, and a line break after the bracket", () => {
+    const wanted = "+14155552671";
+    expect(wroteNumber("Phone +1415555-2671", wanted)).toBe(true);
+    expect(wroteNumber("Phone +1 (415)\n555-2671", wanted)).toBe(true);
+    expect(wroteNumber("Phone +1 (415)\r\n555-2671", wanted)).toBe(true);
+    expect(wroteNumber("Phone +1415555-2672", wanted)).toBe(false);
+  });
+
   it("finds the number in 900 generated texts, with other numbers on both sides", () => {
     const random = seededRandom(7);
     const pick = (n: number) => Math.floor(random() * n);
