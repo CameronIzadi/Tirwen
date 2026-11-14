@@ -66,6 +66,17 @@ function passesCheckDigit(digits: string): boolean {
   return sum % 10 === 0;
 }
 
+/**
+ * The layout of a generated text: every digit becomes a 9, so two texts that differ only in
+ * their digits count as one layout. A generated test counts these, because an earlier one
+ * had a faulty generator and tried almost one layout only.
+ */
+const shapeOf = (text: string) => text.replace(/\d/g, "9");
+const CARD_ONE_MIN = 300;
+const CARD_TWO_MIN = 350;
+const NO_CARD_MIN = 18;
+const PHONE_MIN = 600;
+
 describe("removing what must not be stored", () => {
   it("removes card numbers, with or without spaces and dashes", () => {
     expect(redactInbound("card 4111 1111 1111 1111 ok")).toBe("card [card number removed] ok");
@@ -189,6 +200,7 @@ describe("removing what must not be stored", () => {
     ];
     const gaps = [" ", "-", ".", "\r\n", "\n", " - "];
     const seen = { grouped: 0, gaps: new Map<string, number>(), brands: new Map<string, number>() };
+    const distinct = new Set<string>();
 
     for (let n = 0; n < 600; n += 1) {
       const brand = from(brands);
@@ -206,6 +218,7 @@ describe("removing what must not be stored", () => {
       const cleaned = redactInbound(text);
 
       seen.brands.set(brand.name, (seen.brands.get(brand.name) ?? 0) + 1);
+      distinct.add(shapeOf(text));
       if (layout.length > 1) {
         seen.grouped += 1;
         seen.gaps.set(gap, (seen.gaps.get(gap) ?? 0) + 1);
@@ -230,6 +243,112 @@ describe("removing what must not be stored", () => {
     for (const brand of brands) {
       expect(seen.brands.get(brand.name) ?? 0, brand.name).toBeGreaterThan(50);
     }
+    // How many different layouts of text the 600 really were.
+    console.log(`card texts, first generated test: ${distinct.size} distinct layouts`);
+    expect(distinct.size).toBeGreaterThan(CARD_ONE_MIN);
+  });
+
+  it("finds every card written with other dashes, and keeps what follows it, across 600 generated texts", () => {
+    const random = seededRandom(20261114);
+    const pick = (n: number) => Math.floor(random() * n);
+    const from = <T>(items: readonly T[]): T => items[pick(items.length)] as T;
+    const makeCard = (prefix: string, length: number) => {
+      let body = prefix;
+      while (body.length < length - 1) {
+        body += String(pick(10));
+      }
+      for (let check = 0; check < 10; check += 1) {
+        if (passesCheckDigit(body + check)) {
+          return body + check;
+        }
+      }
+      throw new Error("no check digit found");
+    };
+    const brands: { name: string; prefixes: string[]; length: number; layouts: number[][] }[] = [
+      { name: "visa", prefixes: ["4"], length: 16, layouts: [[4, 4, 4, 4], [8, 8], [16]] },
+      { name: "mastercard", prefixes: ["51", "55", "2221"], length: 16, layouts: [[4, 4, 4, 4]] },
+      {
+        name: "amex",
+        prefixes: ["34", "37"],
+        length: 15,
+        layouts: [[4, 6, 5], [4, 4, 4, 3], [15]],
+      },
+      { name: "discover", prefixes: ["6011", "65"], length: 16, layouts: [[4, 4, 4, 4]] },
+    ];
+    const write = (card: string, layout: number[], gap: string) => {
+      let at = 0;
+      return layout
+        .map((size) => {
+          at += size;
+          return card.slice(at - size, at);
+        })
+        .join(gap);
+    };
+    const gaps = [
+      "\u2010",
+      "\u2011",
+      "\u2012",
+      "\u2013",
+      "\u2014",
+      "\u2015",
+      " \u2013 ",
+      " \u2014 ",
+      "-",
+      " ",
+    ];
+    const before = ["", "Card ", "my cards: "];
+    // What follows the card and must come through whole.
+    const after: (() => string)[] = [
+      () => "",
+      () => ` ${200 + pick(800)} ${1000000 + pick(9000000)}`,
+      () => ` ${200 + pick(800)} ${100 + pick(900)} ${1000 + pick(9000)}`,
+      () => ` ${2024 + pick(8)}-${10 + pick(3)}-${10 + pick(19)}`,
+      () => ` ${2024 + pick(8)}\u2013${10 + pick(3)}\u2013${10 + pick(19)}`,
+      () => ` ${100 + pick(900)}.${10 + pick(90)}$`,
+      () => ` $${100 + pick(900)}.${10 + pick(90)}`,
+      () => ` ${2024 + pick(8)}.${10 + pick(3)}.${10 + pick(19)}`,
+    ];
+    const distinct = new Set<string>();
+    const used = { gaps: new Map<string, number>(), after: new Map<number, number>(), second: 0 };
+
+    for (let n = 0; n < 600; n += 1) {
+      const brand = from(brands);
+      const card = makeCard(from(brand.prefixes), brand.length);
+      const layout = from(brand.layouts);
+      const gap = from(gaps);
+      const lead = from(before);
+      let text = lead + write(card, layout, gap);
+      let expected = `${lead}[card number removed]`;
+      let second = "";
+      // One text in five has a second card straight after the first.
+      if (pick(5) === 0) {
+        const other = from(brands);
+        second = makeCard(from(other.prefixes), other.length);
+        text += ` ${write(second, other.layouts[0] as number[], from(gaps))}`;
+        expected += " [card number removed]";
+        used.second += 1;
+      }
+      const which = pick(after.length);
+      const tail = (after[which] as () => string)();
+      text += tail;
+      expected += tail;
+
+      if (layout.length > 1) {
+        used.gaps.set(gap, (used.gaps.get(gap) ?? 0) + 1);
+      }
+      used.after.set(which, (used.after.get(which) ?? 0) + 1);
+      distinct.add(shapeOf(text));
+      expect(redactInbound(text), JSON.stringify(text)).toBe(expected);
+    }
+    for (const gap of gaps) {
+      expect(used.gaps.get(gap) ?? 0, JSON.stringify(gap)).toBeGreaterThan(20);
+    }
+    for (let which = 0; which < after.length; which += 1) {
+      expect(used.after.get(which) ?? 0, `after ${which}`).toBeGreaterThan(40);
+    }
+    expect(used.second).toBeGreaterThan(80);
+    console.log(`card texts, second generated test: ${distinct.size} distinct layouts`);
+    expect(distinct.size).toBeGreaterThan(CARD_TWO_MIN);
   });
 
   it("leaves dates, phone numbers, prices and times alone, across 600 generated texts", () => {
@@ -277,11 +396,26 @@ describe("removing what must not be stored", () => {
       () => `order ${100000 + pick(900000)} ${100000 + pick(900000)}, table ${1 + pick(40)}`,
       () =>
         `${1 + pick(12)}-${1 + pick(28)}-${2024 + pick(8)} ${phone().join("-")} ${2024 + pick(8)}`,
+      // The same things written with the other hyphens and dashes.
+      () => {
+        const [a, b] = [date(), date()];
+        return `Available ${a.y}-${a.m}-${a.d} \u2013 ${b.y}-${b.m}-${b.d}`;
+      },
+      () => {
+        const [a, b] = [date(), date()];
+        return `${a.y}\u2010${a.m}\u2010${a.d} \u2014 ${b.y}\u2010${b.m}\u2010${b.d}`;
+      },
+      () => `call ${phone().join("\u2011")} or ${phone().join("\u2013")} ${2024 + pick(8)}`,
+      () => `order ${100000 + pick(900000)}\u2012${100000 + pick(900000)}\u2015${1 + pick(40)}`,
     ];
+    const distinct = new Set<string>();
     for (let n = 0; n < 600; n += 1) {
       const text = (makers[n % makers.length] as () => string)();
+      distinct.add(shapeOf(text));
       expect(redactInbound(text), text).toBe(text);
     }
+    console.log(`texts with no card: ${distinct.size} distinct layouts`);
+    expect(distinct.size).toBeGreaterThan(NO_CARD_MIN);
   });
 
   it("removes a card typed in two halves, and leaves a date range alone", () => {
@@ -306,10 +440,10 @@ describe("removing what must not be stored", () => {
         "[card number removed]",
       );
     }
-    expect(redactInbound("4111‑1111‑1111‑1111")).toBe("[card number removed]");
+    expect(redactInbound("4111\u20111111\u20111111\u20111111")).toBe("[card number removed]");
     // A date range written with an en dash is still not a card.
-    expect(redactInbound("Available 2026-11-13 – 2026-11-19")).toBe(
-      "Available 2026-11-13 – 2026-11-19",
+    expect(redactInbound("Available 2026-11-13 \u2013 2026-11-19")).toBe(
+      "Available 2026-11-13 \u2013 2026-11-19",
     );
   });
 
@@ -332,8 +466,8 @@ describe("removing what must not be stored", () => {
     expect(redactInbound("Card 4111 1111 1111 1111 123.45$")).toBe(
       "Card [card number removed] 123.45$",
     );
-    expect(redactInbound("Card 3782 822463 10005 2026–11–14")).toBe(
-      "Card [card number removed] 2026–11–14",
+    expect(redactInbound("Card 3782 822463 10005 2026\u201311\u201314")).toBe(
+      "Card [card number removed] 2026\u201311\u201314",
     );
     // With a space after the dot the three digits are a security code again.
     expect(redactInbound("Card 4111 1111 1111 1111 123. 45 left")).toBe(
@@ -605,17 +739,17 @@ describe("what a check of her own words accepts", () => {
   it("P4: takes digits beside any currency sign for a price, with or without a space between", () => {
     const wanted = "+14155552671";
     for (const text of [
-      "Budget 4155552671¥",
-      "Budget ₹4155552671",
-      "Budget 4155552671 €",
-      "Budget 4155552671 €",
-      "Budget ₹ 4155552671",
+      "Budget 4155552671\u00a5",
+      "Budget \u20b94155552671",
+      "Budget 4155552671 \u20ac",
+      "Budget 4155552671\u00a0\u20ac",
+      "Budget \u20b9 4155552671",
     ]) {
       expect(wroteNumber(text, wanted), JSON.stringify(text)).toBe(false);
     }
     // A sign that touches another amount belongs to that amount, not to the number.
     expect(wroteNumber("415 555 2671 $45", wanted)).toBe(true);
-    expect(wroteNumber("45€ 415 555 2671", wanted)).toBe(true);
+    expect(wroteNumber("45\u20ac 415 555 2671", wanted)).toBe(true);
   });
 
   it("P5: reads the country code written against six digits, and a line break after the bracket", () => {
@@ -655,6 +789,12 @@ describe("what a check of her own words accepts", () => {
       "Suite 200 ",
       "$45 ",
       "at 5:30 ",
+      // A label with a colon, and another country's number written first.
+      "Phone:",
+      "Tel: ",
+      "+44 20 7946 0958, or ",
+      "UK +33 1 42 68 53 00; US ",
+      "+49 30 12345678 / ",
     ];
     const after = [
       "",
@@ -668,19 +808,39 @@ describe("what a check of her own words accepts", () => {
       " 01/29",
       " 5:30",
       " $45",
+      // A colon straight after, and another country's number written after.
+      ": ask for Kim",
+      " or +44 20 7946 0958",
+      ", UK: +33 1 42 68 53 00",
+      " / +49 30 12345678",
     ];
+    const distinct = new Set<string>();
+    const used = { before: new Map<string, number>(), after: new Map<string, number>() };
     for (let n = 0; n < 900; n += 1) {
       const a = String(200 + pick(800));
       const b = String(pick(1000)).padStart(3, "0");
       const c = String(pick(10000)).padStart(4, "0");
       const layout = layouts[n % layouts.length] as (typeof layouts)[0];
-      const text = from(before) + layout(a, b, c) + from(after);
+      const lead = from(before);
+      const tail = from(after);
+      const text = lead + layout(a, b, c) + tail;
+      used.before.set(lead, (used.before.get(lead) ?? 0) + 1);
+      used.after.set(tail, (used.after.get(tail) ?? 0) + 1);
+      distinct.add(shapeOf(text));
       const right = `+1${a}${b}${c}`;
       expect(wroteNumber(text, right), JSON.stringify(text)).toBe(true);
       // The same number with its last digit changed was not written.
       const wrong = `+1${a}${b}${c.slice(0, 3)}${(Number(c[3]) + 1) % 10}`;
       expect(wroteNumber(text, wrong), JSON.stringify(text)).toBe(false);
     }
+    for (const lead of before) {
+      expect(used.before.get(lead) ?? 0, JSON.stringify(lead)).toBeGreaterThan(30);
+    }
+    for (const tail of after) {
+      expect(used.after.get(tail) ?? 0, JSON.stringify(tail)).toBeGreaterThan(30);
+    }
+    console.log(`phone texts: ${distinct.size} distinct layouts`);
+    expect(distinct.size).toBeGreaterThan(PHONE_MIN);
   });
 
   it("matches a name only as whole words, and a number only exactly", () => {
