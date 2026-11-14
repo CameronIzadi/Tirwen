@@ -169,9 +169,11 @@ export function wroteNumber(text: string, wanted: string): boolean {
     // whether they read as ten digits or as eleven with a leading 1.
     // The code may stand several groups back (+49 30 415 555 2671), so walk back through the
     // groups this one is joined to. One earlier number does not count: a complete US number
-    // (+1 and ten digits) that ended before this group.
+    // (+1 and ten digits) that ended at or before this group. What stands between its end
+    // and this group (another number of a contact list, a year) is not its business.
     let afterForeignCode = false;
     let between = "";
+    const earlierSizes: number[] = [];
     for (let back = first - 1; back >= 0; back -= 1) {
       const earlier = groups[back];
       const later = groups[back + 1];
@@ -184,8 +186,18 @@ export function wroteNumber(text: string, wanted: string): boolean {
         break;
       }
       between = earlier.digits + between;
+      earlierSizes.unshift(earlier.digits.length);
       if (hasPlus(cleaned, earlier.start)) {
-        afterForeignCode = !(between.startsWith("1") && between.length === 11);
+        let reach = 0;
+        let complete = false;
+        for (const size of earlierSizes) {
+          reach += size;
+          if (reach >= 11) {
+            complete = reach === 11;
+            break;
+          }
+        }
+        afterForeignCode = !(between.startsWith("1") && complete);
         break;
       }
     }

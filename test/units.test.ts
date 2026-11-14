@@ -760,6 +760,17 @@ describe("what a check of her own words accepts", () => {
     expect(wroteNumber("Phone +1415555-2672", wanted)).toBe(false);
   });
 
+  it("R1: reads a number further down a list that a complete +1 number began", () => {
+    const wanted = "+14155552671";
+    expect(wroteNumber("+1 212 555 0000\n650 555 0100\n415 555 2671", wanted)).toBe(true);
+    expect(wroteNumber("+1 212 555 0000 2026 415 555 2671", wanted)).toBe(true);
+    expect(wroteNumber("+49 30 415 555 2671", wanted)).toBe(false);
+    expect(wroteNumber("+49 1512 3456789", "+15123456789")).toBe(false);
+    // A reading that starts inside the +1 number itself is still refused.
+    expect(wroteNumber("+1 212 415 555 2671", wanted)).toBe(false);
+    expect(wroteNumber("+1 212 555 0000", "+12125550000")).toBe(true);
+  });
+
   it("finds the number in 900 generated texts, with other numbers on both sides", () => {
     const random = seededRandom(7);
     const pick = (n: number) => Math.floor(random() * n);
