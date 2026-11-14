@@ -130,14 +130,9 @@ function removeCards(text: string): string {
   }));
   const joined = (a: DigitGroup, b: DigitGroup) => CARD_GAP.test(text.slice(a.end, b.start));
 
-  let result = "";
-  let copied = 0;
-  let index = 0;
-  while (index < groups.length) {
-    const start = groups[index];
-    if (!start) {
-      break;
-    }
+  // The search for a card that starts at one group. It is a function so that the group
+  // after a card can be asked the same question, with the same rules.
+  const cardFrom = (index: number): { chainEnd: number; cardEnd: number } => {
     // How far the groups from here run on as one number.
     let chainEnd = index;
     for (let next = groups[chainEnd + 1]; next; next = groups[chainEnd + 1]) {
@@ -164,6 +159,18 @@ function removeCards(text: string): string {
         bestRank = rank;
       }
     }
+    return { chainEnd, cardEnd };
+  };
+
+  let result = "";
+  let copied = 0;
+  let index = 0;
+  while (index < groups.length) {
+    const start = groups[index];
+    if (!start) {
+      break;
+    }
+    const { chainEnd, cardEnd } = cardFrom(index);
     if (cardEnd === -1) {
       index += 1;
       continue;
@@ -178,9 +185,12 @@ function removeCards(text: string): string {
       .reduce((sum, group) => sum + group.digits.length, 0);
     const following = groups.slice(cardEnd + 1, chainEnd + 1).map((group) => group.digits.length);
     const phoneFollows = following[0] === 3 && following[1] === 3 && following[2] === 4;
+    // Four digits after an American Express card may be the start of the next card.
+    const cardFollows = after !== undefined && cardFrom(cardEnd + 1).cardEnd !== -1;
     const securityCode =
       after !== undefined &&
       cardEnd + 1 <= chainEnd &&
+      !cardFollows &&
       !phoneFollows &&
       after.digits.length === (cardLength === 15 ? 4 : 3);
     const lastRemoved = groups[securityCode ? cardEnd + 1 : cardEnd];
