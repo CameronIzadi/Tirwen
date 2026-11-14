@@ -16,13 +16,12 @@ const CARD_GAP =
   /^(?:[ \t\u00a0]{1,2}|[-\u2010-\u2015]|\.|[ \u00a0][-\u2010-\u2015][ \u00a0]|\r?\n)$/;
 
 /**
- * A date as it may stand after a card: a year, then a month and a day of one or two digits,
- * with dashes between them (the ASCII one or U+2010 to U+2015) or with dots.
+ * Digits that a dot or a dash, with no space, joins to more digits: the start of a date, an
+ * amount, a house-number range, a measurement. The dash is the ASCII one or U+2010 to U+2015.
  */
-const DATE_START =
-  /^\d{4}(?:[-\u2010-\u2015]\d{1,2}[-\u2010-\u2015]\d{1,2}|\.\d{1,2}\.\d{1,2})(?!\d)/;
-/** A decimal amount: digits, a dot and exactly two digits, with no further dot and digits. */
-const AMOUNT_START = /^\d+\.\d{2}(?!\d)(?!\.\d)/;
+const JOINED_ON = /^\d+[-.\u2010-\u2015]\d/;
+/** The one exception: after the dash stands an expiry, as in 123-12/29 or 123-1/2029. */
+const EXPIRY_JOINED_ON = /^\d+[-\u2010-\u2015]\d{1,2}\/(?:\d{2}|\d{4})(?!\d)/;
 
 /** Card lengths, most usual first: 16 for most cards, 15 for Amex, then the rarer ones. */
 const USUAL_LENGTHS = [16, 15, 19, 14, 13, 18, 17];
@@ -199,10 +198,10 @@ function removeCards(text: string): string {
       following[0] === 3 && ((following[1] === 3 && following[2] === 4) || following[1] === 7);
     // Four digits after an American Express card may be the start of the next card.
     const cardFollows = after !== undefined && cardFrom(cardEnd + 1).cardEnd !== -1;
-    // Digits that begin a date (2026-11-14) or a decimal amount (123.45) are not a code. One
-    // dash or dot after them is not enough to say so: "123-12/29" is a code and an expiry.
+    // Digits that run on into more digits (2026-11-14, 123.45, 123-125 Main St) are not a
+    // code, unless what they run on into is the card's expiry ("123-12/29").
     const fromAfter = after === undefined ? "" : text.slice(after.start);
-    const dateOrAmountFollows = DATE_START.test(fromAfter) || AMOUNT_START.test(fromAfter);
+    const dateOrAmountFollows = JOINED_ON.test(fromAfter) && !EXPIRY_JOINED_ON.test(fromAfter);
     const securityCode =
       after !== undefined &&
       cardEnd + 1 <= chainEnd &&

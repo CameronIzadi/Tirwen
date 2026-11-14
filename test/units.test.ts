@@ -318,6 +318,7 @@ describe("removing what must not be stored", () => {
       after: new Map<number, number>(),
       second: 0,
       codes: 0,
+      lines: 0,
     };
 
     for (let n = 0; n < 600; n += 1) {
@@ -349,7 +350,14 @@ describe("removing what must not be stored", () => {
         expected += expiry;
         used.codes += 1;
       } else {
-        const tail = (after[which] as () => string)();
+        let tail = (after[which] as () => string)();
+        // Half the texts that would end at the card go on with ordinary text on the next
+        // line: a range of house numbers, or a measurement.
+        if (tail === "" && pick(2) === 0) {
+          const [x, y] = [100 + pick(900), 100 + pick(900)];
+          tail = pick(2) === 0 ? `\n${x}-${y} Main St` : `\n${x}.${y} MHz`;
+          used.lines += 1;
+        }
         text += tail;
         expected += tail;
       }
@@ -369,6 +377,7 @@ describe("removing what must not be stored", () => {
     }
     expect(used.second).toBeGreaterThan(80);
     expect(used.codes).toBeGreaterThan(80);
+    expect(used.lines).toBeGreaterThan(15);
     console.log(`card texts, second generated test: ${distinct.size} distinct layouts`);
     expect(distinct.size).toBeGreaterThan(CARD_TWO_MIN);
   });
@@ -525,6 +534,31 @@ describe("removing what must not be stored", () => {
         "Card [card number removed]",
       );
     }
+  });
+
+  it("S2: leaves ordinary text that starts with digits on the line after a card", () => {
+    expect(redactInbound("Card 4111 1111 1111 1111\n123-125 Main St")).toBe(
+      "Card [card number removed]\n123-125 Main St",
+    );
+    expect(redactInbound("Card 4111 1111 1111 1111\n123.456 MHz")).toBe(
+      "Card [card number removed]\n123.456 MHz",
+    );
+    // A code with its expiry joined on still goes, with two or four digits for the year.
+    expect(redactInbound("Card 4111 1111 1111 1111 123-12/29")).toBe(
+      "Card [card number removed]-12/29",
+    );
+    expect(redactInbound("Card 3782 822463 10005 1234-12/29")).toBe(
+      "Card [card number removed]-12/29",
+    );
+    expect(redactInbound("Card 4111 1111 1111 1111 123-1/2029")).toBe(
+      "Card [card number removed]-1/2029",
+    );
+    expect(redactInbound("Card 3782 822463 10005 2026-11-14")).toBe(
+      "Card [card number removed] 2026-11-14",
+    );
+    expect(redactInbound("Card 4111 1111 1111 1111 123.45$")).toBe(
+      "Card [card number removed] 123.45$",
+    );
   });
 
   it("scrubs a date of birth in the forms an office would write or read back", () => {
