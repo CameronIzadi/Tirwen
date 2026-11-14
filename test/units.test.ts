@@ -931,6 +931,15 @@ describe("what a check of her own words accepts", () => {
     expect(wroteNumber("Phone +1415555.2671", wanted)).toBe(true);
   });
 
+  it("T4: drops a bracketed zero only after a country code with its plus sign", () => {
+    expect(wroteNumber("415(0)5552671", "+14155552671")).toBe(false);
+    expect(wroteNumber("415 (0) 555 2671", "+14155552671")).toBe(false);
+    expect(wroteNumber("+44 (0)20 7946 0958", "+442079460958")).toBe(true);
+    expect(wroteNumber("+44 (0) 20 7946 0958", "+442079460958")).toBe(true);
+    expect(wroteNumber("+44(0)20 7946 0958", "+442079460958")).toBe(true);
+    expect(wroteNumber("+49 (0) 30 12345678", "+493012345678")).toBe(true);
+  });
+
   it("finds the number in 900 generated texts, with other numbers on both sides", () => {
     const random = seededRandom(7);
     const pick = (n: number) => Math.floor(random() * n);
