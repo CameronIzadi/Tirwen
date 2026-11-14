@@ -353,6 +353,7 @@ describe("removing what must not be stored", () => {
       codes: 0,
       lines: 0,
       redrawn: 0,
+      nudged: 0,
       nineteen: 0,
       paired: 0,
     };
@@ -382,6 +383,7 @@ describe("removing what must not be stored", () => {
         last = { name: other.name, layout: other.layouts[0] as number[], card: second };
       }
       const which = pick(after.length + codeJoints.length);
+      let tailText = "";
       if (which >= after.length) {
         // A security code and an expiry: "123 12/29" or "123-12/29", four digits for Amex.
         const size = lastLength === 15 ? 4 : 3;
@@ -400,19 +402,32 @@ describe("removing what must not be stored", () => {
           used.lines += 1;
         }
         // A tail whose first digits would make the card a longer card is not ordinary text
-        // after a card. Those are tried on their own further down.
-        while (makesLongerCard(last.name, last.layout, last.card, firstDigits(tail))) {
+        // after a card: those digits go with it. Such tails are tried on their own further
+        // down. A phone number written 3-3-4 needs no such care, it is always left whole.
+        while (
+          !/^ \d{3} \d{3} \d{4}$/.test(tail) &&
+          makesLongerCard(last.name, last.layout, last.card, firstDigits(tail))
+        ) {
           tail = tail.replace(/\d/, (digit) => String((Number(digit) + 1) % 10));
+          used.nudged += 1;
         }
+        tailText = tail;
         text += tail;
         expected += tail;
       }
 
-      // A text in which a card starts inside one of the cards and runs on is another case
-      // (the removal runs on too), so another text is drawn in its place.
+      // A text in which a card as usual as the first starts inside one of the cards and
+      // runs on is another case (the removal runs on too), so another text is drawn in its
+      // place. Only two kinds of text can need it: two cards side by side, where the end of
+      // one and the start of the next read as a card, and a card with four digits (a year)
+      // straight after it, which can stand as the last group of a card.
+      // No other kind of text is drawn again: if one needed it, the exact check below would
+      // fail and say so.
+      const couldRunOn = secondWritten !== "" || /^[ \n]\d{4}(?!\d)/.test(tailText);
       if (
-        runsOn(text, written, layout[0] ?? 0) ||
-        (secondWritten !== "" && runsOn(text, secondWritten, last.layout[0] ?? 0))
+        couldRunOn &&
+        (runsOn(text, written, layout[0] ?? 0) ||
+          (secondWritten !== "" && runsOn(text, secondWritten, last.layout[0] ?? 0)))
       ) {
         used.redrawn += 1;
         n -= 1;
@@ -426,6 +441,10 @@ describe("removing what must not be stored", () => {
       expect(redactInbound(text), JSON.stringify(text)).toBe(expected);
     }
     expect(used.redrawn).toBeLessThan(120);
+    expect(used.nudged).toBeLessThan(40);
+    console.log(
+      `card texts, second generated test: ${used.redrawn} texts drawn again, ${used.nudged} tails nudged`,
+    );
 
     // A sixteen-digit Visa number with three more digits that make it a valid nineteen-digit
     // one, and then a dot or the rest of a phone number. All nineteen digits go.
