@@ -5,6 +5,13 @@ export interface OpenAIModelOptions {
   /** Defaults to https://api.openai.com/v1 */
   baseUrl?: string;
   timeoutMs?: number;
+  /**
+   * The most tokens one response may produce. OpenAI counts reasoning tokens against it as
+   * well as what the model writes. Left out, the API's own limit applies.
+   */
+  maxOutputTokens?: number;
+  /** What requests are sent with. Tests pass their own, so nothing reaches the network. */
+  fetch?: typeof fetch;
 }
 
 type InputItem =
@@ -26,6 +33,9 @@ interface ResponsesOutputItem {
  * NOT YET RUN AGAINST THE LIVE API. No API key was available when this was written
  * (2026-11-13). The request and response shapes follow the published Responses API.
  * Check them with a real key before relying on this file.
+ *
+ * The effort and output cap parameters (`reasoning.effort`, `max_output_tokens`) and the
+ * `incomplete` status follow OpenAI's reference as read on 2026-11-14.
  */
 export class OpenAIModel implements ModelClient {
   private readonly baseUrl: string;
@@ -37,7 +47,9 @@ export class OpenAIModel implements ModelClient {
   }
 
   async respond(request: ModelRequest): Promise<ModelResponse> {
-    const response = await fetch(`${this.baseUrl}/responses`, {
+    // Looked up at call time, so a test that replaces the global one is honoured.
+    const send = this.options.fetch ?? globalThis.fetch;
+    const response = await send(`${this.baseUrl}/responses`, {
       method: "POST",
       headers: {
         authorization: `Bearer ${this.options.apiKey}`,
@@ -55,6 +67,12 @@ export class OpenAIModel implements ModelClient {
         })),
         // Conversations are kept in our own database, word for word. Nothing is stored upstream.
         store: false,
+        // Each is sent only when set, so that leaving one out means the API's default.
+        // No temperature is sent: the models reject it while reasoning is on.
+        ...(request.effort ? { reasoning: { effort: request.effort } } : {}),
+        ...(this.options.maxOutputTokens !== undefined
+          ? { max_output_tokens: this.options.maxOutputTokens }
+          : {}),
       }),
       signal: AbortSignal.timeout(this.timeoutMs),
     });
@@ -62,9 +80,27 @@ export class OpenAIModel implements ModelClient {
       throw new Error(`the model request failed with status ${response.status}`);
     }
     const data = (await response.json()) as {
+      status?: unknown;
+      incomplete_details?: { reason?: unknown } | null;
       output?: ResponsesOutputItem[];
       usage?: { input_tokens?: number; output_tokens?: number };
     };
+    if (data.status === "incomplete") {
+      // A response that was cut off comes back with HTTP 200. It can hold half a tool call,
+      // so none of it is used: the run fails and the event is tried again.
+      const reason = data.incomplete_details?.reason;
+      if (reason === "max_output_tokens") {
+        throw new Error(
+          "the model's response was cut off (max_output_tokens). Raise MODEL_MAX_OUTPUT_TOKENS if this keeps happening",
+        );
+      }
+      // Only a reason from OpenAI's documented list is repeated. Anything else is their text.
+      const known =
+        reason === "content_filter" || reason === "max_messages" || reason === "steered";
+      throw new Error(
+        `the model's response was incomplete (${known ? reason : "no known reason"})`,
+      );
+    }
 
     const toolCalls: ToolCall[] = [];
     const texts: string[] = [];

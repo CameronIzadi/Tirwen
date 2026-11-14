@@ -21,11 +21,20 @@ export type ModelMessage =
   | { role: "assistant_tool_calls"; calls: ToolCall[] }
   | { role: "tool"; callId: string; content: string };
 
+/**
+ * How hard the model is asked to think before it answers. These are the values OpenAI's
+ * Responses API reference lists. A given model accepts only some of them (see the table in
+ * src/config.ts).
+ */
+export type ReasoningEffort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+
 export interface ModelRequest {
   model: string;
   system: string;
   messages: ModelMessage[];
   tools: ToolSpec[];
+  /** Left out, the provider's own default applies. */
+  effort?: ReasoningEffort | undefined;
 }
 
 export interface ModelResponse {

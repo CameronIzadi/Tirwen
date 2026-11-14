@@ -27,7 +27,7 @@ export interface Overrides {
   vault?: Vault;
   /** "manual" holds events until the test calls queue.drain(). */
   inlineQueueMode?: "immediate" | "manual";
-  /** What the Linq adapter sends its requests with. Tests pass their own, so nothing reaches the network. */
+  /** What the Linq adapter and the OpenAI client send their requests with. Tests pass their own, so nothing reaches the network. */
   fetch?: typeof fetch;
 }
 
@@ -109,7 +109,12 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
   const model: ModelClient =
     overrides.model ??
     (config.OPENAI_API_KEY
-      ? new OpenAIModel({ apiKey: config.OPENAI_API_KEY, baseUrl: config.OPENAI_BASE_URL })
+      ? new OpenAIModel({
+          apiKey: config.OPENAI_API_KEY,
+          baseUrl: config.OPENAI_BASE_URL,
+          maxOutputTokens: config.MODEL_MAX_OUTPUT_TOKENS,
+          ...(overrides.fetch ? { fetch: overrides.fetch } : {}),
+        })
       : new DemoModel());
 
   const outbox = new Outbox({ db, adapters, vault, clock });
@@ -124,6 +129,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     db,
     model,
     models: { main: config.MODEL_MAIN, routine: config.MODEL_ROUTINE },
+    efforts: { main: config.MODEL_MAIN_EFFORT, routine: config.MODEL_ROUTINE_EFFORT },
     outbox,
     approvals,
     clock,

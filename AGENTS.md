@@ -1,6 +1,6 @@
 # Working in this repository
 
-Metis is an always-on agent that a customer texts. It books appointments by phoning businesses, finds things to buy and remembers what she likes. This repository is the starting framework: the runtime and its safety rules work and are tested, and no outside provider is connected yet.
+Metis is an always-on agent that a customer texts. It books appointments by phoning businesses, finds things to buy and remembers what she likes. This repository is the starting framework: the runtime and its safety rules work and are tested. Texting has a Linq adapter that has not met the live service yet. Voice, email and payments are stand-ins.
 
 Read `README.md` for the layout and the known limits, and `docs/architecture.md` for how the pieces fit.
 
@@ -15,7 +15,7 @@ npm run lint:fix     # format and apply safe lint fixes
 npm run db:generate  # write a new SQL migration after changing src/db/schema.ts
 ```
 
-Node 20.19 or later. Tests need no services: each test file starts its own in-process Postgres (PGlite).
+Node 20.19 or later. Tests need no services: each test file starts its own in-process Postgres (PGlite). Set `TEST_DATABASE_URL` to an admin connection string to run the same tests on a real Postgres server instead. `test/postgres.test.ts` runs only then (see the README).
 
 ## Rules that must keep holding
 
@@ -37,15 +37,17 @@ Each rule has tests. If you change the code behind a rule, the tests for it must
 - **Deciding for a customer.** A transaction that reads her earlier actions and then writes a new one takes `lockCustomer` first, so two requests that arrive together take turns. `propose` and the approval tap do this.
 - **Two writes that must both happen** go in one transaction: an outcome and its notice, an approval and the text that carries it, a dropped event and its apology. Housekeeping sends whatever was written down and not sent.
 - **New tool.** Add it in `src/agent/tools.ts` with a zod schema, the kinds of run that may use it, and a handler. A tool that reaches outside (a call, a payment, an email) must go through `propose` and `carryOut`, so that policy decides and the outbox records. Add a test that a run started by outside content is not offered it.
-- **New provider.** Implement the interface in `src/channels/types.ts`. Throw `DefiniteFailure` only when the provider clearly refused and nothing went out. Any other error means "unknown". Set `idempotent` to true only if the provider documents that it sends once per key. Its webhook route must check the provider's signature before it calls `router.ingestExternal`.
+- **New provider.** Implement the interface in `src/channels/types.ts`. Throw `DefiniteFailure` only when the provider clearly refused and nothing went out. Any other error means "unknown". Set `idempotent` to true only if the provider documents that it sends once per key. Its webhook route must check the provider's signature before it calls `router.ingestExternal`: over the raw bytes, in constant time, with the provider's limit on the timestamp's age, and with nothing from the body read, logged or stored first. Use the provider's id for the message as the event's `externalId`, so that a repeat delivery is dropped. `src/channels/linq.ts` and its route in `src/http/app.ts` are the pattern to follow.
+- **Settings.** Every setting goes through `src/config.ts` and `.env.example`. An error about a setting names the setting and never prints its value. A provider's settings are all given or none: half a connection is refused at start. Only `src/server.ts` and `src/db/migrate.ts` read `.env`. Tests build their settings by hand.
+- **No test reaches the network or a paid API.** A provider's tests pass their own `fetch`. Never call the OpenAI API from a test, a script or the demo.
 - **Schema change.** Never edit a migration that has been committed: add a new one. Edit `src/db/schema.ts` and run `npm run db:generate`. Then, in a new hand-written migration, add the table's grants and row-security policy as `drizzle/0001_row_security.sql` does. A new column that a run must update needs its own `GRANT UPDATE (column)`. A new link to another table needs a foreign key on `(customer_id, that id)`. A table with customer data and no policy fails `test/architecture.test.ts`.
 - **Text she receives that code writes** (notices, approval texts, the give-up apology) is fixed wording in the code, not model output. Keep it that way.
 - **Reading numbers out of text** (`redactInbound` in `src/secrets/redact.ts`, `wroteNumber` in `src/agent/policy.ts`) went wrong in four reviews running. Change either one only together with its generated tests in `test/units.test.ts`, and have another model probe the result with inputs of its own.
 - **Source files stay plain ASCII.** Write an unusual character as an escape (`\u00a0`), so that it can be seen and no tool can misread it.
 - **Imports** use the `.js` ending, because the project compiles to ES modules for Node.
 - **Comments** say why, in plain words. Do not describe what the next line does.
-- **Say what was not run.** Two files are typed against their SDKs and have never met the real service: `src/agent/models/openai.ts` and `src/workflows/inngest.ts`. Keep that notice until someone runs them, then remove it.
+- **Say what was not run.** Two files are written from published documentation and have never met the real service: `src/agent/models/openai.ts` and `src/channels/linq.ts`. Each says so at its top. Keep that notice until someone runs the file against the live service, then remove it. `src/workflows/inngest.ts` has run on Inngest's local dev server and not on Inngest's cloud, and says so. A real Postgres server has run the migrations and the tests on one machine, and no hosted one has.
 
 ## What is not built
 
-Texting, voice, email and payment providers. Webhook routes and their signature checks. Product search. Looking up a business's phone number. Watches that poll. The timer behind upkeep reminders. Standing permissions on the approval page. A secure page for her health details. The hosted Postgres path has not been run: only PGlite has.
+Voice, email and payment providers, and their webhook routes with signature checks. Anything that acts on Linq's `message.failed` webhook. Product search. Looking up a business's phone number. Watches that poll. The timer behind upkeep reminders. Standing permissions on the approval page. A secure page for her health details. A hosted Postgres has not been run: PGlite and one local PostgreSQL server have.

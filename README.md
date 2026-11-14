@@ -2,7 +2,7 @@
 
 An always-on agent that a customer texts. It books appointments by phoning the business, finds things to buy and shows them in the thread, and remembers what she likes.
 
-This repository is the starting framework. The runtime and its safety rules work and are tested. No outside provider is connected yet, so nothing here can text, call or charge anyone.
+This repository is the starting framework. The runtime and its safety rules work and are tested. One outside provider has an adapter: texting through Linq, written from Linq's published documentation and not yet run against the live service. Voice, email and payments are still stand-ins. With no settings at all, every provider is a stand-in and nothing here can text, call or charge anyone.
 
 ## Try it
 
@@ -27,6 +27,8 @@ curl -X POST localhost:3000/dev/call-ended -H "content-type: application/json" \
   -d '{"callId":"<callId from the outbox>","result":"booked","summary":"Booked. Thursday at 5:30."}'
 ```
 
+`/dev/text` exists only while texting is the stand-in. Once Linq is connected, nobody can pose as a customer through this server (see "Texting through Linq").
+
 `npm run check` runs the typecheck, the linter and the tests.
 
 ## How it works
@@ -46,7 +48,7 @@ text / call result / timer
       \    /
      outbox          records the action with one key, then sends it once
         |
-  texting / voice    behind interfaces; stand-ins for now
+  texting / voice    behind interfaces; Linq for texting once its settings are given, stand-ins otherwise
 
   housekeeping       every minute: finishes or reports whatever a crash left half done
 ```
@@ -55,21 +57,21 @@ Three things stop and send her a link: anything that costs money, her health det
 
 ## Layout
 
-| Path              | What is in it                                                                                       |
-| ----------------- | --------------------------------------------------------------------------------------------------- |
-| `src/db/`         | Tables (`schema.ts`), the database handle, and `scope.ts`, which limits a run to one customer       |
-| `drizzle/`        | SQL migrations. `0001_row_security.sql` is hand-written: the role, grants, policies and checks      |
-| `src/events/`     | Event shapes and the router                                                                         |
-| `src/agent/`      | The run loop, the context builder, tools, policy, and the model interface with its implementations  |
-| `src/actions/`    | The action record (outbox)                                                                          |
-| `src/approvals/`  | Approval links and the page she taps                                                                |
-| `src/channels/`   | Interfaces for texting and voice, stand-ins, and the call brief with its fixed opening line         |
-| `src/secrets/`    | The vault that seals secrets, and the filter that removes card numbers and links from incoming text |
-| `src/workflows/`  | The queue: in-process for local work, Inngest for production                                        |
-| `src/http/`       | The web server: health, approval pages, development endpoints                                       |
-| `src/app.ts`      | Puts the pieces together                                                                            |
-| `test/`           | One file per rule or part. No services needed                                                       |
-| `scripts/demo.ts` | The local walk-through                                                                              |
+| Path              | What is in it                                                                                                 |
+| ----------------- | ------------------------------------------------------------------------------------------------------------- |
+| `src/db/`         | Tables (`schema.ts`), the database handle, and `scope.ts`, which limits a run to one customer                 |
+| `drizzle/`        | SQL migrations. `0001_row_security.sql` is hand-written: the role, grants, policies and checks                |
+| `src/events/`     | Event shapes and the router                                                                                   |
+| `src/agent/`      | The run loop, the context builder, tools, policy, and the model interface with its implementations            |
+| `src/actions/`    | The action record (outbox)                                                                                    |
+| `src/approvals/`  | Approval links and the page she taps                                                                          |
+| `src/channels/`   | Interfaces for texting and voice, stand-ins, the Linq adapter, and the call brief with its fixed opening line |
+| `src/secrets/`    | The vault that seals secrets, and the filter that removes card numbers and links from incoming text           |
+| `src/workflows/`  | The queue: in-process for local work, Inngest for production                                                  |
+| `src/http/`       | The web server: health, approval pages, Linq's signed webhook, development endpoints                          |
+| `src/app.ts`      | Puts the pieces together                                                                                      |
+| `test/`           | One file per rule or part. No services needed. `postgres.test.ts` runs only against a real server             |
+| `scripts/demo.ts` | The local walk-through                                                                                        |
 
 ## The rules, and where they are enforced
 
@@ -89,6 +91,8 @@ Three things stop and send her a link: anything that costs money, her health det
 | Every call opens with a fixed line that says it is an AI                                                                                                                                                                                | `src/channels/voice-brief.ts`                                                                               | `units`, `booking`                         |
 | One run holds an event at a time. A run that was replaced cannot write                                                                                                                                                                  | `src/db/scope.ts`, `src/agent/runner.ts`                                                                    | `runner`                                   |
 | An event that cannot be handled is retried three times, then given up on, and she is told                                                                                                                                               | `src/agent/runner.ts`, `src/events/router.ts`                                                               | `runner`, `router`, `booking`              |
+| A text from outside is taken in only if it carries Linq's signature over the exact bytes received, made within five minutes. A repeat of the same message is stored once                                                                | `verifyLinqSignature` and `readLinqEvent` in `src/channels/linq.ts`, the route in `src/http/app.ts`         | `linq`                                     |
+| A send through Linq is recorded as failed only when Linq itself refused it. A timeout, a broken connection or an answer that is not clearly Linq's is recorded as unknown and not sent again                                            | `LinqMessaging` in `src/channels/linq.ts`, `src/actions/outbox.ts`                                          | `linq`                                     |
 | A run cannot flood her: at most 3 texts (approval texts included), 2 approval links, 12 tool calls by the model and 6 model turns. After a text that could not be confirmed, the run sends no more and starts no more calls or payments | `src/agent/tools.ts`, `src/agent/runner.ts`                                                                 | `runner`, `approvals`                      |
 
 ## Known limits
@@ -108,12 +112,25 @@ These are true of the design as it stands. Each is a decision to revisit, not a 
 - **An approved action that has waited six hours without being sent is not sent,** whatever tries to send it. She is told and can ask again. A text to her that waited that long is dropped, and a run within a day of that is shown it.
 - **Besides the three texts a run may send, code sends one fixed notice for each call or payment that failed or could not be confirmed.** If a notice cannot be confirmed either, the run sends no more texts and starts no more calls or payments, since it could not tell her how they went.
 - **The run role is entered with `SET ROLE` on the owner's connection.** It guards against coding mistakes. It is not a defence against injected SQL, and Metis never runs SQL the model wrote. A hosted deployment should give runs their own database login.
-- **Nothing checks that an incoming event is genuine yet.** The router trusts the sender's number it is handed. Each provider's webhook route must check the provider's signature first, and none exists yet.
+- **The router trusts the sender's number it is handed.** It is each webhook route that checks an event is genuine. Linq's route checks Linq's signature before it calls the router. No voice or email route exists yet, and the development endpoints check nothing, which is why they exist only outside production, where the server listens on this machine only.
+- **A text that Linq accepted and later failed to deliver stays recorded as sent.** Linq answers a send with "accepted", and reports a later failure through a `message.failed` webhook. That webhook is acknowledged and logged with the message's id and Linq's code. Nothing acts on it yet, so she is not told and the text is not sent again.
+- **With the in-process queue, Linq's webhook is answered only after the run has finished.** That can take longer than the 10 seconds Linq waits. Linq then delivers the event again and is told it is a duplicate. With Inngest the webhook answers as soon as the event is stored and queued.
+- **Some incoming messages are acknowledged and not acted on:** a message in a group thread, one from an email address instead of a phone number, one to another line on the same Linq account, one that has no text and no attachment, and one that Linq recovered late and that was sent more than 15 minutes ago. She gets no answer to these, and the only trace is that nothing was stored.
+- **A text from Linq that cannot be read is answered with an error,** so that Linq tries again for its 30 minutes and the failure shows on Linq's side. If it still cannot be read after that, the message is lost and the only trace is a log line.
+- **A message that is only an attachment is stored with the words "[attachment, no text]",** which code writes. Attachment addresses are stored as Linq hands them over, and Linq's may stop working after a time. RCS messages are recorded as `sms`, because the list of channels has no RCS. Linq picks the protocol for each reply itself.
+- **Metis keeps no list of who has asked not to be texted.** After STOP, Linq refuses every send to that number, and the refusal is recorded as a failed send.
+- **Linq's idempotency key is documented without a lifetime.** Linq says a repeated key returns the first answer instead of sending again. How long it remembers a key is not documented, and nothing here relies on it: an unknown outcome is never sent again.
+- **Linq refuses a link in the first message of a new chat.** She always texts first, so the chat should exist before any approval link is sent. This has not been tried against the live service.
+- **If the development server is put behind a tunnel so that Linq can reach it, `/dev/call-ended` and `/dev/outbox` are reachable through the tunnel as well.** `/dev/outbox` shows call briefs. Tunnel only `/webhooks/linq`, or use a deployment in production mode.
+- **Inngest runs one event at a time for each customer, but not always in the order they arrived.** On the local dev server, three texts sent within a fifth of a second ran second, third, first, and a text that arrived while an earlier one was waiting for its retry ran before it. Texts a second apart ran in order. A message is stored when its run starts, so a later text can be handled without the earlier one in view.
 - **The opening line of a call is handed to the voice provider as a fixed field.** Whether the provider speaks it word for word can only be tested with a real provider.
 - **A business's phone number must come from her own message.** A lookup of a business's number is not built.
 - **A re-run of an event asks the model again.** Actions are keyed by their position in the run (the first reply, the first call). If the second run takes a different path, the stored action wins and nothing is sent twice, but the model's second answer may not match what was already sent. Notes and tasks have no keys, so a re-run can write one twice.
 - **There is no record of an appointment as such.** The result of a call is the call's stored outcome and a text to her.
-- **Taking turns for one customer relies on a database lock that only a real Postgres server exercises.** The tests run on an in-process Postgres with one connection, so two truly simultaneous requests have never been run against each other.
+- **Taking turns for one customer relies on a database lock that only a real Postgres server exercises.** The everyday tests run on an in-process Postgres with one connection. On a real server (see "Running the tests on a real Postgres server") the lock itself was shown to work: two simultaneous transactions for one customer take turns, and six simultaneous workers give one run of an event. Two simultaneous requests for a call, two simultaneous taps and two simultaneous claims of an action have still never been run against each other.
+- **`npm run db:migrate` must be run from one place at a time.** The role `metis_app` belongs to the whole database server. Two migrations that start together on a brand-new server can collide while creating it. The one that loses fails as a whole and can be run again.
+- **The role `metis_app` must be created by the same database user that runs the migrations.** If another user created it first, `GRANT metis_app TO CURRENT_USER` in `drizzle/0001_row_security.sql` is refused and the migration fails as a whole. A superuser can then grant the role to the migrating user with the admin option.
+- **The owner connection sees every customer's rows because it owns the tables and row security is not forced.** It does not rely on being a superuser. Forcing row security, or tables owned by another role, would blind the router, the sweeps and the runner's claim.
 
 ## Migrations
 
@@ -121,14 +138,54 @@ The two files in `drizzle/` were edited in place while the framework was being w
 
 ## Settings
 
-See `.env.example`. With no settings, everything runs locally with stand-ins. Production needs `DATABASE_URL`, `METIS_VAULT_KEY` and `OPENAI_API_KEY`, and refuses to start without them. It also refuses to start on the stand-in providers, so production cannot start at all until a texting and a voice provider are connected.
+See `.env.example`. With no settings, everything runs locally with stand-ins.
+
+- **`.env` is read.** The server (`npm run dev`, `npm start`) and `npm run db:migrate` read `.env` from the repository's root when they start. A missing file is fine. A setting that is already in the environment wins over the file. The tests and `npm run demo` do not read it. The file is ignored by git.
+- **No setting's value is printed.** A setting that is missing or not valid is reported by its name only.
+- **Production** needs `DATABASE_URL`, `METIS_VAULT_KEY` and `OPENAI_API_KEY`, and refuses to start without them. With `QUEUE=inngest` it also needs `INNGEST_EVENT_KEY` and `INNGEST_SIGNING_KEY`. It refuses to start on a stand-in provider, and voice has no real provider yet, so production cannot start at all until one is connected.
+- **The model's effort and output cap are settings.** `MODEL_MAIN_EFFORT` (default `medium`) applies to a run started by her text and `MODEL_ROUTINE_EFFORT` (default `low`) to a run started by a call's result or a timer. An effort that the chosen model's page does not list is refused at start, naming the setting: `gpt-6.1-sol` takes `low` to `max`, and `gpt-6.1-terra` also takes `none`. A model that is not in that table cannot be checked. `MODEL_MAX_OUTPUT_TOKENS` (default 8,000) caps one model call, reasoning included. A response cut off by the cap is not used: the run fails and the event is tried again.
+- **Linq** is used for texting when `LINQ_API_KEY`, `LINQ_WEBHOOK_SECRET` and `LINQ_FROM_NUMBER` are all set. One or two of the three is refused at start, and so is a signing secret that is not in Linq's form.
+
+## Texting through Linq
+
+`src/channels/linq.ts` was written on 14 November 2026 from Linq's published Partner API v3 documentation and OpenAPI file. No Linq account or key existed, so it has never met the live service. Its tests use a stand-in for the network.
+
+- **Sending.** One request to `POST /v3/chats`, from our line to her number, with the action's key as `message.idempotency_key`. Nothing is retried. Linq's answer means "accepted", not "delivered".
+- **What a failed send is recorded as.** `failed` only when Linq itself refused: HTTP 400, 401, 403, 422 or 429 with Linq's own error body. Everything else is `unknown` and is not sent again: no answer within 55 seconds, a broken connection, any 5xx, a 404 or 409, one of the refusal statuses without Linq's error body, and a success answer with no message id.
+- **Receiving.** Register `<PUBLIC_BASE_URL>/webhooks/linq?version=2026-02-03` with Linq, subscribed to `message.received`. Linq returns a signing secret once: that is `LINQ_WEBHOOK_SECRET`. The route refuses a body over 1 MB, then checks the signature over the exact bytes received (HMAC-SHA256 by the Standard Webhooks scheme, compared in constant time, timestamp within five minutes either way), and only then reads the body and calls the router. An unsigned or wrongly signed request gets one fixed answer and reaches nothing.
+- **Repeats.** The event is stored under Linq's id for the message, so a retried or replayed delivery is dropped by the router's existing key.
+- **Posing as a customer.** `/dev/text` is not there when Linq is connected. A posed first text would otherwise make Metis send a real text to a stranger's number.
+
+## Running the tests on a real Postgres server
+
+`npm run check` needs no services. To run the same tests on a real server, point them at one with an admin connection string:
+
+```
+TEST_DATABASE_URL=postgres://user:password@127.0.0.1:5432/postgres npx vitest run
+```
+
+Each test file then makes a database of its own on that server, migrates it and drops it afterwards, and `test/postgres.test.ts` runs as well: it holds what only several real connections can show. The user needs the rights to create databases and roles. It does not need to be a superuser.
+
+On 14 November 2026 this was run on PostgreSQL 18.6 on Windows (the server binaries from the npm package `embedded-postgres`, kept outside this repository): `npm run db:migrate` twice, and the whole suite, both as a superuser and as an ordinary user with `CREATEDB` and `CREATEROLE`. Everything passed with no change to a migration. No hosted Postgres, connection pooler or TLS connection has been tried.
+
+## Running Inngest locally
+
+```
+npx inngest-cli@latest dev -u http://127.0.0.1:3000/api/inngest
+QUEUE=inngest npm run dev
+```
+
+No account is needed. Outside production the app talks to that local dev server, which checks no signatures. In production it talks to Inngest's cloud and every request must be signed, whatever `INNGEST_DEV` says in the environment.
+
+On 14 November 2026 this was run with inngest-cli 1.53.0: both functions registered, each event got one run, one customer's runs never overlapped while two customers' runs did, a run that kept failing was tried three times and then given up on with the fixed text to her, and housekeeping fired each minute. Inngest's cloud, with real keys and signed requests, has not been tried.
 
 ## What is not built or not yet run
 
-- **No providers.** Texting (Linq or Sendblue), voice (Retell AI or Vapi), email and payments each need an adapter behind the interfaces in `src/channels/types.ts`, plus a webhook route that checks the provider's signature.
+- **The Linq adapter has not met the live service.** `src/channels/linq.ts` and its webhook follow Linq's published documentation. No account or key was available when it was written.
+- **No other provider.** Voice (Retell AI or Vapi), email and payments each need an adapter behind the interfaces in `src/channels/types.ts`, plus a webhook route that checks the provider's signature.
 - **The OpenAI client has not met the live API.** `src/agent/models/openai.ts` follows the published Responses API. No key was available when it was written.
-- **The Inngest wiring has not been run.** `src/workflows/inngest.ts` type-checks against the SDK. The same runner is tested through the in-process queue.
-- **Hosted Postgres has not been run.** Every test uses PGlite, an in-process Postgres. The connection and migration path for a real server is written and untried.
+- **The Inngest wiring has run on the local dev server only.** Inngest's cloud, with real keys and signed requests, has not been tried.
+- **A real Postgres server has run the migrations and the tests, on one machine.** A hosted Postgres, a connection pooler and a TLS connection have not been tried.
 - **Not started:** product search, looking up a business's phone number, watches that poll for openings and prices, the timer that raises upkeep reminders, standing permissions on the approval page, and a secure page for her health details.
 
 ## Reviews

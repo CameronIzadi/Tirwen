@@ -118,6 +118,94 @@ describe("settings", () => {
   });
 });
 
+describe("model effort and output cap", () => {
+  it("defaults to medium for main runs, low for routine runs and a cap of 8000", () => {
+    const config = loadConfig(env({}));
+    expect(config.MODEL_MAIN_EFFORT).toBe("medium");
+    expect(config.MODEL_ROUTINE_EFFORT).toBe("low");
+    expect(config.MODEL_MAX_OUTPUT_TOKENS).toBe(8000);
+  });
+
+  it("refuses an effort the main model does not accept, naming the setting", () => {
+    for (const effort of ["none", "minimal"]) {
+      const said = whatItSays(() => loadConfig(env({ MODEL_MAIN_EFFORT: effort })));
+      expect(said).toContain(
+        "MODEL_MAIN_EFFORT: gpt-6.1-sol does not accept this effort. It accepts: low, medium, high, xhigh, max",
+      );
+      expect(said).not.toContain("MODEL_ROUTINE_EFFORT");
+    }
+  });
+
+  it("refuses an effort the routine model does not accept, naming the setting", () => {
+    const said = whatItSays(() => loadConfig(env({ MODEL_ROUTINE_EFFORT: "minimal" })));
+    expect(said).toContain(
+      "MODEL_ROUTINE_EFFORT: gpt-6.1-terra does not accept this effort. It accepts: none, low, medium, high, xhigh, max",
+    );
+    expect(said).not.toContain("MODEL_MAIN_EFFORT");
+  });
+
+  it("accepts every effort each default model lists", () => {
+    for (const effort of ["low", "medium", "high", "xhigh", "max"]) {
+      expect(loadConfig(env({ MODEL_MAIN_EFFORT: effort })).MODEL_MAIN_EFFORT).toBe(effort);
+    }
+    for (const effort of ["none", "low", "medium", "high", "xhigh", "max"]) {
+      expect(loadConfig(env({ MODEL_ROUTINE_EFFORT: effort })).MODEL_ROUTINE_EFFORT).toBe(effort);
+    }
+  });
+
+  it("checks by model, not by kind of run", () => {
+    const swapped = loadConfig(env({ MODEL_MAIN: "gpt-6.1-terra", MODEL_MAIN_EFFORT: "none" }));
+    expect(swapped.MODEL_MAIN_EFFORT).toBe("none");
+    const said = whatItSays(() =>
+      loadConfig(env({ MODEL_ROUTINE: "gpt-6.1-sol", MODEL_ROUTINE_EFFORT: "none" })),
+    );
+    expect(said).toContain("MODEL_ROUTINE_EFFORT: gpt-6.1-sol does not accept this effort");
+  });
+
+  it("lets a model it does not know through with any of the seven efforts", () => {
+    for (const model of ["some-other-model", "constructor", "toString", "GPT-6.1-SOL"]) {
+      for (const effort of ["none", "minimal", "low", "medium", "high", "xhigh", "max"]) {
+        const config = loadConfig(
+          env({
+            MODEL_MAIN: model,
+            MODEL_MAIN_EFFORT: effort,
+            MODEL_ROUTINE: model,
+            MODEL_ROUTINE_EFFORT: effort,
+          }),
+        );
+        expect(config.MODEL_MAIN_EFFORT).toBe(effort);
+        expect(config.MODEL_ROUTINE_EFFORT).toBe(effort);
+      }
+    }
+  });
+
+  it("refuses an effort outside the seven by name, for a known model and an unknown one", () => {
+    for (const name of ["MODEL_MAIN_EFFORT", "MODEL_ROUTINE_EFFORT"]) {
+      for (const value of [LOOKS_SECRET, "Medium", "medium ", "", "ultra"]) {
+        const unknown = { MODEL_MAIN: "some-other-model", MODEL_ROUTINE: "another" };
+        for (const models of [{}, unknown] as Record<string, string>[]) {
+          const said = whatItSays(() => loadConfig(env({ ...models, [name]: value })));
+          expect(said).toContain(`these settings are not valid: ${name}`);
+          expect(said).not.toContain(LOOKS_SECRET);
+          expect(said).not.toContain("ultra");
+        }
+      }
+    }
+  });
+
+  it("refuses a cap that is too small, too large or not a whole number, by name", () => {
+    for (const value of ["15", "128001", "abc", "0", "-8000", "16.5", "", LOOKS_SECRET]) {
+      const said = whatItSays(() => loadConfig(env({ MODEL_MAX_OUTPUT_TOKENS: value })));
+      expect(said).toContain("these settings are not valid: MODEL_MAX_OUTPUT_TOKENS");
+      expect(said).not.toContain(LOOKS_SECRET);
+    }
+    expect(loadConfig(env({ MODEL_MAX_OUTPUT_TOKENS: "16" })).MODEL_MAX_OUTPUT_TOKENS).toBe(16);
+    expect(loadConfig(env({ MODEL_MAX_OUTPUT_TOKENS: "128000" })).MODEL_MAX_OUTPUT_TOKENS).toBe(
+      128000,
+    );
+  });
+});
+
 describe("the .env file", () => {
   it("fills in what the environment does not have", () => {
     const path = settingsFile(

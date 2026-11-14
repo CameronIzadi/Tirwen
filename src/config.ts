@@ -2,7 +2,41 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
 import { z } from "zod";
+import type { ReasoningEffort } from "./agent/model.js";
 import { decodeLinqSecret, LINQ_DEFAULT_BASE_URL } from "./channels/linq.js";
+
+/** Every effort the Responses API reference lists. A given model accepts only some. */
+const REASONING_EFFORTS = [
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const satisfies readonly ReasoningEffort[];
+
+/**
+ * The efforts each model accepts, as OpenAI's model pages listed them on 2026-11-14.
+ * Checked at start, because what the API does with an effort a model does not accept is
+ * not documented for these two: it may refuse every request, or quietly use another.
+ *
+ * A model that is not here cannot be checked, so any of the seven efforts is let through
+ * for it and the API has the last word.
+ */
+export const MODEL_EFFORTS: Readonly<Record<string, readonly ReasoningEffort[]>> = {
+  // https://developers.openai.com/api/docs/models/gpt-6.1-sol
+  // The reasoning guide adds that it "does not support `none` or `minimal`".
+  "gpt-6.1-sol": ["low", "medium", "high", "xhigh", "max"],
+  // https://developers.openai.com/api/docs/models/gpt-6.1-terra
+  // The page's list leaves `minimal` out. No page says in words that it is refused.
+  "gpt-6.1-terra": ["none", "low", "medium", "high", "xhigh", "max"],
+};
+
+const MODEL_EFFORT_PAIRS = [
+  ["MODEL_MAIN", "MODEL_MAIN_EFFORT"],
+  ["MODEL_ROUTINE", "MODEL_ROUTINE_EFFORT"],
+] as const;
 
 const Env = z.object({
   METIS_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -19,6 +53,24 @@ const Env = z.object({
   OPENAI_BASE_URL: z.url().default("https://api.openai.com/v1"),
   MODEL_MAIN: z.string().default("gpt-6.1-sol"),
   MODEL_ROUTINE: z.string().default("gpt-6.1-terra"),
+  /** How hard the model thinks on a run started by her own text. */
+  MODEL_MAIN_EFFORT: z.enum(REASONING_EFFORTS).default("medium"),
+  /** How hard it thinks on a routine run: passing on a call's result or a timer's finding. */
+  MODEL_ROUTINE_EFFORT: z.enum(REASONING_EFFORTS).default("low"),
+  /**
+   * The most tokens one model call may produce. OpenAI counts the model's reasoning tokens
+   * against this cap as well as what it writes. A short tool-calling turn writes a few
+   * hundred tokens, and at the default efforts the reasoning should fit well inside 8,000.
+   *
+   * The cap bounds the cost of one call: at $10 per million output tokens for gpt-6.1-sol,
+   * 8,000 tokens is at most 8 cents, and a run makes at most 6 calls. OpenAI's guide
+   * suggests reserving 25,000 "when you start experimenting". This default is lower on
+   * purpose, because the owner has capped spending. The figure is a judgment, not a
+   * measured one: raise it if runs come back cut off.
+   *
+   * 16 is the least the API accepts, and 128,000 the most either default model can write.
+   */
+  MODEL_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(16).max(128_000).default(8000),
   APPROVAL_TTL_MINUTES: z.coerce.number().int().positive().default(30),
   /** Set to "inngest" to hand events to Inngest. Otherwise they run in this process. */
   QUEUE: z.enum(["inline", "inngest"]).default("inline"),
@@ -89,6 +141,17 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     throw new Error(`these settings are not valid: ${names.join(", ")}`);
   }
   const config = parsed.data;
+  for (const [modelSetting, effortSetting] of MODEL_EFFORT_PAIRS) {
+    const model = config[modelSetting];
+    // Object.hasOwn, so that a model named "constructor" is not found on the prototype.
+    const accepted = Object.hasOwn(MODEL_EFFORTS, model) ? MODEL_EFFORTS[model] : undefined;
+    if (accepted && !accepted.includes(config[effortSetting])) {
+      // The model's name is shown only because it is one of the names in the table above.
+      throw new Error(
+        `${effortSetting}: ${model} does not accept this effort. It accepts: ${accepted.join(", ")}`,
+      );
+    }
+  }
   const linqMissing = LINQ_TOGETHER.filter((name) => !config[name]);
   if (linqMissing.length > 0 && linqMissing.length < LINQ_TOGETHER.length) {
     // Half a connection is worse than none: texts would go out with no way in, or come in
