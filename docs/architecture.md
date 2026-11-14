@@ -1,6 +1,6 @@
 # Architecture
 
-This note explains how one event travels through Metis, what each part is responsible for, and what is still a stand-in. It describes the code as it stands on 13 November 2026.
+This note explains how one event travels through Metis, what each part is responsible for, and what is still a stand-in. It describes the code as it stands on 14 November 2026, after direct booking was added. `docs/booking.md` is the contract direct booking was built to.
 
 ## One event, start to finish
 
@@ -24,6 +24,48 @@ The model calls `add_business` with a name and perhaps a phone number. Code does
 This shows that she wrote the name and the number. It cannot show that the number belongs to that business, or that she asked for a call.
 
 A call's number is fixed when the call is recorded, and the call's row keeps the sealed details it gave out, so they can be removed from its report even if she changes them meanwhile. The outbox calls that number and no other, and refuses if the business's number on file has changed since. Changing a business's number also ends any approval to share health details with it.
+
+## A direct booking, start to finish
+
+Direct booking comes first. The phone call above is the fallback for a business she names that is not connected.
+
+1. **She asks.** The model calls `find_open_times` with the service, a stretch of time (at most two weeks, never the past) and, if she named one of her businesses, its id. The tool is offered only to a run her own text started.
+2. **Code looks.** It reads the directory of connected businesses and asks each one, through `BookingDesk` (`src/booking/desk.ts`), for its services and then for open times of the services whose names hold every word she asked for. This happens outside any transaction, with ten seconds per request. A business that fails or does not answer is skipped and noted on the run's record. Everything that comes back is cleaned (`src/booking/clean.ts`) and anything malformed is dropped.
+3. **Code chooses and writes.** The earliest times are taken, at most three per business and six in all (`src/booking/search.ts`). In one transaction, under the customer's lock, the older offers are retired, the new ones are stored, and the options text is recorded. Code writes that text from the rows it stores, one numbered line each (`src/booking/wording.ts`). The numbers carry on from her last list.
+4. **The text is sent** through the outbox, as one of the run's three texts. In the same step that marks it sent, each of its offers is marked as shown, with the place the text took among her messages, and its day starts. An offer whose text failed or could not be confirmed is never marked, so it can never be booked.
+5. **She answers,** and that starts a new run. The context shows the model her live offers with their ids.
+6. **The model calls `book_offer`** with one offer id. The tool accepts nothing else.
+7. **Code decides** (`decideBooking` in `src/agent/policy.ts`), inside the same `propose` transaction a call goes through. The offer must be hers, not retired, its text recorded as sent, not run out, and the message that started this run must have been stored after that text. A deposit is refused. Her name and number must be known. An earlier booking at the same business that is under way or unconfirmed blocks it or sends it to her tap, as a repeated call would. A cancellation fee sends it to her tap. Last, `readHerPick` reads the message that started the run, and it must pick the same offer.
+8. **The action is recorded** with a payload that code copied from the stored offer, as approved or as waiting for her tap. Its key is the event and the offer, so a re-run finds it.
+9. **The outbox sends it** (`makeBooking` in `src/actions/outbox.ts`). At send time it checks again that no deposit is due, the time has not passed, the business is still connected, and her name and number are there. It writes an `appointments` row before the request, so the platform is handed our own id. The business is given her name and number and nothing else.
+10. **The result.** In the step that marks the action sent, the appointment is marked booked, every offer of that list is retired, and the confirmation is recorded, then sent. If the platform refused, she is told the time has gone and that offer is retired. If the outcome is unknown, the appointment is kept as unknown, nothing is tried again, and she is told to check with the business. All three texts are fixed wording built from the stored booking.
+
+### How code knows she picked an offer
+
+`readHerPick` reads one message, the one that started the run, against the offers of one options text. It accepts:
+
+- the option's number as the whole message ("2", "#2", "option 2 please");
+- a plain yes as the whole message, when that text showed exactly one time;
+- a message made only of names and echoes: exactly one business named, by its name or its one short name; at most one person named; and every other word either one of nineteen joining words or a word from the very line she was shown for that offer.
+
+It never works out a time from her words. A time, a day or a price is let through only when that exact word or number is in the line for the offer her names already point at. A question mark anywhere, or any character outside plain letters, digits and a little punctuation, and the reader picks nothing. When it picks nothing, or something other than what the model named, she taps a link. That costs her a tap and never books what she did not choose.
+
+### What a booking shares with a call, and where it differs
+
+A booking is an action in the same record. `propose` and `carryOut` in `src/agent/tools.ts` were generalised to take what the decision is about as a `Subject`, so one key, one record before the send, sending only from `approved`, the customer's lock, the six-hour limit, the approval link and the housekeeping sweeps are the same code for both.
+
+| For a call                                                                           | For a booking                                                                               |
+| ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------- |
+| "The same place" is one of her businesses, or any with its number or name            | The same connected business                                                                 |
+| "Under way" includes a call placed in the last 30 minutes that has not reported back | A booking action that is approved or being sent. A calendar answers at once                 |
+| The page names the number to be called                                               | The page names the place, service, person, time, price and any fee                          |
+| The tap checks the fingerprint and that the number has not changed                   | The tap checks the fingerprint and that the time has not passed                             |
+| The result arrives later as a `call.ended` event                                     | The result is the adapter's answer, and code texts her at once                              |
+| A failure says no call was placed                                                    | A refusal by the platform says the time has gone. Any other failure says nothing was booked |
+
+### The directory of connected businesses
+
+`connected_businesses` is the one table that is not a customer's. It has no customer id and is the same for every run. The run role may read it and nothing else: it has no right to write, and row security is on with a policy for reading alone, so a write is refused twice over. `test/architecture.test.ts` keeps a short list of shared tables and fails if a write is ever granted on one. `Directory` (`src/booking/directory.ts`) writes it as the owner role and is not reachable from a tool. Platform credentials are sealed by the vault when a business is connected and opened by the desk at the moment of each request.
 
 ## What happened before
 
@@ -95,6 +137,7 @@ Housekeeping (`Metis.housekeeping` in `src/app.ts`) runs every minute and calls 
 | Model                           | `ScriptedModel` in tests, `DemoModel` locally     | `OpenAIModel`, once it has been run with a key                                              |
 | Queue                           | `InlineQueue`                                     | Inngest                                                                                     |
 | Database                        | PGlite, in process                                | Supabase Postgres                                                                           |
+| Booking platforms               | `FakeBooking`, a calendar held in memory          | One adapter per platform behind `BookingAdapter`. Which platform comes first is not decided |
 | Payments, email, product search | Not started                                       | Stripe's Link Agent Wallet, AgentMail or Resend, Shopify's catalog tools are the candidates |
 
 ## Choices made here that someone should confirm
@@ -113,5 +156,16 @@ Housekeeping (`Metis.housekeeping` in `src/app.ts`) runs every minute and calls 
 - **A run that writes nothing for ten minutes can be replaced.**
 - **A provider gets 60 seconds to answer a request.** After that the outcome is unknown.
 - **Approval links last 30 minutes,** counted from when their text is sent.
+- **Only the message that started the run can pick an offer.** The contract says her messages since the options text. One message is narrower: an old pick cannot outlive a change of mind. The cost is a tap when a booking could not go ahead in the run her pick started, for example while Metis did not know her name.
+- **A pick by names needs the rest of the message to be joining words or words from the line she was shown.** The contract says the business's name as whole words. Read that widely and "not Luna" or "is Luna any good" would count as a pick.
+- **A business may have one short name on file** ("Luna" for "Luna Salon"), set by us when it is connected, and it counts as the business's name.
+- **A newer list retires all older offers when it is recorded,** whatever becomes of its text. A confirmed booking retires the rest of its list. A refusal by the platform retires that one offer.
+- **Option numbers carry on from her last list for two days.**
+- **A time that needs a deposit is shown and marked,** not hidden.
+- **The confirmation and the notices for a booking are outside the run's three texts,** like the notices for a call. The options text is inside them.
+- **For a booking, "the same place" is the same connected business, and "the same slot" is the same business, person and start.**
+- **One of her own businesses is taken for a connected one when exactly one connected business has the same name.**
+- **A look asks at most ten connected businesses, in name order.** There is no notion of where she is yet.
+- **Her name goes to the business cleaned the way a platform's names are,** and cut to 80 characters.
 - **Her first text creates her account**, with the number treated as verified because the provider delivered from it.
 - **A message's id is stored with its provider's name,** so two providers that hand out the same id do not collide.

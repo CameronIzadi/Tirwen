@@ -38,6 +38,20 @@ export class DemoModel implements ModelClient {
       if (booked && result.status === "calling") {
         return { toolCalls: [toolCall("reply_to_customer", { text: "On it. Calling now." })] };
       }
+      // Her name was saved a moment ago: greet her by it.
+      const saved = previous.find((call) => call.name === "update_card");
+      if (saved && result.ok === true) {
+        const name = safeParse(saved.arguments).value;
+        return {
+          toolCalls: [
+            toolCall("reply_to_customer", {
+              text: `Nice to meet you, ${typeof name === "string" ? name : "there"}. What can I do for you?`,
+            }),
+          ],
+        };
+      }
+      // After find_open_times and book_offer there is nothing to add: code texts her the
+      // open times and the result itself.
       return { toolCalls: [] };
     }
 
@@ -50,9 +64,53 @@ export class DemoModel implements ModelClient {
       return { toolCalls: [toolCall("reply_to_customer", { text: summary })] };
     }
 
+    const phone = /\+[1-9]\d{6,14}/.exec(text);
+
+    // The three patterns below are the direct-booking walk-through. Each needs something
+    // the phone-call messages do not have, so those still fall through to the patterns
+    // after them: no phone number in her text, and a word-for-word cue.
+
+    // "Hi, I'm Maya": save her name, then greet her (next turn).
+    const named = /\bI(?:'m| am) ([A-Z][a-z]+)\b/.exec(text);
+    if (offered.has("update_card") && named?.[1] && !phone) {
+      return { toolCalls: [toolCall("update_card", { field: "name", value: named[1] })] };
+    }
+
+    // "... a haircut this Saturday?": look in connected calendars for that one day.
+    if (
+      offered.has("find_open_times") &&
+      !phone &&
+      /\bhaircut\b/i.test(text) &&
+      /\bsaturday\b/i.test(text)
+    ) {
+      const saturday = comingSaturday(nowIn(request.system), timezoneIn(request.system));
+      return {
+        toolCalls: [
+          toolCall("find_open_times", {
+            service: "haircut",
+            from: saturday.from.toISOString(),
+            to: saturday.to.toISOString(),
+          }),
+        ],
+      };
+    }
+
+    // "Luna at 11 with Dana": name the one open time whose place and person she wrote.
+    // This only matches words. Code decides for itself whether her words pick that time.
+    if (offered.has("book_offer") && !phone) {
+      const said = text.toLowerCase();
+      const picked = openTimesIn(request.system).filter((offer) => {
+        const place = offer.business.toLowerCase().split(" ")[0] ?? "";
+        const person = offer.person.toLowerCase();
+        return place !== "" && person !== "" && said.includes(place) && said.includes(person);
+      });
+      if (picked.length === 1 && picked[0]) {
+        return { toolCalls: [toolCall("book_offer", { offer_id: picked[0].offer_id })] };
+      }
+    }
+
     // "book ... at <name> ... <phone>": add the business, then book (next turn).
     const booking = /\bat ([A-Z][\w' ]+?)(?: this| next| on|[?.,]|$)/.exec(text);
-    const phone = /\+[1-9]\d{6,14}/.exec(text);
     if (offered.has("add_business") && booking?.[1] && phone) {
       return {
         toolCalls: [
@@ -76,6 +134,83 @@ export class DemoModel implements ModelClient {
     }
     return { toolCalls: [] };
   }
+}
+
+/**
+ * The coming Saturday on the clock of a timezone, as the instants its day starts and ends.
+ * On a Saturday it is the Saturday a week on. The day is taken to be 24 hours long, which
+ * is an hour out on the two days a year the clocks change. Good enough for a demo.
+ */
+export function comingSaturday(now: Date, timezone: string): { from: Date; to: Date } {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: timezone,
+    hourCycle: "h23",
+    weekday: "short",
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+    hour: "numeric",
+    minute: "numeric",
+    second: "numeric",
+  }).formatToParts(now);
+  const read = (type: string) => parts.find((part) => part.type === type)?.value ?? "";
+  const weekday = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(read("weekday"));
+  const ahead = (6 - weekday + 7) % 7 || 7;
+  // The same wall-clock reading taken as if it were UTC shows how far the zone is from UTC.
+  const asIfUtc = Date.UTC(
+    Number(read("year")),
+    Number(read("month")) - 1,
+    Number(read("day")),
+    Number(read("hour")),
+    Number(read("minute")),
+    Number(read("second")),
+  );
+  const offset = asIfUtc - Math.floor(now.getTime() / 1000) * 1000;
+  const midnight =
+    Date.UTC(Number(read("year")), Number(read("month")) - 1, Number(read("day")) + ahead) - offset;
+  return { from: new Date(midnight), to: new Date(midnight + 86_400_000) };
+}
+
+/** The time on the "Now:" line of the system prompt. */
+function nowIn(system: string): Date {
+  const stamp = /^Now: (\S+)/m.exec(system)?.[1];
+  const now = stamp ? new Date(stamp) : new Date();
+  return Number.isNaN(now.getTime()) ? new Date() : now;
+}
+
+/** Her timezone from the same line, or New York when it is not given or not a real one. */
+function timezoneIn(system: string): string {
+  const zone = /\(her timezone: ([^)]+)\)/.exec(system)?.[1] ?? "";
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: zone });
+    return zone;
+  } catch {
+    return "America/New_York";
+  }
+}
+
+/** The open times the system prompt says she was shown and can still pick from. */
+function openTimesIn(system: string): { offer_id: string; business: string; person: string }[] {
+  const marker = "What you know, as JSON:";
+  const at = system.indexOf(marker);
+  if (at < 0) {
+    return [];
+  }
+  const shown = safeParse(system.slice(at + marker.length)).open_times_she_was_shown;
+  if (!Array.isArray(shown)) {
+    return [];
+  }
+  return shown.flatMap((entry: unknown) => {
+    if (typeof entry !== "object" || entry === null) {
+      return [];
+    }
+    const { offer_id, business, person } = entry as Record<string, unknown>;
+    return typeof offer_id === "string" &&
+      typeof business === "string" &&
+      typeof person === "string"
+      ? [{ offer_id, business, person }]
+      : [];
+  });
 }
 
 function safeParse(text: string): Record<string, unknown> {

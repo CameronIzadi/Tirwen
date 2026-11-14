@@ -1,10 +1,10 @@
 import { and, eq, gt, isNull } from "drizzle-orm";
-import { CallPayload } from "../actions/payloads.js";
+import { BookingPayload, CallPayload } from "../actions/payloads.js";
 import type { Clock } from "../core/clock.js";
 import { actionDigest, newToken, sha256Hex } from "../core/ids.js";
 import type { Db, Tx } from "../db/client.js";
 import { endApprovals, lockCustomer } from "../db/queries.js";
-import { actions, approvals, businesses } from "../db/schema.js";
+import { actions, approvals, businesses, offers } from "../db/schema.js";
 import { customerScope, systemRun } from "../db/scope.js";
 import type { Vault } from "../secrets/vault.js";
 
@@ -208,6 +208,24 @@ export class Approvals {
                   isNull(businesses.healthSharingApprovedAt),
                 ),
               );
+          }
+        }
+        if (action.kind === "booking.make") {
+          const payload = BookingPayload.parse(action.payload);
+          // The page named one time. Once that time has passed there is nothing left for
+          // her tap to release. The outbox checks this again when the booking is sent.
+          if (new Date(payload.startsAt) <= now) {
+            throw new Refused("no_longer_waiting");
+          }
+          // Nor is there once the offer has been retired: she has since booked another
+          // time from that list, or been sent a newer list.
+          const [offer] = await tx
+            .select({ retiredAt: offers.retiredAt })
+            .from(offers)
+            .where(eq(offers.id, payload.offerId))
+            .limit(1);
+          if (!offer || offer.retiredAt) {
+            throw new Refused("no_longer_waiting");
           }
         }
         return {

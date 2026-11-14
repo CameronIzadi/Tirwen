@@ -6,6 +6,10 @@ import { DemoModel } from "./agent/models/demo.js";
 import { OpenAIModel } from "./agent/models/openai.js";
 import { Runner } from "./agent/runner.js";
 import { Approvals } from "./approvals/service.js";
+import { BookingDesk } from "./booking/desk.js";
+import { Directory } from "./booking/directory.js";
+import { FakeBooking } from "./booking/fake.js";
+import type { BookingAdapters } from "./booking/types.js";
 import { FakeMessaging, FakeVoice } from "./channels/fake.js";
 import type { Adapters } from "./channels/types.js";
 import type { Config } from "./config.js";
@@ -22,6 +26,10 @@ export interface Overrides {
   database?: Database;
   model?: ModelClient;
   adapters?: Adapters;
+  /** The booking platforms that are wired in, by name. */
+  bookingAdapters?: BookingAdapters;
+  /** How long a booking platform may take to say what is open. For tests. */
+  bookingReadTimeoutMs?: number;
   clock?: Clock;
   vault?: Vault;
   /** "manual" holds events until the test calls queue.drain(). */
@@ -37,6 +45,10 @@ export interface Metis {
   outbox: Outbox;
   approvals: Approvals;
   vault: Vault;
+  /** Connects a business to the directory. Never reachable from a run. */
+  directory: Directory;
+  /** The stand-in booking platform, when no real one is wired in. Never in production. */
+  fakeBooking: FakeBooking | undefined;
   /** The in-process queue, when one is in use. */
   inlineQueue: InlineQueue | undefined;
   /** The stand-in providers, when no real ones are connected. */
@@ -78,7 +90,23 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
       ? new OpenAIModel({ apiKey: config.OPENAI_API_KEY, baseUrl: config.OPENAI_BASE_URL })
       : new DemoModel());
 
-  const outbox = new Outbox({ db, adapters, vault, clock });
+  // No booking platform is connected yet. Outside production a stand-in calendar answers,
+  // so the flow can be seen working. Production gets no stand-in: with nothing wired in,
+  // looking simply finds no connected business.
+  const fakeBooking =
+    overrides.bookingAdapters || config.METIS_ENV === "production" ? undefined : new FakeBooking();
+  const bookingAdapters: BookingAdapters =
+    overrides.bookingAdapters ?? (fakeBooking ? { [fakeBooking.platform]: fakeBooking } : {});
+  const booking = new BookingDesk({
+    adapters: bookingAdapters,
+    vault,
+    ...(overrides.bookingReadTimeoutMs === undefined
+      ? {}
+      : { readTimeoutMs: overrides.bookingReadTimeoutMs }),
+  });
+  const directory = new Directory({ db, vault, clock });
+
+  const outbox = new Outbox({ db, adapters, booking, vault, clock });
   const approvals = new Approvals({
     db,
     clock,
@@ -92,6 +120,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     models: { main: config.MODEL_MAIN, routine: config.MODEL_ROUTINE },
     outbox,
     approvals,
+    booking,
     clock,
   });
 
@@ -138,6 +167,8 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     outbox,
     approvals,
     vault,
+    directory,
+    fakeBooking,
     inlineQueue,
     fakes,
     housekeeping,

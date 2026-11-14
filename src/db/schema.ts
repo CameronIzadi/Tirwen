@@ -23,7 +23,7 @@ const ts = (name: string) => timestamp(name, { withTimezone: true });
 export type Trust = "customer" | "third_party" | "system";
 export type Channel = "imessage" | "sms";
 export type BusinessKind = "salon" | "medical" | "retail" | "other";
-export type ActionKind = "message.send" | "call.place" | "payment.make";
+export type ActionKind = "message.send" | "call.place" | "payment.make" | "booking.make";
 export type ActionStatus =
   | "awaiting_approval"
   | "approved"
@@ -361,5 +361,118 @@ export const calls = pgTable(
   (t) => [
     uniqueIndex("calls_action").on(t.actionId),
     index("calls_business_status").on(t.businessId, t.status),
+  ],
+);
+
+export type AppointmentStatus = "requested" | "booked" | "failed" | "unknown";
+
+/**
+ * The directory of businesses that approved Metis on their booking platform. Not customer
+ * data: it has no customer_id and is the same for everyone. Runs read it and never write it.
+ */
+export const connectedBusinesses = pgTable(
+  "connected_businesses",
+  {
+    id: id(),
+    /** Which adapter serves it, such as "fake" or "square". */
+    platform: text("platform").notNull(),
+    /** The business's id on that platform. */
+    externalRef: text("external_ref").notNull(),
+    /** Our own name for it, cleaned when written. */
+    name: text("name").notNull(),
+    /** One short name she may use for it, such as "Luna" for "Luna Salon". */
+    alsoCalled: text("also_called"),
+    kind: text("kind").$type<BusinessKind>().notNull().default("salon"),
+    timezone: text("timezone").notNull().default("America/New_York"),
+    /** Platform credentials, sealed by the vault. Null when the platform needs none. */
+    sealedCredentials: text("sealed_credentials"),
+    disconnectedAt: ts("disconnected_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("connected_businesses_platform_ref").on(t.platform, t.externalRef)],
+);
+
+/**
+ * One open time that code found and showed her. A booking is made only from one of these,
+ * so what she saw and what is booked cannot differ.
+ */
+export const offers = pgTable(
+  "offers",
+  {
+    id: id(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    connectedBusinessId: uuid("connected_business_id")
+      .notNull()
+      .references(() => connectedBusinesses.id),
+    /** The options text that showed it. */
+    textActionId: uuid("text_action_id")
+      .notNull()
+      .references(() => actions.id),
+    optionNumber: integer("option_number").notNull(),
+    businessName: text("business_name").notNull(),
+    businessAlsoCalled: text("business_also_called"),
+    serviceId: text("service_id").notNull(),
+    serviceName: text("service_name").notNull(),
+    staffId: text("staff_id").notNull(),
+    staffName: text("staff_name").notNull(),
+    startsAt: ts("starts_at").notNull(),
+    endsAt: ts("ends_at").notNull(),
+    /** The business's timezone, as used to write the line. */
+    timezone: text("timezone").notNull(),
+    priceCents: integer("price_cents"),
+    depositCents: integer("deposit_cents").notNull().default(0),
+    cancellationFeeCents: integer("cancellation_fee_cents").notNull().default(0),
+    /** The numbered line that showed it, exactly as sent. */
+    line: text("line").notNull(),
+    expiresAt: ts("expires_at").notNull(),
+    /** Set by code when the options text is recorded as sent. */
+    shownAt: ts("shown_at"),
+    /** Where the options text sits in the stored order of messages. */
+    shownSeq: bigint("shown_seq", { mode: "number" }),
+    retiredAt: ts("retired_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("offers_text_option").on(t.textActionId, t.optionNumber),
+    index("offers_customer_retired").on(t.customerId, t.retiredAt),
+  ],
+);
+
+/** One direct booking. The row is written before the request goes out, so its result can always be matched. */
+export const appointments = pgTable(
+  "appointments",
+  {
+    id: id(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    actionId: uuid("action_id")
+      .notNull()
+      .references(() => actions.id),
+    offerId: uuid("offer_id")
+      .notNull()
+      .references(() => offers.id),
+    connectedBusinessId: uuid("connected_business_id")
+      .notNull()
+      .references(() => connectedBusinesses.id),
+    businessName: text("business_name").notNull(),
+    serviceId: text("service_id").notNull(),
+    serviceName: text("service_name").notNull(),
+    staffId: text("staff_id").notNull(),
+    staffName: text("staff_name").notNull(),
+    startsAt: ts("starts_at").notNull(),
+    endsAt: ts("ends_at").notNull(),
+    timezone: text("timezone").notNull(),
+    priceCents: integer("price_cents"),
+    cancellationFeeCents: integer("cancellation_fee_cents").notNull().default(0),
+    status: text("status").$type<AppointmentStatus>().notNull().default("requested"),
+    providerRef: text("provider_ref"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("appointments_action").on(t.actionId),
+    index("appointments_customer_starts").on(t.customerId, t.startsAt),
   ],
 );

@@ -1,6 +1,7 @@
 import { and, eq, inArray, isNotNull, lt, or, sql } from "drizzle-orm";
 import type { Outbox } from "../actions/outbox.js";
 import type { Approvals } from "../approvals/service.js";
+import type { BookingDesk } from "../booking/desk.js";
 import type { Clock } from "../core/clock.js";
 import { idempotencyKey } from "../core/ids.js";
 import type { Db } from "../db/client.js";
@@ -22,6 +23,8 @@ export interface RunnerDeps {
   models: { main: string; routine: string };
   outbox: Outbox;
   approvals: Approvals;
+  /** Asks connected businesses what is open. Tools reach booking platforms only through it. */
+  booking: BookingDesk;
   clock: Clock;
   /** The most model turns one event may take. */
   maxSteps?: number;
@@ -298,6 +301,7 @@ export class Runner {
       clock,
       outbox: this.deps.outbox,
       approvals: this.deps.approvals,
+      booking: this.deps.booking,
       herWords: input.herWords,
       nextKey: keyMaker(input.eventId),
       replied: false,

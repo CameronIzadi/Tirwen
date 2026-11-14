@@ -1,8 +1,18 @@
-import { and, desc, eq, gt, inArray, isNull, or } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, or } from "drizzle-orm";
 import { z } from "zod";
-import type { ActionRow, Outbox } from "../actions/outbox.js";
-import { CallPayload, MessagePayload, PaymentPayload } from "../actions/payloads.js";
+import { type ActionRow, OFFER_LIFE_MS, type Outbox } from "../actions/outbox.js";
+import {
+  BookingPayload,
+  CallPayload,
+  MessagePayload,
+  PaymentPayload,
+} from "../actions/payloads.js";
 import type { ApprovalSummary, Approvals } from "../approvals/service.js";
+import { cleanClientName, cleanLabel } from "../booking/clean.js";
+import type { BookingDesk } from "../booking/desk.js";
+import { chooseSlots, matchesService } from "../booking/search.js";
+import type { OpenSlot } from "../booking/types.js";
+import { bookingSummary, offerForModel, offerLine, optionsText } from "../booking/wording.js";
 import type { Clock } from "../core/clock.js";
 import { idempotencyKey } from "../core/ids.js";
 import type { Tx } from "../db/client.js";
@@ -11,23 +21,29 @@ import {
   type ActionStatus,
   actions,
   agreements,
+  appointments,
   businesses,
   calls,
+  connectedBusinesses,
   customerCards,
+  events,
   messages,
   observations,
+  offers,
   runs,
   type Trust,
   tasks,
   upkeepItems,
 } from "../db/schema.js";
 import { ClaimLost, type Scope } from "../db/scope.js";
+import { MessageReceived } from "../events/types.js";
 import { safeErrorText } from "../secrets/redact.js";
 import { secretPlaceholder } from "../secrets/vault.js";
 import type { ToolSpec } from "./model.js";
 import {
   allowMessageToCustomer,
   type Decision,
+  decideBooking,
   decideCall,
   decidePayment,
   type Earlier,
@@ -45,6 +61,8 @@ export interface ToolContext {
   clock: Clock;
   outbox: Outbox;
   approvals: Approvals;
+  /** Asks connected businesses what is open. The only way a tool reaches a booking platform. */
+  booking: BookingDesk;
   /**
    * Her own recent messages, as stored. Empty unless her message started this run.
    * Code checks claims like "she named this business" against these.
@@ -72,9 +90,20 @@ export const MAX_APPROVALS_PER_RUN = 2;
 const UNCONFIRMED_WINDOW_MS = 24 * 60 * 60_000;
 /** How long a call with no result yet is taken to be still under way. */
 const CALL_UNDER_WAY_MS = 30 * 60_000;
+/** The most open times one text shows her, and the most from one place. */
+const MAX_OFFERS = 6;
+const MAX_OFFERS_PER_PLACE = 3;
+/** The most connected businesses one look asks, and the most services tried at each. */
+const MAX_PLACES = 10;
+const MAX_SERVICES_PER_PLACE = 2;
+/** Option numbers stay at two digits. Past this they start again at 1. */
+const MAX_OPTION_NUMBER = 99;
+/** The longest stretch of time one look covers. */
+const MAX_WINDOW_MS = 14 * 24 * 60 * 60_000;
 
 export type ToolOutput = Record<string, unknown>;
 type BusinessRow = typeof businesses.$inferSelect;
+type OfferRow = typeof offers.$inferSelect;
 
 interface ToolDef<Args> {
   name: string;
@@ -122,6 +151,7 @@ function recordText(
   extra: {
     sealed?: Record<string, string>;
     approval?: { id: string; actionId: string; ttlMinutes: number };
+    options?: { retires: string[] };
   } = {},
 ) {
   return ctx.outbox.record(tx, {
@@ -280,6 +310,14 @@ function describeExisting(action: ActionRow): ToolOutput {
     case "sending":
       return { ok: true, status: "in_progress" };
     case "sent":
+      if (action.kind === "booking.make") {
+        // A booking has its answer at once, and code tells her itself.
+        return {
+          ok: true,
+          status: "booked",
+          note: "It is booked. Code sends her the confirmation. Do not repeat it.",
+        };
+      }
       return {
         ok: true,
         status: action.kind === "call.place" ? "calling" : "sent",
@@ -307,6 +345,12 @@ function describeExisting(action: ActionRow): ToolOutput {
  * the model said this time, so the page always describes the action her tap will release.
  */
 function summaryFor(action: ActionRow, business: BusinessRow | undefined): ApprovalSummary {
+  if (action.kind === "booking.make") {
+    // The place, the service, the person, the time, the price and any fee, all from the
+    // stored action. Nothing moves when she taps, so no amount is shown as a charge.
+    const payload = BookingPayload.parse(action.payload);
+    return bookingSummary(payload, payload.repeatAfterUnknown === true);
+  }
   const name = business?.name ?? "this business";
   if (action.kind === "call.place") {
     const payload = CallPayload.parse(action.payload);
@@ -464,20 +508,34 @@ const NOT_SENT: ToolOutput = {
 type Proposal = { kind: "denied"; reason: string } | { kind: "action"; action: ActionRow };
 
 /**
- * Records a call or a payment, or finds the one already recorded. Everything is decided in
- * one transaction: what happened before, what policy says, and what is written down.
- * Transactions for one customer take turns, so two requests that arrive together cannot
- * both find nothing and both go ahead.
+ * What one proposal is about, loaded inside the deciding transaction: what happened before
+ * at the same place, how policy decides, and what would be written down.
+ */
+interface Subject {
+  /** The business in her own list that a call or payment is for. A booking has none. */
+  businessId?: string | undefined;
+  before: EarlierActions;
+  decide(earlier: Earlier): Promise<Decision>;
+  /** Why nothing can be recorded even where policy would allow it, when there is such a reason. */
+  missing?: string | undefined;
+  /** The payload to store. "repeat" is true when an earlier try could not be confirmed. */
+  payload(repeat: boolean): Record<string, unknown>;
+}
+
+const NOTHING_BEFORE: EarlierActions = { state: "none", waiting: [], askedThisEvent: undefined };
+
+/**
+ * Records a call, a payment or a booking, or finds the one already recorded. Everything is
+ * decided in one transaction: what happened before, what policy says, and what is written
+ * down. Transactions for one customer take turns, so two requests that arrive together
+ * cannot both find nothing and both go ahead.
  */
 async function propose(
   ctx: ToolContext,
   input: {
-    kind: "call.place" | "payment.make";
+    kind: "call.place" | "payment.make" | "booking.make";
     key: string;
-    businessId: string;
-    decide(tx: Tx, business: BusinessRow | undefined, earlier: Earlier): Promise<Decision>;
-    /** The payload to store. "repeat" is true when an earlier try could not be confirmed. */
-    payload(business: BusinessRow, repeat: boolean): Record<string, unknown>;
+    load(tx: Tx, now: Date): Promise<Subject>;
   },
 ): Promise<Proposal> {
   const now = ctx.clock.now();
@@ -497,20 +555,18 @@ async function propose(
         reason: "a text to her could not be confirmed, so nothing more is started for this event",
       };
     }
-    const business = await loadBusiness(tx, input.businessId);
-    const before: EarlierActions = business
-      ? await earlierActions(tx, input.kind, business, now, ctx.eventId)
-      : { state: "none", waiting: [], askedThisEvent: undefined };
+    const subject = await input.load(tx, now);
+    const before = subject.before;
     // Asked twice while handling one event: point at the request that is already waiting.
     if (before.askedThisEvent) {
       return { kind: "action", action: before.askedThisEvent };
     }
-    const verdict = await input.decide(tx, business, before.state);
+    const verdict = await subject.decide(before.state);
     if (verdict.decision === "deny") {
       return { kind: "denied", reason: verdict.reason };
     }
-    if (!business) {
-      return { kind: "denied", reason: "that business is not in her list" };
+    if (subject.missing) {
+      return { kind: "denied", reason: subject.missing };
     }
     if (verdict.decision === "needs_approval" && ctx.approvalsAsked >= MAX_APPROVALS_PER_RUN) {
       return { kind: "denied", reason: "this run has already asked her to approve enough" };
@@ -559,9 +615,9 @@ async function propose(
       customerId: ctx.scope.customerId,
       runId: ctx.runId,
       kind: input.kind,
-      businessId: input.businessId,
+      businessId: subject.businessId,
       idempotencyKey: input.key,
-      payload: input.payload(business, before.state === "unknown_recently"),
+      payload: subject.payload(before.state === "unknown_recently"),
     };
     const { action } =
       verdict.decision === "allow"
@@ -590,6 +646,19 @@ async function carryOut(ctx: ToolContext, proposal: Proposal): Promise<ToolOutpu
   const result = await ctx.outbox.dispatch(ctx.scope, action.id);
   switch (result.status) {
     case "sent":
+      // A booking's confirmation is a text from code. It counts as her answer for this
+      // run, and if it could not be confirmed the run texts no more, as after any text.
+      if (result.notice === "sent") {
+        ctx.replied = true;
+      } else if (result.notice === "unknown") {
+        ctx.textUnconfirmed = true;
+      } else if (result.notice === "failed") {
+        return {
+          ok: true,
+          status: "booked",
+          note: "It is booked, but the confirmation text did not go out. Tell her it is booked.",
+        };
+      }
       return describeExisting({ ...action, status: "sent" });
     case "skipped":
       return { ok: true, status: "in_progress" };
@@ -780,18 +849,27 @@ const bookByPhone = tool({
     const proposal = await propose(ctx, {
       kind: "call.place",
       key: ctx.nextKey("call"),
-      businessId: args.business_id,
-      decide: async (_tx, business, earlier) =>
-        decideCall({ trust: ctx.trust, business, shareHealth, earlierCall: earlier }),
-      payload: (business, repeat) => ({
-        businessId: args.business_id,
-        toNumber: business.phone ?? "",
-        service: args.service,
-        when: args.when,
-        ...(args.notes ? { notes: args.notes } : {}),
-        shareHealth,
-        ...(repeat ? { repeatAfterUnknown: true } : {}),
-      }),
+      load: async (tx, now) => {
+        const business = await loadBusiness(tx, args.business_id);
+        return {
+          businessId: args.business_id,
+          before: business
+            ? await earlierActions(tx, "call.place", business, now, ctx.eventId)
+            : NOTHING_BEFORE,
+          decide: async (earlier) =>
+            decideCall({ trust: ctx.trust, business, shareHealth, earlierCall: earlier }),
+          missing: business ? undefined : "that business is not in her list",
+          payload: (repeat) => ({
+            businessId: args.business_id,
+            toNumber: business?.phone ?? "",
+            service: args.service,
+            when: args.when,
+            ...(args.notes ? { notes: args.notes } : {}),
+            shareHealth,
+            ...(repeat ? { repeatAfterUnknown: true } : {}),
+          }),
+        };
+      },
     });
     return carryOut(ctx, proposal);
   },
@@ -808,29 +886,492 @@ const proposePayment = tool({
   }),
   trust: HER_WORDS_ONLY,
   async run(ctx, args) {
-    const now = ctx.clock.now();
     const proposal = await propose(ctx, {
       kind: "payment.make",
       key: ctx.nextKey("payment"),
-      businessId: args.business_id,
-      decide: async (tx, business, earlier) =>
-        decidePayment({
-          trust: ctx.trust,
-          business,
-          amountCents: args.amount_cents,
-          agreements: await tx
-            .select()
-            .from(agreements)
-            .where(and(eq(agreements.businessId, args.business_id), isNull(agreements.revokedAt))),
-          now,
-          earlierPayment: earlier,
-        }),
-      payload: (_business, repeat) => ({
-        businessId: args.business_id,
-        amountCents: args.amount_cents,
-        what: args.what,
-        ...(repeat ? { repeatAfterUnknown: true } : {}),
+      load: async (tx, now) => {
+        const business = await loadBusiness(tx, args.business_id);
+        return {
+          businessId: args.business_id,
+          before: business
+            ? await earlierActions(tx, "payment.make", business, now, ctx.eventId)
+            : NOTHING_BEFORE,
+          decide: async (earlier) =>
+            decidePayment({
+              trust: ctx.trust,
+              business,
+              amountCents: args.amount_cents,
+              agreements: await tx
+                .select()
+                .from(agreements)
+                .where(
+                  and(eq(agreements.businessId, args.business_id), isNull(agreements.revokedAt)),
+                ),
+              now,
+              earlierPayment: earlier,
+            }),
+          missing: business ? undefined : "that business is not in her list",
+          payload: (repeat) => ({
+            businessId: args.business_id,
+            amountCents: args.amount_cents,
+            what: args.what,
+            ...(repeat ? { repeatAfterUnknown: true } : {}),
+          }),
+        };
+      },
+    });
+    return carryOut(ctx, proposal);
+  },
+});
+
+/**
+ * What the model is told after an options text. It reads the stored offers, so a re-run of
+ * the event says the same as the first run did.
+ */
+async function reportOptions(
+  ctx: ToolContext,
+  text: ActionRow,
+  status: TextStatus,
+): Promise<ToolOutput> {
+  if (status === "failed") {
+    return {
+      ok: false,
+      status: "not_sent",
+      note: "The text with the open times did not go out, so she has not seen them and none can be booked. Do not describe the times yourself.",
+    };
+  }
+  if (status === "unknown") {
+    return {
+      ok: false,
+      status: "unknown",
+      note: "The text with the open times could not be confirmed. She may not have it, so none of these times can be booked. Do not send it again.",
+    };
+  }
+  const shown = await ctx.scope.run((tx) =>
+    tx
+      .select()
+      .from(offers)
+      .where(eq(offers.textActionId, text.id))
+      .orderBy(asc(offers.optionNumber)),
+  );
+  return {
+    ok: true,
+    status: "shown",
+    offers: shown.map(offerForModel),
+    note: "Code has texted her these numbered times. Do not repeat them. Stop here and wait for her answer. When it comes, call book_offer with the offer_id she chose.",
+  };
+}
+
+const findOpenTimes = tool({
+  name: "find_open_times",
+  description:
+    "Look for open appointment times at businesses that take bookings from Metis directly, with no phone call. Give the service she asked for and the stretch of time to look in, as ISO 8601 times with an offset. Code texts her the numbered times it finds, so do not repeat them. Wait for her answer, then use book_offer.",
+  args: z.object({
+    service: shortText(60),
+    from: z.iso.datetime({ offset: true }),
+    to: z.iso.datetime({ offset: true }),
+    business_id: z.uuid().optional(),
+  }),
+  trust: HER_WORDS_ONLY,
+  async run(ctx, args) {
+    const now = ctx.clock.now();
+    // Nothing in the past is looked for, whatever window the model gave.
+    const from = new Date(Math.max(Date.parse(args.from), now.getTime()));
+    const to = new Date(args.to);
+    if (to.getTime() <= from.getTime()) {
+      return { ok: false, error: "that window has already passed, or ends before it starts" };
+    }
+    if (to.getTime() - from.getTime() > MAX_WINDOW_MS) {
+      return { ok: false, error: "look in a window of two weeks or less" };
+    }
+    // The times are shown to her by a text from code. A run that may send no more texts
+    // cannot show her anything, so it does not look.
+    if (!mayText(ctx)) {
+      return {
+        ok: false,
+        error:
+          "no more texts can go to her in this run, so she cannot be shown any times. Stop here.",
+      };
+    }
+    const key = ctx.nextKey("options");
+    // A re-run of this event: the times were looked up and written down the first time.
+    const before = await ctx.scope.run((tx) => ctx.outbox.findByKey(tx, key));
+    if (before) {
+      return reportOptions(ctx, before, await dispatchText(ctx, before));
+    }
+
+    const places = await ctx.scope.run(async (tx) => {
+      const listed = await tx
+        .select()
+        .from(connectedBusinesses)
+        .where(isNull(connectedBusinesses.disconnectedAt))
+        .orderBy(asc(connectedBusinesses.name), asc(connectedBusinesses.id))
+        .limit(500);
+      if (!args.business_id) {
+        return listed.slice(0, MAX_PLACES);
+      }
+      const hers = await loadBusiness(tx, args.business_id);
+      if (!hers) {
+        return "not_hers" as const;
+      }
+      // One of her businesses is a connected one when exactly one connected business has
+      // the same name. This only narrows where code looks: she still sees the place's name
+      // in the text, and nothing is booked without her picking it.
+      const name = normaliseName(hers.name);
+      const same = listed.filter((place) => normaliseName(place.name) === name);
+      return name.length >= 3 && same.length === 1 ? same : ("not_connected" as const);
+    });
+    if (places === "not_hers") {
+      return { ok: false, error: "that business is not in her list" };
+    }
+    if (places === "not_connected") {
+      return {
+        ok: false,
+        error:
+          "that business does not take bookings from Metis directly. If she gave its number, book_by_phone can call it.",
+      };
+    }
+
+    // The businesses are asked outside any transaction: a slow calendar must not hold one open.
+    const found: {
+      businessId: string;
+      businessName: string;
+      alsoCalled: string | null;
+      timezone: string;
+      serviceId: string;
+      staffId: string;
+      staffName: string;
+      startsAt: Date;
+      slot: OpenSlot;
+    }[] = [];
+    const otherServices = new Set<string>();
+    let unreachable = 0;
+    await Promise.all(
+      places.map(async (place) => {
+        // The directory is our own, but a name is cleaned again wherever it is about to be
+        // stored and shown.
+        const businessName = cleanLabel(place.name);
+        if (!businessName) {
+          return;
+        }
+        try {
+          const services = await ctx.booking.services(place);
+          const wanted = services
+            .filter((service) => matchesService(args.service, service.name))
+            .slice(0, MAX_SERVICES_PER_PLACE);
+          if (wanted.length === 0) {
+            for (const service of services.slice(0, 5)) {
+              otherServices.add(service.name);
+            }
+            return;
+          }
+          for (const service of wanted) {
+            const slots = await ctx.booking.openTimes(place, {
+              serviceId: service.serviceId,
+              from,
+              to,
+            });
+            for (const slot of slots) {
+              found.push({
+                businessId: place.id,
+                businessName,
+                alsoCalled: place.alsoCalled ? cleanLabel(place.alsoCalled) || null : null,
+                timezone: place.timezone,
+                serviceId: slot.serviceId,
+                staffId: slot.staffId,
+                staffName: slot.staffName,
+                startsAt: slot.startsAt,
+                slot,
+              });
+            }
+          }
+        } catch (error) {
+          // One business that cannot be reached must not hide the others. The details go
+          // on the run's record for a person to read.
+          unreachable += 1;
+          ctx.toolErrors.push(`find_open_times: ${place.id}: ${safeErrorText(error)}`);
+        }
       }),
+    );
+    const chosen = chooseSlots(found, MAX_OFFERS, MAX_OFFERS_PER_PLACE);
+    const reach = unreachable > 0 ? { businesses_not_reached: unreachable } : {};
+    if (chosen.length === 0) {
+      return {
+        ok: true,
+        status: "nothing_open",
+        note: "No open time was found, so she was not texted. Tell her, or look in another window.",
+        ...reach,
+        ...(otherServices.size > 0 ? { services_on_offer: [...otherServices].slice(0, 12) } : {}),
+      };
+    }
+
+    const numbered = (first: number) =>
+      chosen.map((entry, index) => {
+        const optionNumber = first + index;
+        const row = {
+          connectedBusinessId: entry.businessId,
+          optionNumber,
+          businessName: entry.businessName,
+          businessAlsoCalled: entry.alsoCalled,
+          serviceId: entry.slot.serviceId,
+          serviceName: entry.slot.serviceName,
+          staffId: entry.slot.staffId,
+          staffName: entry.slot.staffName,
+          startsAt: entry.slot.startsAt,
+          endsAt: entry.slot.endsAt,
+          timezone: entry.timezone,
+          priceCents: entry.slot.priceCents,
+          depositCents: entry.slot.terms.depositCents,
+          cancellationFeeCents: entry.slot.terms.cancellationFeeCents,
+          // Until the text is recorded as sent these cannot be booked at all. The day they
+          // last is counted again from the moment it is.
+          expiresAt: new Date(
+            Math.min(entry.slot.startsAt.getTime(), now.getTime() + OFFER_LIFE_MS),
+          ),
+          createdAt: now,
+        };
+        return { ...row, line: offerLine(optionNumber, row) };
+      });
+    const { action } = await ctx.scope.run(async (tx) => {
+      await lockCustomer(tx, ctx.scope.customerId);
+      // Another run of this event wrote the text already, and its offers with it.
+      const raced = await ctx.outbox.findByKey(tx, key);
+      if (raced) {
+        return { action: raced };
+      }
+      // The numbers carry on from her last list instead of starting at 1 again. Two lists
+      // can reach her out of order, or she can scroll back to an old one. A number then
+      // belongs to one offer only, so "2" can never be read against the wrong list.
+      const recent = await tx
+        .select({ optionNumber: offers.optionNumber })
+        .from(offers)
+        .where(gt(offers.createdAt, new Date(now.getTime() - 2 * OFFER_LIFE_MS)));
+      const highest = Math.max(0, ...recent.map((row) => row.optionNumber));
+      const rows = numbered(highest + chosen.length > MAX_OPTION_NUMBER ? 1 : highest + 1);
+      // Code writes the text from the rows it is about to store, one numbered line each.
+      // The model's words are not in it, so what she sees and what is stored cannot differ.
+      const body = optionsText(
+        rows.map((row) => row.line),
+        rows.some((row) => row.depositCents === 0),
+      );
+      // A newer list retires the older ones, so her answer is read against one list only.
+      // It does so when it is recorded as sent, not before: if this text never reaches
+      // her, the list she did get must stay good. The offers to retire are fixed here,
+      // under the lock, so two lists can never retire each other.
+      const standing = await tx
+        .select({ id: offers.id })
+        .from(offers)
+        .where(isNull(offers.retiredAt))
+        .limit(500);
+      const recorded = await recordText(ctx, tx, key, body, {
+        options: { retires: standing.map((row) => row.id) },
+      });
+      await tx.insert(offers).values(
+        rows.map((row) => ({
+          ...row,
+          customerId: ctx.scope.customerId,
+          textActionId: recorded.action.id,
+        })),
+      );
+      return recorded;
+    });
+    return { ...(await reportOptions(ctx, action, await dispatchText(ctx, action))), ...reach };
+  },
+});
+
+/** The message that started this event, as stored, and where it sits in the order of messages. */
+async function startingMessage(
+  tx: Tx,
+  eventId: string,
+): Promise<{ seq: number; body: string } | undefined> {
+  const [event] = await tx
+    .select({ payload: events.payload })
+    .from(events)
+    .where(eq(events.id, eventId))
+    .limit(1);
+  const received = MessageReceived.safeParse(event?.payload);
+  if (!received.success) {
+    return undefined;
+  }
+  const [stored] = await tx
+    .select({ seq: messages.seq, body: messages.body })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.direction, "in"),
+        eq(messages.externalId, `${received.data.source}:${received.data.externalId}`),
+      ),
+    )
+    .limit(1);
+  return stored;
+}
+
+/**
+ * What already happened with bookings at the same place. For a booking "the same place" is
+ * the same connected business, and "under way" is a booking for it that is approved or
+ * being sent: a calendar answers at once, so there is no call still in progress to count.
+ */
+async function earlierBookings(
+  tx: Tx,
+  offer: OfferRow,
+  now: Date,
+  eventId: string,
+): Promise<{ actions: EarlierActions; alreadyBooked: boolean }> {
+  const since = new Date(now.getTime() - UNCONFIRMED_WINDOW_MS);
+  const candidates = await tx
+    .select()
+    .from(actions)
+    .where(
+      and(
+        eq(actions.kind, "booking.make"),
+        or(
+          gt(actions.updatedAt, since),
+          inArray(actions.status, ["awaiting_approval", "approved", "sending"]),
+        ),
+      ),
+    );
+  const rows = candidates.filter(
+    (row) => row.payload.connectedBusinessId === offer.connectedBusinessId,
+  );
+  const sameEvent = await tx.select({ id: runs.id }).from(runs).where(eq(runs.eventId, eventId));
+  const runIds = new Set(sameEvent.map((run) => run.id));
+  const fromThisEvent = (row: ActionRow) => row.runId !== null && runIds.has(row.runId);
+
+  const waiting = rows.filter((row) => row.status === "awaiting_approval");
+  // Only a request for this same offer is "the one already asked". A different time at the
+  // same place is a newer request, and replaces the one that waits.
+  const askedThisEvent = waiting.find(
+    (row) => fromThisEvent(row) && row.payload.offerId === offer.id,
+  );
+  const unknown = rows.filter((row) => row.status === "unknown");
+  const state: Earlier = rows.some((row) => row.status === "approved" || row.status === "sending")
+    ? "in_flight"
+    : unknown.some(fromThisEvent)
+      ? "unknown_this_event"
+      : unknown.length > 0
+        ? "unknown_recently"
+        : "none";
+
+  // The same slot twice: she already holds this time with this person at this place.
+  const [held] = await tx
+    .select({ id: appointments.id })
+    .from(appointments)
+    .where(
+      and(
+        eq(appointments.connectedBusinessId, offer.connectedBusinessId),
+        eq(appointments.staffId, offer.staffId),
+        eq(appointments.startsAt, offer.startsAt),
+        eq(appointments.status, "booked"),
+      ),
+    )
+    .limit(1);
+  return { actions: { state, waiting, askedThisEvent }, alreadyBooked: held !== undefined };
+}
+
+/** Loads everything the decision about one offer rests on, inside the deciding transaction. */
+async function bookingSubject(
+  ctx: ToolContext,
+  tx: Tx,
+  offerId: string,
+  now: Date,
+): Promise<Subject> {
+  // Row security shows only her own offers, so an id from anywhere else finds nothing.
+  const [offer] = await tx.select().from(offers).where(eq(offers.id, offerId)).limit(1);
+  if (!offer) {
+    return {
+      before: NOTHING_BEFORE,
+      decide: async () =>
+        decideBooking({
+          trust: ctx.trust,
+          offer: undefined,
+          shownWith: [],
+          textStatus: undefined,
+          herMessageSeq: undefined,
+          herAnswer: undefined,
+          herName: undefined,
+          herPhone: undefined,
+          now,
+          earlier: "none",
+        }),
+      missing: "that offer is not one of hers",
+      payload: () => ({}),
+    };
+  }
+  const shownWith = await tx
+    .select()
+    .from(offers)
+    .where(eq(offers.textActionId, offer.textActionId))
+    .orderBy(asc(offers.optionNumber));
+  const [text] = await tx
+    .select({ status: actions.status })
+    .from(actions)
+    .where(eq(actions.id, offer.textActionId))
+    .limit(1);
+  // Her answer is the one message that started this run, and only if it came after the
+  // options text. What she wrote before she saw the times cannot pick one of them, and
+  // an older answer is not read again once she has written something newer.
+  const started = await startingMessage(tx, ctx.eventId);
+  const herAnswer =
+    started !== undefined && offer.shownSeq !== null && started.seq > offer.shownSeq
+      ? started.body
+      : undefined;
+  const [card] = await tx
+    .select()
+    .from(customerCards)
+    .where(eq(customerCards.customerId, ctx.scope.customerId))
+    .limit(1);
+  const herName = cleanClientName(card?.data.name);
+  const herPhone = await customerPhone(tx);
+  const earlier = await earlierBookings(tx, offer, now, ctx.eventId);
+  return {
+    before: earlier.actions,
+    decide: async (state) =>
+      decideBooking({
+        trust: ctx.trust,
+        offer,
+        shownWith,
+        textStatus: text?.status,
+        herMessageSeq: started?.seq,
+        herAnswer,
+        herName: herName || undefined,
+        herPhone,
+        now,
+        earlier: earlier.alreadyBooked ? "already_booked" : state,
+      }),
+    // Every value is copied from the stored offer. The model named the offer and nothing else.
+    payload: (repeat) => ({
+      offerId: offer.id,
+      connectedBusinessId: offer.connectedBusinessId,
+      businessName: offer.businessName,
+      serviceId: offer.serviceId,
+      serviceName: offer.serviceName,
+      staffId: offer.staffId,
+      staffName: offer.staffName,
+      startsAt: offer.startsAt.toISOString(),
+      endsAt: offer.endsAt.toISOString(),
+      timezone: offer.timezone,
+      priceCents: offer.priceCents,
+      depositCents: offer.depositCents,
+      cancellationFeeCents: offer.cancellationFeeCents,
+      ...(repeat ? { repeatAfterUnknown: true } : {}),
+    }),
+  };
+}
+
+const bookOffer = tool({
+  name: "book_offer",
+  description:
+    "Book one of the open times she was texted, straight into the business's calendar, with no phone call. Give the offer_id of the time she chose in her own reply, and nothing else. Code checks her words against it and tells her the result itself.",
+  // Strict: the model names one stored offer. It cannot describe a booking.
+  args: z.strictObject({ offer_id: z.uuid() }),
+  trust: HER_WORDS_ONLY,
+  async run(ctx, args) {
+    const proposal = await propose(ctx, {
+      kind: "booking.make",
+      // One key per offer per event, not per position in the run. A re-run that asks for a
+      // different offer must not be handed the record of the first one.
+      key: idempotencyKey("event", ctx.eventId, "booking", args.offer_id),
+      load: (tx, now) => bookingSubject(ctx, tx, args.offer_id, now),
     });
     return carryOut(ctx, proposal);
   },
@@ -913,6 +1454,8 @@ const ALL_TOOLS: ToolDef<any>[] = [
   updateCard,
   addBusiness,
   bookByPhone,
+  findOpenTimes,
+  bookOffer,
   proposePayment,
   rememberObservation,
   createTask,

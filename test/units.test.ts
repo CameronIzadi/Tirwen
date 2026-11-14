@@ -387,7 +387,9 @@ describe("tools offered by kind of run", () => {
     expect(names("customer")).toEqual([
       "add_business",
       "book_by_phone",
+      "book_offer",
       "create_task",
+      "find_open_times",
       "propose_payment",
       "remember_observation",
       "reply_to_customer",

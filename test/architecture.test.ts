@@ -31,6 +31,7 @@ describe("boundaries in the code", () => {
       "src/actions/outbox.ts", // the sweeps, which look across customers for stuck work
       "src/agent/runner.ts", // claiming an event, before its customer's scope is opened
       "src/approvals/service.ts", // finding an approval by its token
+      "src/booking/directory.ts", // connecting a business: the directory is written by the owner role only
       "src/db/scope.ts", // where it is defined
       "src/events/router.ts", // matching an event to a customer
     ]);
@@ -50,6 +51,7 @@ describe("boundaries in the code", () => {
       .map((file) => file.name);
     expect(openers.sort()).toEqual([
       "src/actions/outbox.ts", // at send time
+      "src/booking/desk.ts", // opens a business's platform credentials at the moment of a request
       "src/events/router.ts", // to remove her details from a call report before it is stored
       "src/secrets/vault.ts", // where it is defined
     ]);
@@ -62,16 +64,37 @@ describe("boundaries in the code", () => {
       .sort()
       .map((name) => readFileSync(join(root, "drizzle", name), "utf8"))
       .join("\n");
-    const tables = migrations;
-    const security = migrations;
-    const created = [...tables.matchAll(/CREATE TABLE "(\w+)" \(([\s\S]*?)\n\);/g)];
+    // The one table that is not a customer's: the directory of businesses that approved
+    // Metis. It is the same for every customer, read by runs and written only by the owner
+    // role. So it has no customer_id, and its rule is "read, never write" instead.
+    // This test reads SQL text, which can be spelled in ways it misses. The rights that are
+    // actually in force are asked of a migrated database in test/direct-db.test.ts.
+    const shared = ["connected_businesses"];
+    const created = [...migrations.matchAll(/CREATE TABLE "(\w+)" \(([\s\S]*?)\n\);/g)];
     expect(created.length).toBeGreaterThan(10);
+    expect(created.map(([, table]) => table)).toEqual(expect.arrayContaining(shared));
     for (const [, table, body] of created) {
+      if (table !== undefined && shared.includes(table)) {
+        expect(body, table).not.toContain('"customer_id"');
+        expect(migrations, table).toContain(`ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY;`);
+        expect(migrations, table).toContain(
+          `CREATE POLICY shared_read ON ${table} FOR SELECT TO metis_app`,
+        );
+        expect(migrations, table).toContain(`GRANT SELECT ON ${table} TO metis_app;`);
+        expect(migrations, table).not.toMatch(
+          new RegExp(`GRANT[^;]*(INSERT|UPDATE|DELETE|ALL)[^;]* ON ${table}(?!\\w)`),
+        );
+        // One policy only. A second one could let the run role write.
+        expect(
+          migrations.match(new RegExp(`CREATE POLICY [a-z_]+ ON ${table}(?!\\w)`, "g")),
+        ).toHaveLength(1);
+        continue;
+      }
       if (table !== "customers" && !body?.includes('"customer_id"')) {
         throw new Error(`table ${table} has no customer_id column`);
       }
-      expect(security, table).toContain(`ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY;`);
-      expect(security, table).toContain(
+      expect(migrations, table).toContain(`ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY;`);
+      expect(migrations, table).toContain(
         `CREATE POLICY customer_scope ON ${table} FOR ALL TO metis_app`,
       );
     }
