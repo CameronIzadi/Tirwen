@@ -416,14 +416,12 @@ describe("removing what must not be stored", () => {
         expected += tail;
       }
 
-      // A text in which a card as usual as the first starts inside one of the cards and
-      // runs on is another case (the removal runs on too), so another text is drawn in its
-      // place. Only two kinds of text can need it: two cards side by side, where the end of
-      // one and the start of the next read as a card, and a card with four digits (a year)
-      // straight after it, which can stand as the last group of a card.
-      // No other kind of text is drawn again: if one needed it, the exact check below would
-      // fail and say so.
-      const couldRunOn = secondWritten !== "" || /^[ \n]\d{4}(?!\d)/.test(tailText);
+      // A text in which a card starts inside one of the cards and runs on is another case
+      // (the removal runs on too), so another text is drawn in its place. One kind of text
+      // never needs it and is never drawn again: a single card with a phone number written
+      // 3-3-4 after it, which is left whole whatever the card's tail and its first digits
+      // read as.
+      const couldRunOn = secondWritten !== "" || !/^ \d{3} \d{3} \d{4}$/.test(tailText);
       if (
         couldRunOn &&
         (runsOn(text, written, layout[0] ?? 0) ||
@@ -754,12 +752,25 @@ describe("removing what must not be stored", () => {
     );
   });
 
-  it("N2: does not run a card on into a less usual card made of its own tail and what follows", () => {
-    // 6149 7196 5096 555 passes for a fifteen-digit card. The sixteen-digit one stands.
+  it("V4: runs the removal on through every card that starts inside the first, except into a 3-3-4 phone number", () => {
+    for (const text of [
+      "Cards 2221-6961-2307-2567-3427-058321-21876",
+      "Cards 4876 5090 7052 3876 4769 4525 4105 0541 830",
+      "Cards 3601 6126 1633 2945 6281 9896 3634 6123 44",
+      "Ref 4002\u20136011 5713 8442 4302 311",
+      "Ref 4002 6011 5713 8442 4302 311",
+      "Ref 4008\u20134913 2457 3430 6",
+      "Ref 4006\u20133661 3669 9890 79",
+    ]) {
+      const cleaned = redactInbound(text);
+      expect(cleaned, JSON.stringify(text)).toContain("[card number removed]");
+      expect(cleaned, JSON.stringify(text)).not.toMatch(/\d{4}/);
+    }
+    // 6149 7196 5096 555 passes for a fifteen-digit card, but its last group begins a
+    // phone number written 3-3-4, and that is left whole.
     expect(redactInbound("ref 12 5571.6149.7196.5096 555 010 0199")).toBe(
       "ref 12 [card number removed] 555 010 0199",
     );
-    // A card as usual as the first still moves the end.
     expect(redactInbound("Ref 4008 4111 1111 1111 1111")).toBe("Ref [card number removed]");
   });
 
