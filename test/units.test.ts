@@ -722,6 +722,13 @@ describe("removing what must not be stored", () => {
     );
   });
 
+  it("T7: takes two eight-digit groups for dates only when both are real calendar dates", () => {
+    expect(redactInbound("24022000 31021906")).toBe("[card number removed]");
+    expect(redactInbound("Available 23112026 - 25112026")).toBe("Available 23112026 - 25112026");
+    // 29 February exists in 2024 and not in 2023.
+    expect(redactInbound("29022024 28022024")).toBe("29022024 28022024");
+  });
+
   it("scrubs a date of birth in the forms an office would write or read back", () => {
     const secrets = ["1999-04-02", "Acme Health 12345"];
     for (const said of [

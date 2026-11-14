@@ -86,7 +86,10 @@ function writtenLikeACard(sizes: number[]): boolean {
   return sizes.slice(0, -1).every((size) => size === 4) && last >= 1 && last <= 4;
 }
 
-/** Whether eight digits read as a date, in any of the usual orders of day, month and year. */
+/**
+ * Whether eight digits read as a real calendar date from 1900 to 2099, in any of the usual
+ * orders of day, month and year. 31 February is no date, so it does not shield a card.
+ */
 function isCompactDate(digits: string): boolean {
   if (digits.length !== 8) {
     return false;
@@ -97,7 +100,8 @@ function isCompactDate(digits: string): boolean {
     Number(month) >= 1 &&
     Number(month) <= 12 &&
     Number(day) >= 1 &&
-    Number(day) <= 31;
+    // A real day of that month: the day after the last one rolls over into the next month.
+    new Date(Date.UTC(Number(year), Number(month) - 1, Number(day))).getUTCDate() === Number(day);
   return (
     plausible(digits.slice(4), digits.slice(2, 4), digits.slice(0, 2)) ||
     plausible(digits.slice(4), digits.slice(0, 2), digits.slice(2, 4)) ||
