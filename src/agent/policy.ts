@@ -159,6 +159,30 @@ export function wroteNumber(text: string, wanted: string): boolean {
           (!COLON_OR_SLASH.test(cleaned.charAt(group.end)) ||
             DIGIT.test(cleaned.charAt(group.end + 1)))),
     }));
+  // A decimal amount is one amount. The group that a single dot joins to a priced group, on
+  // the side away from the currency sign, is part of the same price (4155552671.00$).
+  for (let at = 0; at < groups.length; at += 1) {
+    const group = groups[at];
+    const left = groups[at - 1];
+    const right = groups[at + 1];
+    if (!group) {
+      continue;
+    }
+    if (
+      left &&
+      cleaned.slice(left.end, group.start) === "." &&
+      PRICE_AFTER.test(cleaned.slice(group.end, group.end + 6))
+    ) {
+      left.other = true;
+    }
+    if (
+      right &&
+      cleaned.slice(group.end, right.start) === "." &&
+      PRICE_BEFORE.test(cleaned.slice(Math.max(0, group.start - 6), group.start))
+    ) {
+      right.other = true;
+    }
+  }
 
   for (let first = 0; first < groups.length; first += 1) {
     const start = groups[first];

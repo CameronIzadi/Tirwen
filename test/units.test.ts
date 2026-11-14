@@ -781,6 +781,15 @@ describe("what a check of her own words accepts", () => {
     expect(wroteNumber("Budget \u20b9 4155552671", wanted)).toBe(false);
   });
 
+  it("O2: takes both halves of a decimal amount for the price", () => {
+    const wanted = "+14155552671";
+    expect(wroteNumber("Budget 4155552671.00$", wanted)).toBe(false);
+    expect(wroteNumber("Budget $4155552671.00", wanted)).toBe(false);
+    expect(wroteNumber("Budget $00.4155552671", wanted)).toBe(false);
+    // A number written with dots, with a separate price after it, is still read.
+    expect(wroteNumber("415.555.2671 $45.00", wanted)).toBe(true);
+  });
+
   it("finds the number in 900 generated texts, with other numbers on both sides", () => {
     const random = seededRandom(7);
     const pick = (n: number) => Math.floor(random() * n);
