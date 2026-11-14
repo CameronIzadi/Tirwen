@@ -588,6 +588,18 @@ function wordsIn(text: string): string[] {
     .filter((word) => word !== "");
 }
 
+/**
+ * The ways a stored name may be written in plain letters: as it is, and with wide forms
+ * and accents folded away ("Luna S\u00fcn" as "luna sun"). Used only to stop a pick, never to
+ * make one: a name she would type without its accent must still be able to say "she may
+ * have meant me".
+ */
+function waysToWrite(text: string): string[][] {
+  const folded = text.normalize("NFKD").replace(/\p{M}/gu, "");
+  const ways = [wordsIn(text), wordsIn(folded)].filter((words) => words.length > 0);
+  return ways.filter((words, i) => ways.findIndex((w) => w.join(" ") === words.join(" ")) === i);
+}
+
 /** Where a name's words stand in her message, next to each other and in order. */
 function runsOf(tokens: readonly string[], words: readonly string[]): number[] {
   const starts: number[] = [];
@@ -810,12 +822,10 @@ export function readHerPick(herAnswer: string, offers: readonly OfferFacts[]): s
     namesByBusiness.set(offer.connectedBusinessId, names);
     everyNameByBusiness.set(
       offer.connectedBusinessId,
-      [offer.businessName, offer.businessAlsoCalled ?? ""]
-        .map((name) => wordsIn(name))
-        .filter((words) => words.length > 0),
+      [offer.businessName, offer.businessAlsoCalled ?? ""].flatMap((name) => waysToWrite(name)),
     );
     for (const text of [offer.businessName, offer.businessAlsoCalled ?? "", offer.serviceName]) {
-      for (const word of wordsIn(text)) {
+      for (const word of waysToWrite(text).flat()) {
         otherWords.add(word);
       }
     }
@@ -831,7 +841,13 @@ export function readHerPick(herAnswer: string, offers: readonly OfferFacts[]): s
   // other, so nothing is picked by names in this batch.
   // Every person's name counts here, including one that is never matched: "Luna Sun"
   // the stylist is still what her "Luna Sun" may mean.
-  if (offers.some((offer) => wordsIn(offer.staffName).some((word) => otherWords.has(word)))) {
+  if (
+    offers.some((offer) =>
+      waysToWrite(offer.staffName)
+        .flat()
+        .some((word) => otherWords.has(word)),
+    )
+  ) {
     return undefined;
   }
   // The same goes for two people who share a word of their names: "Dana" and "Dana Sun",
@@ -862,8 +878,11 @@ export function readHerPick(herAnswer: string, offers: readonly OfferFacts[]): s
   // A person's name alone is not enough, and nor are two businesses. Which businesses
   // she named is asked of every name on file. Whether the one she named may be picked is
   // asked of its usable names only.
+  // For this question her commas and full stops are ignored: a place called "Luna, Sun"
+  // is named by "Luna, Sun", though no name is ever matched across a comma for a pick.
+  const unbroken = tokens.filter((token) => token !== BREAK);
   const named = [...everyNameByBusiness].filter(([, every]) =>
-    every.some((words) => runsOf(tokens, words).length > 0),
+    every.some((words) => runsOf(unbroken, words).length > 0),
   );
   const business = named.length === 1 ? named[0]?.[0] : undefined;
   const names = business === undefined ? [] : (namesByBusiness.get(business) ?? []);

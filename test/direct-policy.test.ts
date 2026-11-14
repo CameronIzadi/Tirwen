@@ -1460,6 +1460,37 @@ describe("what the final review of the reader found", () => {
   });
 });
 
+describe("what the confirming check of the final review found", () => {
+  const sunday = new Date("2026-11-15T16:00:00.000Z");
+  const luna = offer(1, "Luna Salon", "Dana", { businessAlsoCalled: "Luna", startsAt: sunday });
+  const wide = String.fromCodePoint(0xff2c, 0xff55, 0xff4e, 0xff41, 0x20, 0xff33, 0xff55, 0xff4e);
+  const umlaut = `Luna S${String.fromCodePoint(0xfc)}n`;
+
+  it("lets a place whose name holds a comma or a full stop stop a pick", () => {
+    for (const name of ["Luna, Sun", "Luna. Sun"]) {
+      const list = [luna, offer(2, name, "Kim")];
+      expect(pick(name, list), name).toBeUndefined();
+      expect(pick(`${name} please`, list), name).toBeUndefined();
+      expect(pick("1", list), name).toBe("offer-1");
+    }
+    // With a place called "Luna Sun" on the list, a comma of hers does not hide its name.
+    const list = [luna, offer(2, "Luna Sun", "Kim")];
+    expect(pick("Luna, Sun", list)).toBeUndefined();
+    expect(pick("Luna. Sun", list)).toBeUndefined();
+    expect(pick("Luna, Sun", [luna])).toBe("offer-1");
+  });
+
+  it("lets a name written wide or with an accent stop a pick when she types it plain", () => {
+    expect(pick("Luna Sun", [luna, offer(2, wide, "Kim")])).toBeUndefined();
+    expect(pick("Luna Sun", [luna, offer(2, umlaut, "Kim")])).toBeUndefined();
+    expect(pick("Luna Sun", [luna, offer(2, "Halo Nails", wide)])).toBeUndefined();
+    expect(pick("Luna Sun", [luna, offer(2, "Halo Nails", umlaut)])).toBeUndefined();
+    // Such a name still cannot be picked by name, only by its number.
+    expect(pick("2", [luna, offer(2, umlaut, "Kim")])).toBe("offer-2");
+    expect(pick("Luna Sun", [luna])).toBe("offer-1");
+  });
+});
+
 describe("direct booking policy", () => {
   const now = new Date("2026-11-14T15:00:00.000Z");
   const later = new Date("2026-11-15T15:00:00.000Z");
