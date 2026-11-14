@@ -207,18 +207,40 @@ It also showed one new collision that the README's general sentence already cove
 
 Each fix was made as its own small change, and each test, old and new, was seen to fail with its fix taken out of the final code. The generated tests now also produce both layouts of P5, a three-line contact list with a +1 number first, a price with a spaced currency sign, non-breaking spaces round dashes, and a security code with an expiry after it. They print 802 distinct layouts in the 900 phone texts, 398 and 470 in the two tests of 600 card texts, and 23 in the 600 texts with no card.
 
-Nothing has been reviewed since these fixes.
+These fixes were read in the twelfth pass.
+
+## Twelfth pass
+
+**GPT-6.1 Sol (xhigh effort): fail.** It read the six fixes of the eleventh pass, with 196 passing tests, and ran every probe on three versions: `main`, the branch after the tenth pass, and its tip. It confirmed R1 and O1 as correct and called R2, R3, O2 and O3 partly correct. It ran 126,042 cases through the phone check and 154,023 through the card filter on each of the three versions.
+
+- **No complete card survived** in 60,000 generated cases across the supported brands, lengths, layouts and separators.
+- It judged the risk that remains to be wrong yeses for a phone number and lost text, not a stored card.
+- It again did not reproduce the old reports about non-breaking spaces, en dashes and "Suite 415? 555? 2671?".
+
+| What it found                                                                                                                                                                           | From                                     | What was done                                                                                                                                                                                                                   | Test                                                                                            |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| Brackets round an area code defeated the slash in the foreign-code guard: "+49 (30) / 415-555-2671", "+49 (30)/415-555-2671" and "+49 30 / (415) 555-2671" were accepted as a US number | Older, and for the second the tenth pass | The slash in that guard may have a closing bracket on its left and an opening one on its right. Nothing else in the guard changed                                                                                               | `units`: "S1: keeps a foreign country code in mind across a slash beside a bracketed area code" |
+| The security-code rule ate ordinary text on the line after a card: "123-125 Main St" lost its 123, and so did "123.456 MHz"                                                             | The eleventh pass (R3)                   | The date and amount shapes of the eleventh pass were taken out. The digits after a card are left alone when a dot or a dash with no space joins them to more digits, with one exception: an expiry after the dash ("123-12/29") | `units`: "S2: leaves ordinary text that starts with digits on the line after a card"            |
+| "Invoice 45 $ 4155552671.00" was accepted as a phone number: the sign had digits one space away on both sides, so neither side was taken for a price                                    | The eleventh pass (R2)                   | Not changed. The README states it as a limit                                                                                                                                                                                    | None                                                                                            |
+| Two eight-digit dates with a year before 1900 were removed as a card ("24011802 22011802")                                                                                              | Older                                    | Not changed. The README now gives the range of years, 1900 to 2099                                                                                                                                                              | None                                                                                            |
+| A lone carriage return or a narrow no-break space between the groups of a phone number is not accepted                                                                                  | Older                                    | Not changed. The README says so                                                                                                                                                                                                 | None                                                                                            |
+
+The sentence in the known limits about a US number written after another country's number was rewritten against the code, with the slash and its seven-digit limit in it.
+
+Each change was seen to fail its test when taken out of the final code, and the second also fails its test against the rule it replaced. The generated tests now also hold the three bracketed-slash layouts and ordinary text on the line after a card. They print 802 distinct layouts in the 900 phone texts, 398 and 478 in the two tests of 600 card texts, and 23 in the 600 texts with no card.
+
+Nothing has been reviewed since these two changes.
 
 ## Where this stands
 
-Eleven passes by a second model: nine by Sol and two by Astra. Sol's verdict was "fail" every time. The count of errors went eight, eleven, six, five, five, six, five, seven, seven, and what they were about narrowed each time:
+Twelve passes by a second model: ten by Sol and two by Astra. Sol's verdict was "fail" every time. The count of errors went eight, eleven, six, five, five, six, five, seven, seven, four, and what they were about narrowed each time:
 
 - **Passes one and two** found faults in the design: an approval page that could describe the wrong action, a model that could grant itself permission, a run that could be abandoned.
 - **Passes three to five** found faults that needed a crash, an outage or a slow provider, most of them in the life of an approval link.
-- **Passes six and seven, the last check and the tenth and eleventh passes** found faults in two small functions that read card numbers and phone numbers out of text. Both were rewritten more than once. Fixing one case kept breaking another until each was rebuilt on a stated rule and given generated tests. The tenth pass still found seven, two of them opened by the fixes before it. The eleventh found seven more, three of them opened by the tenth pass's nine fixes.
+- **Passes six and seven, the last check and the tenth and eleventh passes** found faults in two small functions that read card numbers and phone numbers out of text. Both were rewritten more than once. Fixing one case kept breaking another until each was rebuilt on a stated rule and given generated tests. The tenth pass still found seven, two of them opened by the fixes before it. The eleventh found seven more, three of them opened by the tenth pass's nine fixes. The twelfth found four, two of them opened by the eleventh pass's six, and no card that survives.
 
 Three things to take from this:
 
 1. **The tests passed before every one of these passes.** A review by a second model found what the tests did not. Anything added to this code deserves the same.
 2. **About one fix in three brought a new fault with it.** Small, local fixes with a test each did better than rewrites.
-3. **The last fixes have not been read by a second model.** They are the six changes listed under "Eleventh pass" (R1 to R3 and O1 to O3 in the test names). Have the next reviewer start there.
+3. **The last fixes have not been read by a second model.** They are the two changes listed under "Twelfth pass" (S1 and S2 in the test names). Have the next reviewer start there.
