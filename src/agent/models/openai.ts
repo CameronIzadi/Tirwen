@@ -5,6 +5,13 @@ export interface OpenAIModelOptions {
   /** Defaults to https://api.openai.com/v1 */
   baseUrl?: string;
   timeoutMs?: number;
+  /**
+   * The most tokens one response may produce. OpenAI counts reasoning tokens against it as
+   * well as what the model writes. Left out, the API's own limit applies.
+   */
+  maxOutputTokens?: number;
+  /** What requests are sent with. Tests pass their own, so nothing reaches the network. */
+  fetch?: typeof fetch;
 }
 
 type InputItem =
@@ -12,20 +19,32 @@ type InputItem =
   | { type: "function_call"; call_id: string; name: string; arguments: string }
   | { type: "function_call_output"; call_id: string; output: string };
 
-interface ResponsesOutputItem {
-  type: string;
-  call_id?: string;
-  name?: string;
-  arguments?: string;
-  content?: { type: string; text?: string }[];
-}
+/** The statuses OpenAI documents for a response. Only these are repeated in an error. */
+const KNOWN_STATUSES = ["completed", "failed", "in_progress", "cancelled", "queued", "incomplete"];
 
 /**
  * OpenAI's Responses API, called over plain HTTPS.
  *
- * NOT YET RUN AGAINST THE LIVE API. No API key was available when this was written
- * (2026-11-13). The request and response shapes follow the published Responses API.
- * Check them with a real key before relying on this file.
+ * Run against the live API on 2026-11-14, as the file stood at commit b76da22: five calls,
+ * `gpt-6.1-terra` at effort `low` and `gpt-6.1-sol` at effort `medium`, each with
+ * `max_output_tokens` 2000, `store: false` and the app's real tool list for a customer's
+ * run. All came back HTTP 200 with status `completed`. The API accepted the tool schemas,
+ * `reasoning.effort` and `max_output_tokens` as sent. Each model answered with one
+ * `function_call`, which was read correctly. A second turn that handed the call and its
+ * output back was accepted, and Sol then answered with a message whose only part was an
+ * empty `output_text`, which is read as no text and no tool calls.
+ *
+ * NOT run against the live API: a cut-off response (`incomplete`), a failed status, a
+ * timeout, the checks added after that commit (only a `completed` response is acted on;
+ * transport and parser errors get fixed wording; the whole response is refused when a
+ * function call is not finished, has a name or id that is not shaped like one, repeats
+ * another call's id or has arguments that are not a string, when a message is not finished,
+ * is not the assistant's or has text that is not a string, when an item is not an object
+ * with a type, or when a token count is not a whole number from 0 to 1,000,000,000), the
+ * app's own server, and any other effort. Items of other types are not checked.
+ *
+ * The effort and output cap parameters (`reasoning.effort`, `max_output_tokens`) and the
+ * `incomplete` status follow OpenAI's reference as read on 2026-11-14.
  */
 export class OpenAIModel implements ModelClient {
   private readonly baseUrl: string;
@@ -37,7 +56,41 @@ export class OpenAIModel implements ModelClient {
   }
 
   async respond(request: ModelRequest): Promise<ModelResponse> {
-    const response = await fetch(`${this.baseUrl}/responses`, {
+    // Looked up at call time, so a test that replaces the global one is honoured.
+    const send = this.options.fetch ?? globalThis.fetch;
+    const ours = AbortSignal.timeout(this.timeoutMs);
+    // The runtime's own error can repeat the key (a header it would not accept) and the
+    // provider's can repeat anything. This error is stored and logged, so its wording is
+    // fixed and the original is not kept as a cause.
+    const response = await this.post(send, ours, request);
+    if (!response) {
+      throw new Error(
+        ours.aborted
+          ? "the model request could not be completed (timed out)"
+          : "the model request could not be completed",
+      );
+    }
+    if (!response.ok) {
+      throw new Error(`the model request failed with status ${response.status}`);
+    }
+    return this.read(response);
+  }
+
+  /** The request. Undefined when it could not be completed, whatever the reason. */
+  private async post(
+    send: typeof fetch,
+    signal: AbortSignal,
+    request: ModelRequest,
+  ): Promise<Response | undefined> {
+    try {
+      return await this.send(send, signal, request);
+    } catch {
+      return undefined;
+    }
+  }
+
+  private send(send: typeof fetch, signal: AbortSignal, request: ModelRequest): Promise<Response> {
+    return send(`${this.baseUrl}/responses`, {
       method: "POST",
       headers: {
         authorization: `Bearer ${this.options.apiKey}`,
@@ -55,41 +108,172 @@ export class OpenAIModel implements ModelClient {
         })),
         // Conversations are kept in our own database, word for word. Nothing is stored upstream.
         store: false,
+        // Each is sent only when set, so that leaving one out means the API's default.
+        // No temperature is sent: the models reject it while reasoning is on.
+        ...(request.effort ? { reasoning: { effort: request.effort } } : {}),
+        ...(this.options.maxOutputTokens !== undefined
+          ? { max_output_tokens: this.options.maxOutputTokens }
+          : {}),
       }),
-      signal: AbortSignal.timeout(this.timeoutMs),
+      signal,
     });
-    if (!response.ok) {
-      throw new Error(`the model request failed with status ${response.status}`);
-    }
-    const data = (await response.json()) as {
-      output?: ResponsesOutputItem[];
-      usage?: { input_tokens?: number; output_tokens?: number };
-    };
+  }
 
+  private async read(response: Response): Promise<ModelResponse> {
+    // A parser's error quotes the text it could not read, so it is not passed on either.
+    const parsed: unknown = await response.json().catch(() => undefined);
+    if (typeof parsed !== "object" || parsed === null) {
+      throw new Error("the model's answer was not JSON");
+    }
+    const data = parsed as {
+      status?: unknown;
+      error?: unknown;
+      incomplete_details?: { reason?: unknown } | null;
+      output?: unknown;
+      usage?: unknown;
+    };
+    if (data.status === "incomplete") {
+      // A response that was cut off comes back with HTTP 200. It can hold half a tool call,
+      // so none of it is used: the run fails and the event is tried again.
+      const reason = data.incomplete_details?.reason;
+      if (reason === "max_output_tokens") {
+        throw new Error(
+          "the model's response was cut off (max_output_tokens). Raise MODEL_MAX_OUTPUT_TOKENS if this keeps happening",
+        );
+      }
+      // Only a reason from OpenAI's documented list is repeated. Anything else is their text.
+      const known =
+        reason === "content_filter" || reason === "max_messages" || reason === "steered";
+      throw new Error(
+        `the model's response was incomplete (${known ? reason : "no known reason"})`,
+      );
+    }
+    // Only a completed response is acted on. A failed one comes back with HTTP 200 too, and
+    // can still carry a tool call. Nothing from the response is repeated in these errors.
+    if (data.status !== "completed") {
+      const status = KNOWN_STATUSES.find((known) => known === data.status);
+      throw new Error(
+        `the model's response was not a completed one (status: ${status ?? "missing or not a known one"})`,
+      );
+    }
+    if (data.error !== undefined && data.error !== null) {
+      throw new Error("the model's response carried an error");
+    }
+    if (!Array.isArray(data.output)) {
+      throw new Error("the model's response had no list of output");
+    }
+
+    // Every item is checked before anything is handed back, so one bad item means no tool
+    // call from this response runs. An item of a kind not read here (reasoning, and
+    // whatever comes later) is skipped untouched.
     const toolCalls: ToolCall[] = [];
     const texts: string[] = [];
-    for (const item of data.output ?? []) {
-      if (item.type === "function_call" && item.call_id && item.name) {
-        toolCalls.push({ id: item.call_id, name: item.name, arguments: item.arguments ?? "{}" });
+    const seen = new Set<string>();
+    for (const item of data.output as unknown[]) {
+      if (!isRecord(item) || typeof item.type !== "string") {
+        throw new Error(MALFORMED_ITEM);
+      }
+      if (item.type === "function_call") {
+        // The whole response can be completed while one call in it is marked unfinished.
+        const finished = item.status === undefined || item.status === "completed";
+        // The name and the id are stored on the run and handed back to the API, so each
+        // must look like one. A name the database cannot hold would otherwise come back
+        // inside the database's own error.
+        if (
+          !finished ||
+          typeof item.call_id !== "string" ||
+          !CALL_ID.test(item.call_id) ||
+          typeof item.name !== "string" ||
+          !TOOL_NAME.test(item.name) ||
+          typeof item.arguments !== "string"
+        ) {
+          throw new Error(MALFORMED_ITEM);
+        }
+        // Two calls under one id could not be told apart when their outputs go back.
+        if (seen.has(item.call_id)) {
+          throw new Error(MALFORMED_ITEM);
+        }
+        seen.add(item.call_id);
+        toolCalls.push({ id: item.call_id, name: item.name, arguments: item.arguments });
       } else if (item.type === "message") {
-        for (const part of item.content ?? []) {
-          if (part.type === "output_text" && part.text) {
-            texts.push(part.text);
+        const finished = item.status === undefined || item.status === "completed";
+        // A message that is not the assistant's is not the model's answer.
+        const ours = item.role === undefined || item.role === "assistant";
+        if (!finished || !ours || (item.content !== undefined && !Array.isArray(item.content))) {
+          throw new Error(MALFORMED_ITEM);
+        }
+        for (const part of (item.content ?? []) as unknown[]) {
+          if (!isRecord(part)) {
+            throw new Error(MALFORMED_ITEM);
+          }
+          if (part.type === "output_text") {
+            if (typeof part.text !== "string") {
+              throw new Error(MALFORMED_ITEM);
+            }
+            // The live API closes a run with an empty text. That is nothing said.
+            if (part.text) {
+              texts.push(part.text);
+            }
           }
         }
       }
     }
+    const usage = readUsage(data.usage);
     return {
       text: texts.length > 0 ? texts.join("\n") : undefined,
       toolCalls,
-      usage: data.usage
-        ? {
-            inputTokens: data.usage.input_tokens ?? 0,
-            outputTokens: data.usage.output_tokens ?? 0,
-          }
-        : undefined,
+      usage,
     };
   }
+}
+
+const MALFORMED_ITEM = "the model's response had an output item that was unfinished or malformed";
+
+/** OpenAI's own rule for a function's name. */
+const TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
+/** Visible ASCII with no spaces. The ids the live API sent were far shorter than 200. */
+const CALL_ID = /^[!-~]{1,200}$/;
+/**
+ * The most tokens one response may report on either side. No real response comes near it.
+ * It keeps the runner's sum over a run's turns exact, which a few counts near the largest
+ * safe integer would not.
+ */
+const MAX_TOKEN_COUNT = 1_000_000_000;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * The token counts, which the runner adds up and stores. A count that is not a plain whole
+ * number would be joined on as text or break the write, and the database's error would
+ * then quote it. Other fields inside `usage` are ignored.
+ */
+function readUsage(usage: unknown): ModelResponse["usage"] {
+  if (usage === undefined || usage === null) {
+    return undefined;
+  }
+  if (!isRecord(usage)) {
+    throw new Error(MALFORMED_USAGE);
+  }
+  return { inputTokens: count(usage.input_tokens), outputTokens: count(usage.output_tokens) };
+}
+
+const MALFORMED_USAGE = "the model's response had token counts that were not whole numbers";
+
+function count(value: unknown): number {
+  if (value === undefined) {
+    return 0;
+  }
+  if (
+    typeof value !== "number" ||
+    !Number.isSafeInteger(value) ||
+    value < 0 ||
+    value > MAX_TOKEN_COUNT
+  ) {
+    throw new Error(MALFORMED_USAGE);
+  }
+  return value;
 }
 
 function toInputItems(message: ModelMessage): InputItem[] {

@@ -1,33 +1,55 @@
 import { serve } from "@hono/node-server";
 import { createMetis } from "./app.js";
-import { loadConfig } from "./config.js";
+import { failureText, loadConfig, loadEnvFile, runEntryPoint } from "./config.js";
 
-const config = loadConfig();
-const metis = createMetis(config);
-const production = config.METIS_ENV === "production";
+// Everything the server does at start is inside this one call, so that no error leaves
+// the process with its own words: a driver's error can quote the connection address.
+await runEntryPoint("Starting the server", async () => {
+  // Settings come from .env when there is one. What is already in the environment wins.
+  loadEnvFile();
+  const config = loadConfig();
+  const metis = createMetis(config);
+  const production = config.METIS_ENV === "production";
 
-if (!production) {
-  // Locally the database may be brand new, so bring it up to date on start.
-  // In production, run `npm run db:migrate` as a deliberate step instead.
-  await metis.migrate();
-  if (!config.OPENAI_API_KEY) {
-    console.log("No OPENAI_API_KEY set: using the scripted demo model.");
+  if (!production) {
+    // Locally the database may be brand new, so bring it up to date on start.
+    // In production, run `npm run db:migrate` as a deliberate step instead.
+    await metis.migrate();
+    if (!config.OPENAI_API_KEY) {
+      console.log("No OPENAI_API_KEY set: using the scripted demo model.");
+    }
+    if (!config.METIS_VAULT_KEY) {
+      console.log("No METIS_VAULT_KEY set: sealed values will not survive a restart.");
+    }
+    console.log(
+      config.LINQ_API_KEY
+        ? "Texting goes through Linq. Voice is a stand-in."
+        : "No LINQ_ settings: texting and voice are stand-ins, and nothing is sent.",
+    );
   }
-  if (!config.METIS_VAULT_KEY) {
-    console.log("No METIS_VAULT_KEY set: sealed values will not survive a restart.");
+
+  if (config.QUEUE === "inline") {
+    // With Inngest, housekeeping is a scheduled function. Without it, a plain timer does the job.
+    setInterval(() => {
+      metis.housekeeping().catch((error: unknown) => {
+        // A database error carries the query's values, which can be her text, her number
+        // or an approval link's sealed text. So only what failureText allows is printed.
+        console.error(`housekeeping failed: ${failureText(error)}`);
+      });
+    }, 60_000).unref();
   }
-}
 
-if (config.QUEUE === "inline") {
-  // With Inngest, housekeeping is a scheduled function. Without it, a plain timer does the job.
-  setInterval(() => {
-    metis.housekeeping().catch((error) => console.error("housekeeping failed:", error));
-  }, 60_000).unref();
-}
-
-// Outside production the server has endpoints that can pose as any customer, so it
-// listens on this machine only.
-const hostname = production ? "0.0.0.0" : "127.0.0.1";
-serve({ fetch: metis.http.fetch, port: config.PORT, hostname }, (info) => {
-  console.log(`Metis is listening on http://${hostname}:${info.port} (${config.METIS_ENV})`);
+  // Outside production the server has endpoints that can pose as any customer, so it
+  // listens on this machine only.
+  const hostname = production ? "0.0.0.0" : "127.0.0.1";
+  const server = serve({ fetch: metis.http.fetch, port: config.PORT, hostname }, (info) => {
+    console.log(`Metis is listening on http://${hostname}:${info.port} (${config.METIS_ENV})`);
+  });
+  // serve() returns before the port is taken. A port already in use is reported later,
+  // as an event, after the call above has finished. With no listener Node would print
+  // the raw error.
+  server.on("error", (error: unknown) => {
+    console.error(`The server failed: ${failureText(error)}`);
+    process.exit(1);
+  });
 });

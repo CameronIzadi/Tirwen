@@ -11,7 +11,7 @@ import { MAX_ATTEMPTS, STALE_CLAIM_MINUTES } from "../events/router.js";
 import { ApprovalGranted, CallEnded, MessageReceived, TimerFired } from "../events/types.js";
 import { safeErrorText } from "../secrets/redact.js";
 import { buildContext } from "./context.js";
-import type { ModelClient, ModelMessage } from "./model.js";
+import type { ModelClient, ModelMessage, ReasoningEffort } from "./model.js";
 import { allowMessageToCustomer } from "./policy.js";
 import { executeTool, herRecentWords, keyMaker, type ToolContext, toolsFor } from "./tools.js";
 
@@ -20,6 +20,8 @@ export interface RunnerDeps {
   model: ModelClient;
   /** Model names by kind of run, so each can be changed without touching code. */
   models: { main: string; routine: string };
+  /** Reasoning effort by kind of run. Left out, no effort is sent and the provider's default applies. */
+  efforts?: { main: ReasoningEffort; routine: ReasoningEffort };
   outbox: Outbox;
   approvals: Approvals;
   clock: Clock;
@@ -200,6 +202,7 @@ export class Runner {
           trust: event.trust,
           conversationId: thread.id,
           model: this.deps.models.main,
+          effort: this.deps.efforts?.main,
           herWords: thread.herWords,
         });
       }
@@ -227,6 +230,7 @@ export class Runner {
           trust: event.trust,
           conversationId: report.conversationId,
           model: this.deps.models.routine,
+          effort: this.deps.efforts?.routine,
           eventNote,
           herWords: [],
         });
@@ -245,6 +249,7 @@ export class Runner {
           trust: event.trust,
           conversationId,
           model: this.deps.models.routine,
+          effort: this.deps.efforts?.routine,
           eventNote,
           herWords: [],
         });
@@ -261,6 +266,7 @@ export class Runner {
       trust: Trust;
       conversationId: string;
       model: string;
+      effort?: ReasoningEffort | undefined;
       herWords: string[];
       eventNote?: string | undefined;
     },
@@ -322,6 +328,8 @@ export class Runner {
         system: context.system,
         messages: transcript,
         tools,
+        // No key at all when there is no effort, so a request without one is unchanged.
+        ...(input.effort ? { effort: input.effort } : {}),
       });
       usage.inputTokens += response.usage?.inputTokens ?? 0;
       usage.outputTokens += response.usage?.outputTokens ?? 0;

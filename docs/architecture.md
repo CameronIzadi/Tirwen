@@ -1,14 +1,14 @@
 # Architecture
 
-This note explains how one event travels through Metis, what each part is responsible for, and what is still a stand-in. It describes the code as it stands on 13 November 2026.
+This note explains how one event travels through Metis, what each part is responsible for, and what is still a stand-in. It describes the code as it stands on 14 November 2026.
 
 ## One event, start to finish
 
-1. **Something happens.** A customer texts, a booking call ends, or a timer fires. A provider's webhook (or our own code, for timers and approvals) hands the router one event.
+1. **Something happens.** A customer texts, a booking call ends, or a timer fires. A provider's webhook (or our own code, for timers and approvals) hands the router one event. A webhook route checks the provider's signature first (see "Texting through Linq").
 2. **The router cleans and stores it once** (`src/events/router.ts`). Card numbers and approval links are removed from incoming text first. From a call report it also removes the details that were given to that office, her date of birth and insurance, in the forms code can recognise (`src/secrets/redact.ts`). If those details cannot be read, the report's words are withheld and only its outcome is kept. The event's type, source and provider id form a key with a unique index. A repeat delivery hits the index and is dropped.
 3. **The router finds the customer.** A text is matched by its phone number. A first text from a new number creates the customer: that text is her agreement to be texted. A call result is matched by our own call id, which is written before the call is placed. An event that matches nobody is dropped.
 4. **The router sets the trust level.** Her own text is `customer`. A call result is `third_party`: someone else's words. Timers and approvals are `system`.
-5. **The queue runs it** (`src/workflows/`). Locally this is a loop in the same process. In production it is meant to be Inngest, one run at a time per customer.
+5. **The queue runs it** (`src/workflows/`). Locally this is a loop in the same process, in the order events arrived. With `QUEUE=inngest` it is Inngest, one run at a time per customer and not always in the order they arrived (see "The queue on Inngest").
 6. **The runner claims the event** (`src/agent/runner.ts`). One update moves it to `processing` and counts the attempt, so only one worker starts on it.
 7. **The runner opens her scope, with its hold on the event** (`src/db/scope.ts`). From here every database call is a short transaction as the role `metis_app` with her id set. Row security limits each query to her rows. Each transaction first renews the run's hold on the event and checks that the run still has it. A run that stays quiet for ten minutes can be replaced, and a run that was replaced finds out at its next write and stops.
 8. **The runner stores the inbound message**, then builds the context (`src/agent/context.ts`): her card, her businesses, upkeep, open tasks, what is waiting for approval, texts to her that did not go through, the recent messages, and a separate `from_others` block for notes and tasks that a run started by outside content left behind.
@@ -88,21 +88,66 @@ Housekeeping (`Metis.housekeeping` in `src/app.ts`) runs every minute and calls 
 
 ## What is a stand-in
 
-| Part                            | Now                                               | Later                                                                                       |
-| ------------------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| Texting                         | `FakeMessaging` records what it was asked to send | Linq or Sendblue, with a signed webhook                                                     |
-| Voice                           | `FakeVoice` records the call brief                | Retell AI or Vapi on a Twilio number                                                        |
-| Model                           | `ScriptedModel` in tests, `DemoModel` locally     | `OpenAIModel`, once it has been run with a key                                              |
-| Queue                           | `InlineQueue`                                     | Inngest                                                                                     |
-| Database                        | PGlite, in process                                | Supabase Postgres                                                                           |
-| Payments, email, product search | Not started                                       | Stripe's Link Agent Wallet, AgentMail or Resend, Shopify's catalog tools are the candidates |
+| Part                            | Now                                                                                                                                  | Later                                                                                       |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------- |
+| Texting                         | `FakeMessaging` records what it was asked to send. With the Linq settings given, `LinqMessaging`, which has not met the live service | Linq, once it has been run with an account                                                  |
+| Voice                           | `FakeVoice` records the call brief                                                                                                   | Retell AI or Vapi on a Twilio number                                                        |
+| Model                           | `ScriptedModel` in tests, `DemoModel` locally                                                                                        | `OpenAIModel`, once it has been run with a key                                              |
+| Queue                           | `InlineQueue`                                                                                                                        | Inngest. Run on its local dev server, not on its cloud                                      |
+| Database                        | PGlite, in process                                                                                                                   | Supabase Postgres. A local PostgreSQL 18 server has run the migrations and the tests        |
+| Payments, email, product search | Not started                                                                                                                          | Stripe's Link Agent Wallet, AgentMail or Resend, Shopify's catalog tools are the candidates |
+
+## Texting through Linq
+
+`src/channels/linq.ts` holds three things, all written from Linq's published Partner API v3 documentation on 14 November 2026 and never run against the live service.
+
+**Sending** (`LinqMessaging`). One request to `POST /v3/chats` with our line as `from`, her number as the one entry in `to`, the text as a `text` part, each attachment as a `media` part, and the action's key as `message.idempotency_key`. The adapter never retries. It stops waiting after 55 seconds, just inside the 60 seconds the outbox allows. Linq's success answer means the message was accepted. The id at `chat.message.id` is kept as the provider's reference.
+
+| What comes back                                                                                                                                                   | Recorded as | Why                                                                                          |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- | -------------------------------------------------------------------------------------------- |
+| A 2xx with a message id that is a UUID and is not our own key echoed back, and no error beside it                                                                 | `sent`      | Linq accepted it                                                                             |
+| A status and Linq code that Linq documents together as a refusal of the request (the table `REFUSALS`), in Linq's whole error body with the same status inside it | `failed`    | Linq itself refused, before anything was queued                                              |
+| A 4xx with a pair that is not in the table, or a body that is missing, incomplete or contradicts its status                                                       | `unknown`   | It is not clear who answered, or what happened                                               |
+| HTTP 404 or 409                                                                                                                                                   | `unknown`   | A 404 can be a reused key whose message was deleted. A 409 can be a chat still being created |
+| Any 5xx, a redirect, no answer in time, a broken connection                                                                                                       | `unknown`   | The request may have gone through                                                            |
+| A 2xx whose message id is missing, is not a UUID or is our own key echoed back, or that carries an error as well                                                  | `unknown`   | It probably went out and cannot be matched or trusted                                        |
+| A check that fails before the request (no text, too long, a bad number or address)                                                                                | `failed`    | Nothing was offered to Linq                                                                  |
+
+**Checking a delivery** (`verifyLinqSignature`). Linq signs by the Standard Webhooks scheme: HMAC-SHA256 over the `webhook-id` header, a dot, the `webhook-timestamp` header, a dot and the body's bytes as received, with the key that is the base64 part of the signing secret. The check needs all three headers, a timestamp within five minutes of our clock either way, and one `v1,` entry in `webhook-signature` that equals the digest under a constant-time comparison. Linq's older hex header is not accepted.
+
+**Reading a delivery** (`readLinqEvent`). Only `message.received` in the `2026-02-03` layout becomes an event, and only when the payload says it is an inbound message, from a phone number, in a thread that is not a group (`is_group` is `false`), to our own line (`owner_handle` is our number). Linq's schema lets those last two be empty. A message that would otherwise become an event and leaves either out is answered with an error and not taken in. One that could never become an event (an echo, a known group, another line, a sender that is not a phone number, nothing in it) is acknowledged whether or not those two are there. The event's `externalId` is Linq's id for the message, so Linq's retries and replays hit the router's dedupe key. Text and link parts become the body. Code writes the body in three cases: a message that is only an attachment, a card from an app (none of the card's own words are copied), and a text over 10,000 characters, which is replaced whole and never cut. A NUL or half of a surrogate pair is replaced by U+FFFD, because the database would refuse the event on every retry. An attachment whose address holds one, or is not an address, is left out. The checks run in an order: first everything that means a delivery can never be a customer's text (it is acknowledged), and only then the two that grant her trust.
+
+The route (`POST /webhooks/linq` in `src/http/app.ts`) does these in a fixed order: refuse a body over 1 MB (by its declared length, and again by its real length once read), check the signature, parse the JSON, read the event, call the router. A request that fails the signature check gets one fixed 401 and reaches nothing. An event that is fine and not for us gets a 200, so Linq does not send it again. A `message.received` that cannot be read gets a 500, so Linq retries and the failure shows on Linq's side. If the router throws, the request fails and Linq retries. A failure in any handler is logged as the method, the route's pattern and the error's class, and never the error's words or the path as requested: a database error carries the row it was writing, and a path can hold an approval token.
+
+`/dev/text` is registered only while texting is the stand-in.
+
+## The queue on Inngest
+
+`src/workflows/inngest.ts` declares two functions: `process-event`, with a concurrency limit of one per `customerId` and two retries, and `housekeeping`, on a cron each minute. Whether the SDK treats this process as talking to a local dev server or to Inngest's cloud is set from `METIS_ENV`, because outside cloud mode the SDK checks no signatures. The SDK reads other settings from the environment by itself, so three more things are pinned down in that file: production refuses to start if `INNGEST_DEV`, `INNGEST_BASE_URL`, `INNGEST_API_BASE_URL` or `INNGEST_EVENT_API_BASE_URL` is set, since each moves where events and keys are sent (checked once, when the app is built); unsigned registration is switched off, since the SDK otherwise lets an unsigned `PUT` make the process register itself; and a run that throws is reported to Inngest as one fixed sentence, since the SDK copies an error's words into its answer and the log.
+
+It was run on the local dev server on 14 November 2026. What that showed:
+
+- One run per event, and one customer's runs never overlapped while two customers' runs did.
+- A run that throws is tried three times in all (about 30 and 45 seconds apart), which is the runner's own limit. On the third the runner gives up and tells her.
+- With `QUEUE=inngest` there is no local housekeeping timer. The cron function does that job, and it requeued an event that had been stored and never queued.
+- Order is not kept within a customer. Events that arrived within the same fifth of a second ran in another order, and an event waiting for its retry was overtaken by a later one.
 
 ## Choices made here that someone should confirm
+
+- **A send is called failed only on a refusal Linq documents.** The table of status and code pairs was built from Linq's error pages. Only three of those pages say in words that nothing was queued (codes 2024, 2027 and 2032). The rest are taken as refusals because the page describes a fault in the request, the token, the permission, the recipient or the attachment. HTTP 429 with code 1007 is one of those. A 422 is never taken as a refusal, because no page gives it for a send.
+- **A webhook timestamp from the future is refused by the same five minutes** as one from the past. Linq documents only the past.
+- **A message Linq recovered late is acted on only if it was sent in the last 15 minutes.** Linq's documentation says to treat such a message as history. Acting on an old request could place a call she no longer wants.
+- **Code writes fixed words into the body in three cases:** a message that is only an attachment, a card from an app (marked at its place among her words, and left unmarked if the mark would push the body past 10,000 characters), and her own words over 10,000 characters (replaced whole). The router needs some text, a card's words are an app's and not hers, and a cut text could lose the end of what she asked.
+- **A Linq message that would become an event, and does not say whether its thread is a group or which line it was sent to, is refused with an error.** Linq's schema lets both be empty. If real messages leave them out, every text will fail loudly until this is revisited.
+- **Only a model response with status `completed` is acted on, and only if every item in it is well formed.** A failed or cut-off response, an unfinished tool call inside a completed one, or token counts that are not whole numbers, is an error, and the event is tried again.
+- **A `message.received` that cannot be read is answered with a 500,** so that Linq retries. Linq's own advice is to answer 200 quickly.
+- **One model call may produce at most 8,000 tokens by default,** reasoning included (`MODEL_MAX_OUTPUT_TOKENS`). OpenAI suggests 25,000 to start with. The lower figure bounds what a call can cost and is a judgment, not a measurement. A response the cap cut off is thrown away and the event is tried again, which costs again.
+- **Effort is `medium` for a run started by her text and `low` for a routine run.** An effort the model's page does not list is refused at start.
 
 - **TypeScript on Node.** Inngest's main SDK is TypeScript, and typed schemas suit code that agents will write.
 - **Dependencies were held to what runs on Node 20.** The machine this was written on has Node 20, which is past its end of life. Vitest 4 was chosen over 5, and the OpenAI client uses plain `fetch` instead of the SDK, because both newer packages need Node 22.
 - **A third-party run may still text her.** The design rule says a run that reads outside content cannot send. Here it can send to her and to nobody else, because telling her the result of a call is the point of the run.
-- **Card numbers and approval links are removed from incoming text before it is stored.** That is the one exception to keeping every message as it arrived.
+- **Card numbers and approval links are removed from incoming text before it is stored.** That, and what the Linq reader does to a text that cannot be stored as it came (see "Texting through Linq"), are the exceptions to keeping every message as it arrived.
 - **A booking call to a business she named needs no tap.** Her message asking for it is the approval. Money, health details for a new office, and repeats after an unconfirmed try do need one.
 - **A repeat after an unconfirmed call or payment needs her tap for 24 hours,** counted from when the outcome became unknown. After that it is treated as a new request.
 - **An approved action that has waited six hours without being sent is not sent.** She is told. After a long outage, what she asked for hours ago is no longer what she expects to happen now.

@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
+import postgres from "postgres";
 import type { ModelRequest } from "../src/agent/model.js";
 import { type Script, ScriptedModel } from "../src/agent/models/scripted.js";
 import { decideCall, type Grant } from "../src/agent/policy.js";
@@ -12,11 +14,125 @@ import { customerScope, type Scope, systemRun } from "../src/db/scope.js";
 import type { IngestResult } from "../src/events/router.js";
 import { Vault } from "../src/secrets/vault.js";
 
-/** One in-process Postgres with the migrations applied. Share it across the tests in a file. */
+/**
+ * One Postgres with the migrations applied. Share it across the tests in a file.
+ *
+ * It is in-process (PGlite) unless TEST_DATABASE_URL names a real server, as an admin
+ * connection string. Then each call makes a database of its own on that server.
+ */
 export async function freshDatabase(): Promise<Database> {
+  const serverUrl = process.env.TEST_DATABASE_URL;
+  if (serverUrl) {
+    return freshServerDatabase(serverUrl);
+  }
   const database = createDatabase();
   await database.migrate();
   return database;
+}
+
+/** Any fixed number: every test file must ask for the same lock. */
+const MIGRATE_LOCK = 4_815_162_342;
+
+/**
+ * The settings after the ? that the tests' address may carry: a short list of ones known
+ * to be safe. Every other setting is refused, because the postgres driver forwards
+ * whatever it does not use itself in the message that opens the connection, after the
+ * user and the database, and some forwarded names change the database, the user, the
+ * role or the search path (?database=x, ?user=y, ?options=, ?role=, ?search_path=).
+ */
+const SAFE_ADDRESS_SETTINGS = new Set([
+  "sslmode",
+  "ssl",
+  "sslrootcert",
+  "sslcert",
+  "sslkey",
+  "sslnegotiation",
+  "channel_binding",
+  "connect_timeout",
+  "target_session_attrs",
+  "application_name",
+]);
+
+/**
+ * The address of one new test database on the server TEST_DATABASE_URL names. Its errors
+ * use fixed words, because the address holds a password.
+ */
+export function testDatabaseUrl(serverUrl: string, name: string): string {
+  // A fresh error with no cause each time: the parser's own error carries the whole
+  // address, password included.
+  const invalid = () => new Error("TEST_DATABASE_URL is not a valid connection address");
+  let url: URL;
+  try {
+    url = new URL(serverUrl);
+  } catch {
+    throw invalid();
+  }
+  if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") {
+    throw invalid();
+  }
+  for (const setting of url.searchParams.keys()) {
+    if (!SAFE_ADDRESS_SETTINGS.has(setting)) {
+      throw new Error(
+        "TEST_DATABASE_URL has a setting after the ? that could send the migrations to another database or user. Remove it",
+      );
+    }
+  }
+  url.pathname = `/${name}`;
+  // An address with no // after the scheme keeps its old path without complaint, and
+  // the driver would then read the database from it.
+  if (url.pathname !== `/${name}`) {
+    throw invalid();
+  }
+  return url.href;
+}
+
+async function freshServerDatabase(serverUrl: string): Promise<Database> {
+  const name = `metis_test_${randomUUID().replaceAll("-", "")}`;
+  const url = testDatabaseUrl(serverUrl, name);
+  // One connection, because a session lock belongs to the connection that took it.
+  const admin = postgres(serverUrl, { max: 1, onnotice: () => {} });
+  let database: Database | undefined;
+  let created = false;
+  try {
+    await admin.unsafe(`create database ${name}`);
+    created = true;
+    database = createDatabase({ url });
+    // Roles belong to the whole server, and test files run side by side. Two migrations
+    // that create and grant metis_app at the same moment can fail, so they take turns.
+    await admin`select pg_advisory_lock(${MIGRATE_LOCK})`;
+    try {
+      await database.migrate();
+    } finally {
+      await admin`select pg_advisory_unlock(${MIGRATE_LOCK})`;
+    }
+  } catch (error) {
+    // Setup failed part-way, and the caller gets nothing to close. So close the new
+    // database's connections here and remove it, as far as that can be done.
+    await database?.close().catch(() => {});
+    if (created) {
+      await admin.unsafe(`drop database if exists ${name} with (force)`).catch(() => {});
+    }
+    throw error;
+  } finally {
+    await admin.end({ timeout: 5 });
+  }
+  const ready = database;
+  return {
+    db: ready.db,
+    migrate: () => ready.migrate(),
+    async close() {
+      await ready.close();
+      // Best effort: a database left behind does no harm to the next run.
+      const cleaner = postgres(serverUrl, { max: 1, onnotice: () => {} });
+      try {
+        await cleaner.unsafe(`drop database if exists ${name} with (force)`);
+      } catch {
+        // left in place
+      } finally {
+        await cleaner.end({ timeout: 5 });
+      }
+    },
+  };
 }
 
 let phoneCounter = 0;
