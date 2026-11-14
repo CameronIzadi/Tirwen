@@ -831,6 +831,23 @@ describe("removing what must not be stored", () => {
     expect(redactInbound("Ref 4008 4111 1111 1111 1111")).toBe("Ref [card number removed]");
   });
 
+  it("W2: leaves a phone number whole only where one group of it would end a card's own tail", () => {
+    // The second card's last group begins a phone number. The card still goes, all but the
+    // three digits that read as the start of the phone number, as on main.
+    for (const text of [
+      "Cards 5104 4620 1289 3455 6011 0268 1693 1814 289 555 2671",
+      "Ref 4002\u20136011 5713 8442 4302 311 555 2671",
+    ]) {
+      const cleaned = redactInbound(text);
+      expect(cleaned, JSON.stringify(text)).toContain("[card number removed]");
+      expect(cleaned.replace(/ 2671$/, ""), JSON.stringify(text)).not.toMatch(/\d{4}/);
+    }
+    // A sixteen-digit card's own tail and the first group of a phone number: left whole.
+    expect(redactInbound("ref 12 5571.6149.7196.5096 555 010 0199")).toBe(
+      "ref 12 [card number removed] 555 010 0199",
+    );
+  });
+
   it("scrubs a date of birth in the forms an office would write or read back", () => {
     const secrets = ["1999-04-02", "Acme Health 12345"];
     for (const said of [

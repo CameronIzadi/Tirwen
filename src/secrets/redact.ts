@@ -194,9 +194,10 @@ function removeCards(text: string): string {
     // itself (4008 before 4111 1111 1111 1111), which would leave the real card's last
     // digits behind. So each later group of what was found is asked for a card too. One
     // that ends further on moves the end of the removal, and the asking goes on from there.
-    // One thing stops it: a later card whose last group begins a phone number written
-    // 3-3-4. That is the first card's tail read together with the phone's first digits, and
-    // a phone number after a card is left whole.
+    // One thing stops it: a later card that ends just one group further on, where that
+    // group begins a phone number written 3-3-4. That is a sixteen-digit card's own tail
+    // read together with the phone's first three digits. A later card that ends two or
+    // more groups further on always moves the end, or a real card behind it would be left.
     const beginsPhone = (at: number) => {
       const [a, b, c] = [groups[at], groups[at + 1], groups[at + 2]];
       return (
@@ -214,7 +215,7 @@ function removeCards(text: string): string {
     let cardEnd = found.cardEnd;
     for (let inner = index + 1; inner <= cardEnd; inner += 1) {
       const later = cardFrom(inner).cardEnd;
-      if (later > cardEnd && !beginsPhone(later)) {
+      if (later > cardEnd && !(later === cardEnd + 1 && beginsPhone(later))) {
         cardStart = inner;
         cardEnd = later;
       }
