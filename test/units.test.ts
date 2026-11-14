@@ -1200,6 +1200,16 @@ describe("what a check of her own words accepts", () => {
       ]) {
         expect(wroteNumber(foreign, right), foreign).toBe(false);
       }
+      // Nor are the same digits inside a link: in its path, after an "=", or as its host.
+      for (const link of [
+        `https://shop.test/orders/${a}${b}${c}`,
+        `https://shop.test/?order=${a}${b}${c}`,
+        `see https://shop.test/o/${a}-${b}-${c} thanks`,
+        `http://${a}${b}${c}/`,
+        `orders/${a}${b}${c}`,
+      ]) {
+        expect(wroteNumber(link, right), link).toBe(false);
+      }
     }
     for (const lead of before) {
       expect(used.before.get(lead) ?? 0, JSON.stringify(lead)).toBeGreaterThan(30);
