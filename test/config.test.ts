@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -283,8 +284,35 @@ describe("what an entry point prints when it fails", () => {
     expect(failureText(inner)).toBe("Error, code 42501");
   });
 
-  it("leaves out a code that is not five capitals or digits", () => {
-    for (const code of ["ECONNREFUSED", "4250", "42501 x", ADDRESS, 42501, "abcde"]) {
+  it("adds the system's name for the failure when the error or what it wraps has one", () => {
+    const taken = Object.assign(new Error("listen EADDRINUSE: address already in use :::3000"), {
+      code: "EADDRINUSE",
+    });
+    expect(failureText(taken)).toBe("Error, code EADDRINUSE");
+    const refused = Object.assign(new Error("connect ECONNREFUSED 10.0.0.9:5432"), {
+      code: "ECONNREFUSED",
+    });
+    class DrizzleQueryError extends Error {}
+    expect(failureText(new DrizzleQueryError(`Failed query ${ADDRESS}`, { cause: refused }))).toBe(
+      "DrizzleQueryError, code ECONNREFUSED",
+    );
+  });
+
+  it("leaves out a code of any other shape", () => {
+    const shapes = [
+      "4250",
+      "42501 x",
+      ADDRESS,
+      42501,
+      "abcde",
+      "eaddrinuse",
+      "E",
+      "EA",
+      `E${"A".repeat(39)}`,
+      "EADDR INUSE",
+      "EADDRINUSE:3000",
+    ];
+    for (const code of shapes) {
       const error = Object.assign(new Error("failed"), { code });
       expect(failureText(error)).toBe("Error");
     }
@@ -304,6 +332,50 @@ describe("what an entry point prints when it fails", () => {
       expect(failureText(error)).not.toContain("PLACEHOLDER");
       expect(failureText(error)).toMatch(/^\w{1,60}$/);
     }
+  });
+
+  it("still prints and exits once when looking at the error throws", async () => {
+    const boom = () => {
+      throw new Error(`getter ${ADDRESS}`);
+    };
+    const oddClass = new Error("failed");
+    Object.defineProperty(oddClass, "constructor", {
+      value: Object.defineProperty({}, "name", { get: boom }),
+    });
+    const oddCode = Object.defineProperty(new Error("failed"), "code", { get: boom });
+    const oddCause = Object.defineProperty(new Error("failed"), "cause", { get: boom });
+    const oddSettings = Object.defineProperty(new SettingsError("x"), "message", { get: boom });
+    for (const thrown of [oddClass, oddCode, oddCause, oddSettings]) {
+      const seen = recorded();
+      await runEntryPoint(
+        "The migration",
+        async () => {
+          throw thrown;
+        },
+        seen.io,
+      );
+      expect(seen.lines).toEqual(["The migration failed: Error"]);
+      expect(seen.exits).toEqual([1]);
+    }
+  });
+
+  it("exits even when the line cannot be printed", async () => {
+    const exits: number[] = [];
+    const io = {
+      error: () => {
+        throw new Error("the console is gone");
+      },
+      exit: (code: number) => void exits.push(code),
+    };
+    const run = runEntryPoint(
+      "The migration",
+      async () => {
+        throw new Error("failed");
+      },
+      io,
+    );
+    await expect(run).rejects.toThrow("the console is gone");
+    expect(exits).toEqual([1]);
   });
 
   it("is a SettingsError for every refusal the settings make", () => {
@@ -403,6 +475,50 @@ describe("the migration script, run with a stand-in database", () => {
       logs: [],
       exits: [1],
     });
+  });
+});
+
+describe("the server, started with stand-ins for its parts", () => {
+  it("reports a port that is already taken in one line, and exits", async () => {
+    const server = new EventEmitter();
+    vi.resetModules();
+    vi.doMock("@hono/node-server", () => ({ serve: () => server }));
+    vi.doMock("../src/app.js", () => ({
+      createMetis: () => ({
+        http: { fetch: () => new Response() },
+        migrate: async () => {},
+        housekeeping: async () => ({}),
+      }),
+    }));
+    vi.doMock("../src/config.js", async (original) => ({
+      ...(await original<typeof import("../src/config.js")>()),
+      // A developer's .env must not reach a test.
+      loadEnvFile: () => "missing",
+    }));
+    // Inngest's queue, so that the server sets no housekeeping timer of its own.
+    vi.stubEnv("METIS_ENV", "test");
+    vi.stubEnv("QUEUE", "inngest");
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+    try {
+      await import("../src/server.js");
+      expect(server.listenerCount("error")).toBe(1);
+      server.emit(
+        "error",
+        Object.assign(new Error("listen EADDRINUSE: address already in use 127.0.0.1:3000"), {
+          code: "EADDRINUSE",
+        }),
+      );
+      expect(errors.mock.calls).toEqual([["The server failed: Error, code EADDRINUSE"]]);
+      expect(exit.mock.calls).toEqual([[1]]);
+    } finally {
+      vi.doUnmock("@hono/node-server");
+      vi.doUnmock("../src/app.js");
+      vi.doUnmock("../src/config.js");
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
   });
 });
 

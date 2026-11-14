@@ -116,25 +116,34 @@ export class SettingsError extends Error {
 
 /**
  * What may be printed about an error that stopped the server or a script. A settings
- * problem is shown in its own words. Anything else is shown as its class, plus the
- * database's five-character code when it has one (42501 is "permission denied"). Never
+ * problem is shown in its own words. Anything else is shown as its class, plus a code when
+ * it has one of two fixed kinds: the database's five characters (42501 is "permission
+ * denied") or the system's own name for what went wrong (EADDRINUSE, ECONNREFUSED). Never
  * its message, its stack or its cause: a driver's error can quote the whole connection
  * address, and a query's error carries the values it was writing.
+ *
+ * It never throws. An error is only an object, and reading its class, its code or its
+ * cause can run code that throws. Then the answer is the bare word "Error".
  */
 export function failureText(error: unknown): string {
-  if (error instanceof SettingsError) {
-    return error.message;
+  try {
+    if (error instanceof SettingsError) {
+      return String(error.message);
+    }
+    const kind = error instanceof Error ? error.constructor.name : typeof error;
+    let code: unknown;
+    // The first code found, from the error inwards. Bounded, in case causes form a ring.
+    let at: unknown = error;
+    for (let depth = 0; depth < 10 && at instanceof Error && code === undefined; depth += 1) {
+      code = (at as { code?: unknown }).code;
+      at = at.cause;
+    }
+    const known =
+      typeof code === "string" && (/^[0-9A-Z]{5}$/.test(code) || /^E[A-Z0-9_]{2,30}$/.test(code));
+    return `${/^\w{1,60}$/.test(kind) ? kind : "Error"}${known ? `, code ${code}` : ""}`;
+  } catch {
+    return "Error";
   }
-  const kind = error instanceof Error ? error.constructor.name : typeof error;
-  let code: unknown;
-  // The first code found, from the error inwards. Bounded, in case causes form a ring.
-  let at: unknown = error;
-  for (let depth = 0; depth < 10 && at instanceof Error && code === undefined; depth += 1) {
-    code = (at as { code?: unknown }).code;
-    at = at.cause;
-  }
-  const shown = typeof code === "string" && /^[0-9A-Z]{5}$/.test(code) ? `, code ${code}` : "";
-  return `${/^\w{1,60}$/.test(kind) ? kind : "Error"}${shown}`;
 }
 
 /**
@@ -152,8 +161,12 @@ export async function runEntryPoint(
   try {
     await work();
   } catch (error: unknown) {
-    io.error(`${what} failed: ${failureText(error)}`);
-    io.exit(1);
+    // The exit must happen whatever the printing does.
+    try {
+      io.error(`${what} failed: ${failureText(error)}`);
+    } finally {
+      io.exit(1);
+    }
   }
 }
 

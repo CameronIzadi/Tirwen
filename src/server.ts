@@ -42,7 +42,14 @@ await runEntryPoint("Starting the server", async () => {
   // Outside production the server has endpoints that can pose as any customer, so it
   // listens on this machine only.
   const hostname = production ? "0.0.0.0" : "127.0.0.1";
-  serve({ fetch: metis.http.fetch, port: config.PORT, hostname }, (info) => {
+  const server = serve({ fetch: metis.http.fetch, port: config.PORT, hostname }, (info) => {
     console.log(`Metis is listening on http://${hostname}:${info.port} (${config.METIS_ENV})`);
+  });
+  // serve() returns before the port is taken. A port already in use is reported later,
+  // as an event, after the call above has finished. With no listener Node would print
+  // the raw error.
+  server.on("error", (error: unknown) => {
+    console.error(`The server failed: ${failureText(error)}`);
+    process.exit(1);
   });
 });
