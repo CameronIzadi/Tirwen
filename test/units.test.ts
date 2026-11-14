@@ -1078,11 +1078,13 @@ describe("what a check of her own words accepts", () => {
     }
   });
 
-  it("P3: reads a number beside a colon or a slash that is not part of a time or a date", () => {
+  it("P3: does not read a number with a colon or a slash against it, as on main", () => {
     const wanted = "+14155552671";
-    expect(wroteNumber("Phone:415-555-2671", wanted)).toBe(true);
-    expect(wroteNumber("Call 415-555-2671: ask for Kim", wanted)).toBe(true);
-    // A digit on both sides of the mark still makes a time or a date.
+    // Known limits: a label's colon straight against the number, and a colon straight after.
+    expect(wroteNumber("Phone:415-555-2671", wanted)).toBe(false);
+    expect(wroteNumber("Call 415-555-2671: ask for Kim", wanted)).toBe(false);
+    expect(wroteNumber("Phone: 415-555-2671", wanted)).toBe(true);
+    // A digit on both sides of the mark makes a time or a date.
     expect(wroteNumber("at 10:30", "+1415555103")).toBe(false);
     expect(wroteNumber("+44 20 7946 0958 10:30", "+44207946095810")).toBe(false);
     expect(wroteNumber("+44 20 7946 0958 11/14/2026", "+44207946095811")).toBe(false);
@@ -1176,9 +1178,9 @@ describe("what a check of her own words accepts", () => {
     expect(wroteNumber("https://shop.test/orders/5550100199", "+15550100199")).toBe(false);
     expect(wroteNumber("orders/5550100199", "+15550100199")).toBe(false);
     expect(wroteNumber("5550100199/orders", "+15550100199")).toBe(false);
-    // A colon still needs a digit on both sides.
-    expect(wroteNumber("Phone:415-555-2671", "+14155552671")).toBe(true);
-    expect(wroteNumber("Call 415-555-2671: ask for Kim", "+14155552671")).toBe(true);
+    // So does a colon, as on main.
+    expect(wroteNumber("Phone:415-555-2671", "+14155552671")).toBe(false);
+    expect(wroteNumber("Call 415-555-2671: ask for Kim", "+14155552671")).toBe(false);
     // A slash with a space on each side still stands between two numbers.
     expect(wroteNumber("Tel (415) 555-2671 / (212) 555-0000", "+14155552671")).toBe(true);
     expect(wroteNumber("Tel (415) 555-2671 / (212) 555-0000", "+12125550000")).toBe(true);
@@ -1247,6 +1249,23 @@ describe("what a check of her own words accepts", () => {
     expect(wroteNumber("1415 5552671", "+14155552671")).toBe(true);
   });
 
+  it("W1: takes digits with a colon against them for something other than a phone number", () => {
+    const wanted = "+15550100199";
+    for (const text of [
+      "Order:5550100199",
+      "shop.test/order:5550100199",
+      "Invoice USD:5550100199.00",
+      "(www.shop.test/order:5550100199)",
+      "mailto:5550100199@example.com",
+      "urn:5550100199",
+    ]) {
+      expect(wroteNumber(text, wanted), text).toBe(false);
+    }
+    // A colon in front of a plus sign is not against the digits.
+    expect(wroteNumber("tel:+15550100199", wanted)).toBe(true);
+    expect(wroteNumber("Phone: 555 010 0199", wanted)).toBe(true);
+  });
+
   it("finds the number in 900 generated texts, with other numbers on both sides", () => {
     const random = seededRandom(7);
     const pick = (n: number) => Math.floor(random() * n);
@@ -1278,8 +1297,7 @@ describe("what a check of her own words accepts", () => {
       "Suite 200 ",
       "$45 ",
       "at 5:30 ",
-      // A label with a colon, and another country's number written first.
-      "Phone:",
+      // A label with a colon and a space, and another country's number written first.
       "Tel: ",
       "+44 20 7946 0958, or ",
       "UK +33 1 42 68 53 00; US ",
@@ -1299,8 +1317,7 @@ describe("what a check of her own words accepts", () => {
       " 01/29",
       " 5:30",
       " $45",
-      // A colon straight after, and another country's number written after.
-      ": ask for Kim",
+      // Another country's number written after.
       " or +44 20 7946 0958",
       ", UK: +33 1 42 68 53 00",
       " / +49 30 12345678",
@@ -1345,6 +1362,15 @@ describe("what a check of her own words accepts", () => {
         `see https://shop.test/o/${a}-${b}-${c} thanks`,
         `http://${a}${b}${c}/`,
         `orders/${a}${b}${c}`,
+        // A colon straight against the digits: a label, an order number, an address.
+        `Phone:${a}-${b}-${c}`,
+        `Call ${a}-${b}-${c}: ask for Kim`,
+        `Order:${a}${b}${c}`,
+        `shop.test/order:${a}${b}${c}`,
+        `(www.shop.test/order:${a}${b}${c})`,
+        `Invoice USD:${a}${b}${c}.00`,
+        `mailto:${a}${b}${c}@example.com`,
+        `urn:${a}${b}${c}`,
         // A country code and a bracketed zero inside the link, and a link with no scheme.
         `https://shop.test/?order=+44(0)${a}${b}${c}`,
         `https://shop.test/?order=+1(0)${a}${b}${c}`,

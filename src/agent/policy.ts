@@ -74,16 +74,11 @@ export function normaliseName(text: string): string {
 const PHONE_GAP =
   /^(?:[ \t\u00a0]{1,2}|[ \u00a0]?[-\u2010-\u2015][ \u00a0]?|\.|\)[ \u00a0]{0,2}|\)-|\)\r?\n|[ \u00a0]{0,2}\(|\r?\n)$/;
 
-/**
- * A slash, a colon or a currency sign next to digits marks a date, a time or a price. A
- * colon does so only with a digit on its far side too.
- */
+/** A slash, a colon or a currency sign next to digits marks a date, a time or a price. */
 const MARKS_BEFORE = /[/:$\u20ac\u00a3]/;
 const MARKS_AFTER = /[/:$\u20ac\u00a3]/;
-const COLON = /:/;
 // The brackets round an area code may stand against the slash: "(30) / 415", "30 / (415)".
 const SLASH_GAP = /^[ \u00a0]?\)?[ \u00a0]?\/[ \u00a0]?\(?$/;
-const DIGIT = /\d/;
 /**
  * Any currency sign against the digits, or one space away from them. A sign one space away
  * with other digits on its far side, touching it or one space off ("2671 $45", "2671 $ 45"),
@@ -133,8 +128,8 @@ const US_LAYOUTS_WITH_CODE = new Set([
  *    with a plus sign, unless that earlier number is a complete US one (+1 and ten digits)
  *    that ended at or before the reading.
  *  - A number of any other country must be written with its plus sign.
- *  - Digits that belong to a time (a ":" with a digit on both sides), to a date, a path or
- *    a link (a "/" against them, or anywhere in a link, which is blanked first) or
+ *  - Digits that belong to a time, a date, a path or a link (a ":" or a "/" against them,
+ *    or anywhere in a link, which is blanked first) or
  *    to a price (a currency sign against them, or one space away with no digit on its far
  *    side, and the other half of a decimal amount) are never part of a phone number.
  *
@@ -161,18 +156,14 @@ export function wroteNumber(text: string, wanted: string): boolean {
     }))
     .map((group) => ({
       ...group,
-      // Part of a date, a time or a price, so not part of any phone number.
-      // A colon counts only with a digit on its far side as well ("10:30"). After a label
-      // ("Phone:415...") or before words it is punctuation. A slash against the digits
-      // always counts: it is as likely a path or a link as a date.
+      // Part of a date, a time or a price, so not part of any phone number. A slash or a
+      // colon against the digits always counts, whatever is on its far side: it is as
+      // likely a path, an address or an order number ("Order:5550100199") as a time.
       other:
         PRICE_BEFORE.test(cleaned.slice(Math.max(0, group.start - 6), group.start)) ||
         PRICE_AFTER.test(cleaned.slice(group.end, group.end + 6)) ||
-        (MARKS_BEFORE.test(cleaned.charAt(group.start - 1)) &&
-          (!COLON.test(cleaned.charAt(group.start - 1)) ||
-            DIGIT.test(cleaned.charAt(group.start - 2)))) ||
-        (MARKS_AFTER.test(cleaned.charAt(group.end)) &&
-          (!COLON.test(cleaned.charAt(group.end)) || DIGIT.test(cleaned.charAt(group.end + 1)))),
+        MARKS_BEFORE.test(cleaned.charAt(group.start - 1)) ||
+        MARKS_AFTER.test(cleaned.charAt(group.end)),
     }));
   // A decimal amount is one amount. The group that a single dot joins to a priced group, on
   // the side away from the currency sign, is part of the same price (4155552671.00$).
