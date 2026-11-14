@@ -901,6 +901,20 @@ describe("what a check of her own words accepts", () => {
     expect(wroteNumber("Tel (415) 555-2671 / (212) 555-0000", "+12125550000")).toBe(true);
   });
 
+  it("T1: takes digits with a slash against them for part of a date or a link, whatever is beyond it", () => {
+    expect(wroteNumber("http://4155552671/", "+14155552671")).toBe(false);
+    expect(wroteNumber("https://shop.test/orders/5550100199", "+15550100199")).toBe(false);
+    expect(wroteNumber("orders/5550100199", "+15550100199")).toBe(false);
+    expect(wroteNumber("5550100199/orders", "+15550100199")).toBe(false);
+    // A colon still needs a digit on both sides.
+    expect(wroteNumber("Phone:415-555-2671", "+14155552671")).toBe(true);
+    expect(wroteNumber("Call 415-555-2671: ask for Kim", "+14155552671")).toBe(true);
+    // A slash with a space on each side still stands between two numbers.
+    expect(wroteNumber("Tel (415) 555-2671 / (212) 555-0000", "+14155552671")).toBe(true);
+    expect(wroteNumber("Tel (415) 555-2671 / (212) 555-0000", "+12125550000")).toBe(true);
+    expect(wroteNumber("+49 30 12345678/415-555-2671", "+14155552671")).toBe(false);
+  });
+
   it("finds the number in 900 generated texts, with other numbers on both sides", () => {
     const random = seededRandom(7);
     const pick = (n: number) => Math.floor(random() * n);

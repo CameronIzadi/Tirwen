@@ -76,11 +76,11 @@ const PHONE_GAP =
 
 /**
  * A slash, a colon or a currency sign next to digits marks a date, a time or a price. A
- * slash or a colon does so only with a digit on its far side too.
+ * colon does so only with a digit on its far side too.
  */
 const MARKS_BEFORE = /[/:$\u20ac\u00a3]/;
 const MARKS_AFTER = /[/:$\u20ac\u00a3]/;
-const COLON_OR_SLASH = /[/:]/;
+const COLON = /:/;
 // The brackets round an area code may stand against the slash: "(30) / 415", "30 / (415)".
 const SLASH_GAP = /^[ \u00a0]?\)?[ \u00a0]?\/[ \u00a0]?\(?$/;
 const DIGIT = /\d/;
@@ -151,17 +151,17 @@ export function wroteNumber(text: string, wanted: string): boolean {
     .map((group) => ({
       ...group,
       // Part of a date, a time or a price, so not part of any phone number.
-      // A colon or a slash counts only with a digit on its far side as well ("10:30",
-      // "11/14"). After a label ("Phone:415...") or before words it is punctuation.
+      // A colon counts only with a digit on its far side as well ("10:30"). After a label
+      // ("Phone:415...") or before words it is punctuation. A slash against the digits
+      // always counts: it is as likely a path or a link as a date.
       other:
         PRICE_BEFORE.test(cleaned.slice(Math.max(0, group.start - 6), group.start)) ||
         PRICE_AFTER.test(cleaned.slice(group.end, group.end + 6)) ||
         (MARKS_BEFORE.test(cleaned.charAt(group.start - 1)) &&
-          (!COLON_OR_SLASH.test(cleaned.charAt(group.start - 1)) ||
+          (!COLON.test(cleaned.charAt(group.start - 1)) ||
             DIGIT.test(cleaned.charAt(group.start - 2)))) ||
         (MARKS_AFTER.test(cleaned.charAt(group.end)) &&
-          (!COLON_OR_SLASH.test(cleaned.charAt(group.end)) ||
-            DIGIT.test(cleaned.charAt(group.end + 1)))),
+          (!COLON.test(cleaned.charAt(group.end)) || DIGIT.test(cleaned.charAt(group.end + 1)))),
     }));
   // A decimal amount is one amount. The group that a single dot joins to a priced group, on
   // the side away from the currency sign, is part of the same price (4155552671.00$).
