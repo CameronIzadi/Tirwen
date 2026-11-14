@@ -887,6 +887,20 @@ describe("what a check of her own words accepts", () => {
     expect(wroteNumber("+1 212 555 0000 / 415 555 2671", wanted)).toBe(true);
   });
 
+  it("S1: keeps a foreign country code in mind across a slash beside a bracketed area code", () => {
+    const wanted = "+14155552671";
+    expect(wroteNumber("+49 (30) / 415-555-2671", wanted)).toBe(false);
+    expect(wroteNumber("+49 (30)/415-555-2671", wanted)).toBe(false);
+    expect(wroteNumber("+49 30 / (415) 555-2671", wanted)).toBe(false);
+    expect(wroteNumber("+49 30 / 415-555-2671", wanted)).toBe(false);
+    // Seven digits or more before the slash are still a number of their own.
+    expect(wroteNumber("+49 30 12345678 / 415 555 2671", wanted)).toBe(true);
+    expect(wroteNumber("+49 (30) 12345678 / (415) 555-2671", wanted)).toBe(true);
+    // Two US numbers with a slash between them are both read, as before.
+    expect(wroteNumber("Tel (415) 555-2671 / (212) 555-0000", wanted)).toBe(true);
+    expect(wroteNumber("Tel (415) 555-2671 / (212) 555-0000", "+12125550000")).toBe(true);
+  });
+
   it("finds the number in 900 generated texts, with other numbers on both sides", () => {
     const random = seededRandom(7);
     const pick = (n: number) => Math.floor(random() * n);
@@ -972,6 +986,10 @@ describe("what a check of her own words accepts", () => {
         `+49 30 ${a} ${b} ${c}`,
         `+49 1${a} ${b}${c}`,
         `+44-20-${a}-${b}${c}`,
+        // A slash after the area code, with brackets on either side of it.
+        `+49 (30) / ${a}-${b}-${c}`,
+        `+49 (30)/${a}-${b}-${c}`,
+        `+49 30 / (${a}) ${b}-${c}`,
       ]) {
         expect(wroteNumber(foreign, right), foreign).toBe(false);
       }
