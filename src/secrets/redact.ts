@@ -194,11 +194,16 @@ function removeCards(text: string): string {
     // itself (4008 before 4111 1111 1111 1111), which would leave the real card's last
     // digits behind. So each later group of what was found is asked for a card too. One
     // that ends further on moves the end of the removal, and the asking goes on from there.
+    // Only a card at least as usual in length as the first one does that. A sixteen-digit
+    // card is not run on into fifteen digits made of its own tail and a phone number.
+    const digitsIn = (from: number, to: number) =>
+      groups.slice(from, to + 1).reduce((sum, group) => sum + group.digits.length, 0);
+    const firstRank = USUAL_LENGTHS.indexOf(digitsIn(index, found.cardEnd));
     let cardStart = index;
     let cardEnd = found.cardEnd;
     for (let inner = index + 1; inner <= cardEnd; inner += 1) {
       const later = cardFrom(inner).cardEnd;
-      if (later > cardEnd) {
+      if (later > cardEnd && USUAL_LENGTHS.indexOf(digitsIn(inner, later)) <= firstRank) {
         cardStart = inner;
         cardEnd = later;
       }
@@ -228,12 +233,15 @@ function removeCards(text: string): string {
       !dateOrAmountFollows &&
       after.digits.length === (cardLength === 15 ? 4 : 3);
     // A group that makes the card a longer card of its brand, check digit and all, is card
-    // digits. It goes whatever else it looks like: the start of a phone number, an amount.
+    // digits. It goes whatever else it looks like: an amount, the start of a phone number
+    // written 3-7. One thing it does not override: a phone number written 3-3-4, which has
+    // always been left whole after a card.
+    const phoneInThrees = following[0] === 3 && following[1] === 3 && following[2] === 4;
     const longerCard =
       after !== undefined &&
       cardEnd + 1 <= chainEnd &&
       isCard(groups.slice(cardStart, cardEnd + 2));
-    const takeAfter = securityCode || longerCard;
+    const takeAfter = securityCode || (longerCard && !phoneInThrees);
     const lastRemoved = groups[takeAfter ? cardEnd + 1 : cardEnd];
     result += text.slice(copied, start.start) + CARD_REMOVED;
     copied = lastRemoved ? lastRemoved.end : start.end;

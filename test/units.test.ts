@@ -261,15 +261,8 @@ describe("removing what must not be stored", () => {
       if (text.includes(PHONE)) {
         expect(cleaned, text).toContain(PHONE);
       }
-      // Not where a card that starts inside this one runs on into the phone number: the
-      // removal then runs on with it.
-      if (text.endsWith(" 555 010 0199") && !runsOn(text, written, layout[0] ?? 0)) {
-        // Where the card and the 555 together are a longer card, the 555 goes with it.
-        const longer =
-          text.endsWith(`${written} 555 010 0199`) &&
-          makesLongerCard(brand.name, layout, card, "555");
-        const kept = longer ? "[card number removed] 010 0199" : "555 010 0199";
-        expect(cleaned, text).toContain(kept);
+      if (text.endsWith(" 555 010 0199")) {
+        expect(cleaned, text).toContain("555 010 0199");
       }
       if (text.endsWith(" on 2026-11-13")) {
         expect(cleaned, text).toContain("2026-11-13");
@@ -727,6 +720,28 @@ describe("removing what must not be stored", () => {
     expect(redactInbound("Available 23112026 - 25112026")).toBe("Available 23112026 - 25112026");
     // 29 February exists in 2024 and not in 2023.
     expect(redactInbound("29022024 28022024")).toBe("29022024 28022024");
+  });
+
+  it("N1: keeps a phone number written 3-3-4 after a card, even where its first digits would complete a longer card", () => {
+    expect(redactInbound("exp 2029 4384-2602-7692-5201 555 010 0199")).toBe(
+      "exp 2029 [card number removed] 555 010 0199",
+    );
+    // The same three digits go when anything else follows them: they are card digits.
+    expect(redactInbound("exp 2029 4384-2602-7692-5201 555 0100199")).toBe(
+      "exp 2029 [card number removed] 0100199",
+    );
+    expect(redactInbound("exp 2029 4384-2602-7692-5201 555.10")).toBe(
+      "exp 2029 [card number removed].10",
+    );
+  });
+
+  it("N2: does not run a card on into a less usual card made of its own tail and what follows", () => {
+    // 6149 7196 5096 555 passes for a fifteen-digit card. The sixteen-digit one stands.
+    expect(redactInbound("ref 12 5571.6149.7196.5096 555 010 0199")).toBe(
+      "ref 12 [card number removed] 555 010 0199",
+    );
+    // A card as usual as the first still moves the end.
+    expect(redactInbound("Ref 4008 4111 1111 1111 1111")).toBe("Ref [card number removed]");
   });
 
   it("scrubs a date of birth in the forms an office would write or read back", () => {
