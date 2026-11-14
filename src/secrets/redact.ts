@@ -13,6 +13,15 @@ const CARD_REMOVED = "[card number removed]";
  */
 const CARD_GAP = /^(?:[ \t\u00a0]{1,2}|[-\u2010-\u2015]|\.| [-\u2010-\u2015] |\r?\n)$/;
 
+/**
+ * A date as it may stand after a card: a year, then a month and a day of one or two digits,
+ * with dashes between them (the ASCII one or U+2010 to U+2015) or with dots.
+ */
+const DATE_START =
+  /^\d{4}(?:[-\u2010-\u2015]\d{1,2}[-\u2010-\u2015]\d{1,2}|\.\d{1,2}\.\d{1,2})(?!\d)/;
+/** A decimal amount: digits, a dot and exactly two digits, with no further dot and digits. */
+const AMOUNT_START = /^\d+\.\d{2}(?!\d)(?!\.\d)/;
+
 /** Card lengths, most usual first: 16 for most cards, 15 for Amex, then the rarer ones. */
 const USUAL_LENGTHS = [16, 15, 19, 14, 13, 18, 17];
 
@@ -188,13 +197,10 @@ function removeCards(text: string): string {
       following[0] === 3 && ((following[1] === 3 && following[2] === 4) || following[1] === 7);
     // Four digits after an American Express card may be the start of the next card.
     const cardFollows = after !== undefined && cardFrom(cardEnd + 1).cardEnd !== -1;
-    // Digits joined to the next group by a dot or a dash with no space start a date
-    // (2026-11-14) or a decimal amount (123.45).
-    const afterNext = groups[cardEnd + 2];
-    const dateOrAmountFollows =
-      after !== undefined &&
-      afterNext !== undefined &&
-      /^[-.\u2010-\u2015]$/.test(text.slice(after.end, afterNext.start));
+    // Digits that begin a date (2026-11-14) or a decimal amount (123.45) are not a code. One
+    // dash or dot after them is not enough to say so: "123-12/29" is a code and an expiry.
+    const fromAfter = after === undefined ? "" : text.slice(after.start);
+    const dateOrAmountFollows = DATE_START.test(fromAfter) || AMOUNT_START.test(fromAfter);
     const securityCode =
       after !== undefined &&
       cardEnd + 1 <= chainEnd &&

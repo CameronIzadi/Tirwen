@@ -475,6 +475,22 @@ describe("removing what must not be stored", () => {
     );
   });
 
+  it("R3: removes a security code that has an expiry joined to it by a dash", () => {
+    expect(redactInbound("Card 4111 1111 1111 1111 123-12/29")).toBe(
+      "Card [card number removed]-12/29",
+    );
+    expect(redactInbound("Card 3782 822463 10005 1234-12/29")).toBe(
+      "Card [card number removed]-12/29",
+    );
+    // A real date and a real amount are still left alone.
+    expect(redactInbound("Card 3782 822463 10005 2026-11-14")).toBe(
+      "Card [card number removed] 2026-11-14",
+    );
+    expect(redactInbound("Card 4111 1111 1111 1111 123.45$")).toBe(
+      "Card [card number removed] 123.45$",
+    );
+  });
+
   it("scrubs a date of birth in the forms an office would write or read back", () => {
     const secrets = ["1999-04-02", "Acme Health 12345"];
     for (const said of [
