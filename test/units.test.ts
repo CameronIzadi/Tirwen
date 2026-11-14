@@ -790,6 +790,17 @@ describe("what a check of her own words accepts", () => {
     expect(wroteNumber("415.555.2671 $45.00", wanted)).toBe(true);
   });
 
+  it("O3: keeps a foreign country code in mind across a slash after the area code", () => {
+    const wanted = "+14155552671";
+    expect(wroteNumber("+49 30 / 415-555-2671", wanted)).toBe(false);
+    expect(wroteNumber("+49 30 /415-555-2671", wanted)).toBe(false);
+    // A slash never joins the groups of a US number.
+    expect(wroteNumber("415 / 555 / 2671", wanted)).toBe(false);
+    // After a whole number, or a complete +1 number, a slash stands between two numbers.
+    expect(wroteNumber("+49 30 12345678 / 415 555 2671", wanted)).toBe(true);
+    expect(wroteNumber("+1 212 555 0000 / 415 555 2671", wanted)).toBe(true);
+  });
+
   it("finds the number in 900 generated texts, with other numbers on both sides", () => {
     const random = seededRandom(7);
     const pick = (n: number) => Math.floor(random() * n);

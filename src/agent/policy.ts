@@ -81,6 +81,7 @@ const PHONE_GAP =
 const MARKS_BEFORE = /[/:$\u20ac\u00a3]/;
 const MARKS_AFTER = /[/:$\u20ac\u00a3]/;
 const COLON_OR_SLASH = /[/:]/;
+const SLASH_GAP = /^[ \u00a0]?\/[ \u00a0]?$/;
 const DIGIT = /\d/;
 /**
  * Any currency sign against the digits, or one space away from them. A sign one space away
@@ -199,20 +200,34 @@ export function wroteNumber(text: string, wanted: string): boolean {
     let afterForeignCode = false;
     let between = "";
     const earlierSizes: number[] = [];
+    let leftOfSlash: number | null = null;
     for (let back = first - 1; back >= 0; back -= 1) {
       const earlier = groups[back];
       const later = groups[back + 1];
-      if (
-        !earlier ||
-        !later ||
-        earlier.other ||
-        !PHONE_GAP.test(cleaned.slice(earlier.end, later.start))
-      ) {
+      if (!earlier || !later || earlier.other) {
         break;
+      }
+      // For this guard only, a slash also joins: other countries write an area code and the
+      // rest that way (+49 30 / 415-555-2671). It never joins the groups of a US number.
+      const gap = cleaned.slice(earlier.end, later.start);
+      const slash = SLASH_GAP.test(gap);
+      if (!slash && !PHONE_GAP.test(gap)) {
+        break;
+      }
+      if (slash && leftOfSlash === null) {
+        leftOfSlash = 0;
+      }
+      if (leftOfSlash !== null) {
+        leftOfSlash += earlier.digits.length;
       }
       between = earlier.digits + between;
       earlierSizes.unshift(earlier.digits.length);
       if (hasPlus(cleaned, earlier.start)) {
+        // Seven digits or more before the slash are a whole number of their own, and the
+        // slash stands between two numbers (+49 30 12345678 / 415 555 2671).
+        if (leftOfSlash !== null && leftOfSlash >= 7) {
+          break;
+        }
         let reach = 0;
         let complete = false;
         for (const size of earlierSizes) {
