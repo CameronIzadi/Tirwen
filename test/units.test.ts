@@ -1240,6 +1240,8 @@ describe("what a check of her own words accepts", () => {
     expect(wroteNumber("Price $ +1555010.0199", "+15550100199")).toBe(false);
     expect(wroteNumber("Phone +1415555-2671", "+14155552671")).toBe(false);
     expect(wroteNumber("Phone 1415555 2671", "+14155552671")).toBe(false);
+    // A known limit, as on main: with no dot in it, the same amount is read as a number.
+    expect(wroteNumber("Price $+14155552671", "+14155552671")).toBe(true);
     // The other layouts with the country code against the area code are still read.
     expect(wroteNumber("+1415-555-2671", "+14155552671")).toBe(true);
     expect(wroteNumber("1415 5552671", "+14155552671")).toBe(true);
