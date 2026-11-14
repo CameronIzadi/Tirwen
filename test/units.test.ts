@@ -771,6 +771,16 @@ describe("what a check of her own words accepts", () => {
     expect(wroteNumber("+1 212 555 0000", "+12125550000")).toBe(true);
   });
 
+  it("R2: leaves a currency sign to the amount on its far side, even one space off", () => {
+    const wanted = "+14155552671";
+    expect(wroteNumber("Phone 415 555 2671 $ 45", wanted)).toBe(true);
+    expect(wroteNumber("45 \u20ac 415 555 2671", wanted)).toBe(true);
+    expect(wroteNumber("415 555 2671 $45", wanted)).toBe(true);
+    expect(wroteNumber("Budget 4155552671 \u20ac", wanted)).toBe(false);
+    expect(wroteNumber("Budget \u20b94155552671", wanted)).toBe(false);
+    expect(wroteNumber("Budget \u20b9 4155552671", wanted)).toBe(false);
+  });
+
   it("finds the number in 900 generated texts, with other numbers on both sides", () => {
     const random = seededRandom(7);
     const pick = (n: number) => Math.floor(random() * n);
