@@ -134,7 +134,7 @@ const US_LAYOUTS_WITH_CODE = new Set([
  *    that ended at or before the reading.
  *  - A number of any other country must be written with its plus sign.
  *  - Digits that belong to a time (a ":" with a digit on both sides), to a date, a path or
- *    a link (a "/" against them, or anywhere inside a run that holds "://") or
+ *    a link (a "/" against them, or anywhere in a link, which is blanked first) or
  *    to a price (a currency sign against them, or one space away with no digit on its far
  *    side, and the other half of a decimal amount) are never part of a phone number.
  *
