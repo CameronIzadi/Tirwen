@@ -230,6 +230,7 @@ describe("the Linq adapter", () => {
     [403, 2026],
     [403, 2027],
     [403, 2032],
+    [403, 2033],
     [429, 1007],
   ])("calls HTTP %i with Linq's whole error body and code %i a refusal", async (status, code) => {
     const { fn, calls } = fakeFetch(() => linqError(status, code, "words written by Linq"));
@@ -261,7 +262,6 @@ describe("the Linq adapter", () => {
     ["403 with delivery code 4008", 403, complete(403, 4008)],
     ["400 with code 2009, which Linq gives only with 409", 400, complete(400, 2009)],
     ["403 with code 2999, which Linq does not document", 403, complete(403, 2999)],
-    ["403 with code 2033, whose page does not name sending", 403, complete(403, 2033)],
     ["403 with code 1005, which belongs to 400", 403, complete(403, 1005)],
     ["400 with code 2024, which belongs to 403", 400, complete(400, 2024)],
     ["401 with code 1007, which belongs to 429", 401, complete(401, 1007)],
@@ -1563,12 +1563,18 @@ describe("the whole app on Linq", () => {
   it.each([
     ["an unknown outcome", 503, 4004, "unknown"],
     ["a refusal", 403, 2005, "failed"],
+    ["a refusal because the line is unpublished", 403, 2033, "failed"],
   ])(
     "stores no part of an approval link that Linq's error repeats, after %s",
     async (_name, status, code, expected) => {
       // Padded so that a cut at 200 characters would fall one short of the token's end.
-      const { app, phone, holdsToken } = await sendApprovalText((token) =>
+      const { app, phone, token, holdsToken } = await sendApprovalText((token) =>
         linqError(status, code, "X".repeat(158) + token),
+      );
+      // A text that was refused never reached her, so its link is ended. One whose outcome
+      // is not known may have reached her, so its link stays.
+      expect((await app.metis.approvals.view(token))?.state).toBe(
+        expected === "failed" ? "expired" : "pending",
       );
       const texts = await textActions(app.metis, phone);
       const carried = texts.filter((action) => action.status === expected);
@@ -1605,6 +1611,35 @@ describe("the whole app on Linq", () => {
     expect(holdsToken(JSON.stringify(texts))).toBe(false);
     expect(holdsToken(JSON.stringify(kept))).toBe(false);
     expect(holdsToken(JSON.stringify(printed.flatMap((spy) => spy.mock.calls)))).toBe(false);
+  });
+
+  it("does not take its own API key, echoed back, as a message id", async () => {
+    // A key in the shape of a UUID, which would pass as an id.
+    const key = "0a1b2c3d-4e5f-4a6b-8c7d-9e8f7a6b5c4d";
+    const echoed = fakeFetch(() => acceptedResponse(key.toUpperCase()));
+    const linq = new LinqMessaging({ apiKey: key, fromNumber: OUR_NUMBER, fetch: echoed.fn });
+    const result = await outcome(linq.send(hello, "k"));
+    expect(result.definite).toBe(false);
+    expect(result.message.toLowerCase()).not.toContain(key);
+
+    const { fn, calls } = fakeFetch(() => acceptedResponse(key));
+    const clock = new ManualClock();
+    const metis = createMetis(loadConfig({ ...linqEnv, LINQ_API_KEY: key }), {
+      database,
+      model: new ScriptedModel(replyOnce("Got it.")),
+      clock,
+      vault: Vault.ephemeral(),
+      fetch: fn,
+    });
+    const payload = received(clock);
+    await deliver({ metis, clock }, payload);
+    expect(calls).toHaveLength(1);
+    const texts = await textActions(metis, sender(payload));
+    expect(texts.map((action) => action.status)).toEqual(["unknown"]);
+    const kept = await customerScope(metis.db, texts[0]?.customerId ?? "").run((tx) =>
+      tx.select().from(messages),
+    );
+    expect(JSON.stringify([texts, kept]).toLowerCase()).not.toContain(key);
   });
 
   it("has no way to pose as a customer in development once Linq is connected", async () => {

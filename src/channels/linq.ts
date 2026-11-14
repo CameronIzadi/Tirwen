@@ -48,8 +48,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * were read on 2026-11-14.
  *
  * Left out on purpose, so they stay "unknown": everything Linq returns with 404, 409 or a
- * 5xx; 4005 and 4008, which arrive later as message.failed; 2033, whose page does not name
- * sending; and 1008, 1009, 2018, 2023 and 2028, which are about parts this file never
+ * 5xx; 4005 and 4008, which arrive later as message.failed; and 1008, 1009, 2018, 2023 and 2028, which are about parts this file never
  * sends. No code's page gives 422 for a send, so 422 has no entry.
  */
 const REFUSALS: Readonly<Record<number, readonly number[]>> = {
@@ -76,6 +75,7 @@ const REFUSALS: Readonly<Record<number, readonly number[]>> = {
     2026, // the recipient is on our blocklist
     2027, // the line is restricted: "rejected before anything was created or sent"
     2032, // no international plan: "rejected before anything was created or sent"
+    2033, // the line is unpublished: a POST that changes a chat "return[s] 403 with error code 2033"
   ],
   429: [
     1007, // rate limited. Linq's page does not say in words that nothing was queued.
@@ -210,7 +210,11 @@ export class LinqMessaging implements MessagingAdapter {
 
     if (status >= 200 && status < 300) {
       const id = SendResult.safeParse(body);
-      if (!id.success) {
+      // Our own key, if it has a UUID's shape, could come back in the id's place.
+      if (
+        !id.success ||
+        id.data.chat.message.id.toLowerCase() === this.options.apiKey.toLowerCase()
+      ) {
         throw new Error(
           `Linq answered HTTP ${status} without a message id in the form of a UUID, so the text probably went out and cannot be matched`,
         );
