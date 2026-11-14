@@ -17,6 +17,7 @@ export type ConnectedBusinessRow = typeof connectedBusinesses.$inferSelect;
 
 const NAME_MAX = 60;
 const MOST_RETURNED = 50;
+const MOST_REF = 500;
 // The widest whole number the database's integer columns hold.
 const MOST_CENTS = 2_147_483_647;
 
@@ -184,7 +185,8 @@ export class BookingDesk {
       throw new DefiniteFailure("the credentials for this business could not be opened");
     }
     const result = await adapter.book(connection, request, idempotencyKey);
-    const providerRef = cleanRef(result?.providerRef);
+    // A platform's booking reference can be longer than its ids for services and people.
+    const providerRef = cleanRef(result?.providerRef, MOST_REF);
     if (providerRef === undefined) {
       // The platform answered, but not with a booking we can point at. Whether it booked
       // is not known, so this is an ordinary error: the outcome is unknown, she is told to

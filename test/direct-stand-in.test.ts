@@ -830,7 +830,7 @@ describe("BookingDesk, the one place that talks to booking adapters", () => {
   });
 
   it("does not take an answer with no usable booking reference for a booking", async () => {
-    for (const providerRef of [undefined, "", 12, "appt\n1", "x".repeat(500)]) {
+    for (const providerRef of [undefined, "", 12, "appt\n1", "x".repeat(501)]) {
       const desk = new BookingDesk({
         adapters: { fake: scriptedPlatform({ providerRef }) },
         vault,

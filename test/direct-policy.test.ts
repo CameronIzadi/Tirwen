@@ -1140,6 +1140,59 @@ describe("the decision refuses what it cannot read", () => {
   });
 });
 
+describe("what the second probe of the reader found", () => {
+  it("cuts her message at every full stop, exclamation mark and loose hyphen", () => {
+    const three = [
+      offer(1, "Luna Salon", "Dana Lee", { businessAlsoCalled: "Luna" }),
+      offer(2, "Luna Salon", "Dana", { businessAlsoCalled: "Luna" }),
+      offer(3, "Luna Salon", "Lee", { businessAlsoCalled: "Luna" }),
+    ];
+    for (const message of [
+      "Luna with Dana!Lee",
+      "Luna with Dana!!Lee",
+      "Luna with Dana.Lee",
+      "Luna with Dana...Lee",
+      "Luna with Dana - Lee",
+      "Luna with Dana -Lee",
+    ]) {
+      expect(pick(message, three), message).toBeUndefined();
+    }
+    expect(pick("Luna with Dana Lee!", three)).toBe("offer-1");
+    expect(pick("Luna - Dana Lee", three)).toBe("offer-1");
+    // A hyphen between two letters joins them, as in a double name.
+    expect(pick("Luna with Dana-Lee", three)).toBe("offer-1");
+  });
+
+  it("does not take a date written with a slash, a dot or a hyphen for a time", () => {
+    const quarterPast = [
+      offer(1, "Luna Salon", "Dana", {
+        businessAlsoCalled: "Luna",
+        startsAt: new Date("2026-11-14T16:15:00.000Z"),
+      }),
+    ];
+    for (const message of ["Luna at 11/15", "Luna at 11-15", "Luna at 11.15", "Luna 11/15"]) {
+      expect(pick(message, quarterPast), message).toBeUndefined();
+    }
+    expect(pick("Luna at 11:15", quarterPast)).toBe("offer-1");
+    expect(pick("Luna at 11:15am", quarterPast)).toBe("offer-1");
+  });
+
+  it("uses a short name only when it is a shortening of the name", () => {
+    const odd = [offer(1, "Luna Salon", "Dana", { businessAlsoCalled: "I changed my mind" })];
+    expect(pick("I changed my mind", odd)).toBeUndefined();
+    expect(pick("I changed my mind please", odd)).toBeUndefined();
+    const phrase = [offer(1, "Luna Salon", "Dana", { businessAlsoCalled: "The Moon Place" })];
+    expect(pick("The Moon Place", phrase)).toBeUndefined();
+    expect(pick("Luna Salon", phrase)).toBe("offer-1");
+    // One word is a nickname or initials, and a shortening uses the name's own words.
+    const nickname = [offer(1, "Luna Salon", "Dana", { businessAlsoCalled: "Moonlight" })];
+    expect(pick("Moonlight", nickname)).toBe("offer-1");
+    const shortened = [offer(1, "Luna Park Spa", "Dana", { businessAlsoCalled: "Luna Park" })];
+    expect(pick("Luna Park with Dana", shortened)).toBe("offer-1");
+    expect(pick("Skip Luna", [offer(1, "Skip Luna", "Dana")])).toBeUndefined();
+  });
+});
+
 describe("direct booking policy", () => {
   const now = new Date("2026-11-14T15:00:00.000Z");
   const later = new Date("2026-11-15T15:00:00.000Z");
@@ -1262,8 +1315,11 @@ describe("direct booking policy", () => {
     ]) {
       expect(decideBooking({ ...base, ...change }).decision, JSON.stringify(change)).toBe("deny");
     }
-    // Arriving at the very moment it was sent counts as after.
-    expect(decideBooking({ ...base, herMessageAt: before }).decision).toBe("allow");
+    // Arriving in the very instant it was sent is not after it.
+    expect(decideBooking({ ...base, herMessageAt: before }).decision).toBe("deny");
+    expect(decideBooking({ ...base, herMessageAt: new Date(before.getTime() + 1) }).decision).toBe(
+      "allow",
+    );
   });
 
   it("a deposit is refused even when her words pick it", () => {

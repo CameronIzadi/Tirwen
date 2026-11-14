@@ -50,6 +50,23 @@ export class Directory {
       throw new Error("a connected business needs a name");
     }
     const alsoCalled = cleanLabel(input.alsoCalled, NAME_MAX) || null;
+    // A short name is one word, or a shortening made of the name's own words. The reader
+    // of her answer holds to the same rule and ignores any other.
+    const words = (text: string) =>
+      text
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, " ")
+        .trim()
+        .split(" ");
+    if (
+      alsoCalled !== null &&
+      words(alsoCalled).length > 1 &&
+      !words(alsoCalled).every((word) => words(name).includes(word))
+    ) {
+      throw new Error(
+        "a short name must be one word, or made of words from the business's own name",
+      );
+    }
     const timezone = input.timezone ?? "America/New_York";
     if (!isTimezone(timezone)) {
       throw new Error("a connected business needs a timezone that exists");

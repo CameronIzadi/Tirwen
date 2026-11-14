@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, isNull, max, or } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, or } from "drizzle-orm";
 import { z } from "zod";
 import { type ActionRow, OFFER_LIFE_MS, type Outbox } from "../actions/outbox.js";
 import {
@@ -659,7 +659,9 @@ async function carryOut(ctx: ToolContext, proposal: Proposal): Promise<ToolOutpu
       // A booking's confirmation is a text from code. It counts as her answer for this
       // run and as one of the run's texts, and if it could not be confirmed the run texts
       // no more, as after any text.
-      if (result.notice !== undefined && result.notice !== "skipped") {
+      // A confirmation that clearly did not go out is not counted: the model is told
+      // to tell her itself, and must have a text left to do it with.
+      if (result.notice === "sent" || result.notice === "unknown") {
         ctx.textsTried += 1;
       }
       if (result.notice === "sent") {
@@ -680,6 +682,15 @@ async function carryOut(ctx: ToolContext, proposal: Proposal): Promise<ToolOutpu
       // Code sent her a notice. If that could not be confirmed either, this run texts no more.
       if (result.notice === "unknown") {
         ctx.textUnconfirmed = true;
+      }
+      // For a booking, the notice that it failed or could not be confirmed is one of the
+      // run's texts, as its confirmation would have been.
+      if (
+        action.kind === "booking.make" &&
+        (result.notice === "sent" || result.notice === "unknown")
+      ) {
+        ctx.textsTried += 1;
+        ctx.replied = ctx.replied || result.notice === "sent";
       }
       return {
         ok: false,
@@ -1130,6 +1141,7 @@ const findOpenTimes = tool({
         const words = [
           entry.businessId,
           entry.staffName,
+          entry.slot.serviceName,
           whenText(entry.startsAt, entry.timezone),
         ].join("|");
         if (reads.has(words)) {
@@ -1184,14 +1196,30 @@ const findOpenTimes = tool({
       if (raced) {
         return { action: raced };
       }
+      // One list at a time is on its way to her. If an earlier list is written down and
+      // not yet sent, or is being sent right now, a newer one could overtake it, and she
+      // would get the older list last. Housekeeping settles such a text within minutes.
+      const unsent = await tx
+        .select({ payload: actions.payload })
+        .from(actions)
+        .where(
+          and(eq(actions.kind, "message.send"), inArray(actions.status, ["approved", "sending"])),
+        );
+      if (unsent.some((row) => row.payload.options !== undefined)) {
+        return { action: undefined };
+      }
       // The numbers carry on from her last list instead of starting at 1 again. Two lists
       // can reach her out of order, or she can scroll back to an old one. A number then
       // belongs to one offer only, so "2" can never be read against the wrong list.
-      const [recent] = await tx
-        .select({ highest: max(offers.optionNumber) })
+      // "Her last list" is the newest one, not the highest number: after the numbers
+      // have started again at 1, the highest number of two days is 99 for good.
+      const [last] = await tx
+        .select({ optionNumber: offers.optionNumber })
         .from(offers)
-        .where(gt(offers.createdAt, new Date(now.getTime() - 2 * OFFER_LIFE_MS)));
-      const highest = recent?.highest ?? 0;
+        .where(gt(offers.createdAt, new Date(now.getTime() - 2 * OFFER_LIFE_MS)))
+        .orderBy(desc(offers.createdAt), desc(offers.optionNumber))
+        .limit(1);
+      const highest = last?.optionNumber ?? 0;
       const rows = numbered(highest + chosen.length > MAX_OPTION_NUMBER ? 1 : highest + 1);
       // Code writes the text from the rows it is about to store, one numbered line each.
       // The model's words are not in it, so what she sees and what is stored cannot differ.
@@ -1220,6 +1248,13 @@ const findOpenTimes = tool({
       );
       return recorded;
     });
+    if (!action) {
+      return {
+        ok: false,
+        status: "pending",
+        note: "A list of open times is already on its way to her. Do not look again in this run.",
+      };
+    }
     return { ...(await reportOptions(ctx, action, await dispatchText(ctx, action))), ...reach };
   },
 });
@@ -1362,7 +1397,7 @@ async function bookingSubject(
     offer.shownSeq !== null &&
     offer.shownAt !== null &&
     started.seq > offer.shownSeq &&
-    started.receivedAt.getTime() >= offer.shownAt.getTime()
+    started.receivedAt.getTime() > offer.shownAt.getTime()
       ? started.body
       : undefined;
   const [card] = await tx

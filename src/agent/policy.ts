@@ -392,6 +392,18 @@ const REFUSING_WORDS = new Set([
   "else",
   "later",
   "sorry",
+  "skip",
+  "pass",
+  "hold",
+  "forget",
+  "nevermind",
+  "nvm",
+  "changed",
+  "mind",
+  "rather",
+  "unsure",
+  "idk",
+  "hmm",
 ]);
 
 /** Stands in the list of her words where she wrote a comma or ended a sentence. No name holds it. */
@@ -402,11 +414,19 @@ const QUESTION_MARK = /[?\uff1f\u061f\u037e\u00bf]/;
 
 /**
  * The characters a message may hold if it is to be read as a yes or by names: letters,
- * digits, spaces, a little punctuation, the apostrophe phones type, and a colon or slash
- * inside a time or a date. An emoji, a word in another script or ":(" can turn a choice
- * into its opposite, and the word check below would not even see them.
+ * digits, spaces, a little punctuation, the apostrophe phones type, and a colon inside a
+ * time. An emoji, a word in another script or ":(" can turn a choice into its opposite, and
+ * the word check below would not even see them. A slash is not here: "11/15" is a date,
+ * and with the slash dropped it would read as the time 11:15.
  */
-const PLAIN_CHARACTERS = /^(?:[A-Za-z0-9 .,!'\u2019-]|(?<=[0-9])[:/](?=[0-9]))*$/;
+const PLAIN_CHARACTERS = /^(?:[A-Za-z0-9 .,!'\u2019-]|(?<=[0-9]):(?=[0-9]))*$/;
+
+/**
+ * Where her message is cut before names and times are looked for: at every comma, full
+ * stop and exclamation mark, and at a hyphen unless it joins two letters ("Dana-Lee" is one
+ * name, "Dana - Lee" and "11-15" are two things).
+ */
+const BREAKS = /[,.!]|(?<![A-Za-z])-|-(?![A-Za-z])/;
 
 /** The characters a name may hold if it is to be looked for in her words. */
 const NAME_CHARACTERS = /^[A-Za-z0-9 '&.,()/+-]*$/;
@@ -563,11 +583,20 @@ function claim(
     if (after !== undefined && tokens[at - 1] !== after) {
       continue;
     }
-    if (
-      apartFromNumbers &&
-      (/^[0-9]/.test(tokens[at - 1] ?? "") || /^[0-9]/.test(tokens[at + words.length] ?? ""))
-    ) {
-      continue;
+    if (apartFromNumbers) {
+      // The nearest word on each side, looking past any comma or full stop: "11.11 am"
+      // is cut at the stop, and is still not the 11:00.
+      let before = at - 1;
+      while (tokens[before] === BREAK) {
+        before -= 1;
+      }
+      let behind = at + words.length;
+      while (tokens[behind] === BREAK) {
+        behind += 1;
+      }
+      if (/^[0-9]/.test(tokens[before] ?? "") || /^[0-9]/.test(tokens[behind] ?? "")) {
+        continue;
+      }
     }
     if (words.every((_, i) => !used[at + i])) {
       for (let i = 0; i < words.length; i += 1) {
@@ -725,11 +754,17 @@ export function readHerPick(herAnswer: string, offers: readonly OfferFacts[]): s
   }
   for (const offer of offers) {
     const names = namesByBusiness.get(offer.connectedBusinessId) ?? [];
-    for (const name of [offer.businessName, offer.businessAlsoCalled]) {
-      const words = wordsToLookFor(name);
-      if (words) {
-        names.push(words);
-      }
+    const full = wordsToLookFor(offer.businessName);
+    if (full) {
+      names.push(full);
+    }
+    // A short name is one word ("NJN"), or a shortening made of the full name's own
+    // words ("Luna" for "Luna Salon"). A short name that is some other phrase, such as
+    // "I changed my mind", is not one, whoever put it on file.
+    const short = wordsToLookFor(offer.businessAlsoCalled);
+    const fullWords = new Set(normaliseName(offer.businessName).split(" "));
+    if (short && (short.length === 1 || short.every((word) => fullWords.has(word)))) {
+      names.push(short);
     }
     namesByBusiness.set(offer.connectedBusinessId, names);
     for (const text of [offer.businessName, offer.businessAlsoCalled ?? "", offer.serviceName]) {
@@ -754,7 +789,7 @@ export function readHerPick(herAnswer: string, offers: readonly OfferFacts[]): s
   // The words of her message, with a mark wherever she put a comma or ended a sentence.
   // A name or a time is looked for as words standing next to each other, so it cannot be
   // put together across such a mark: "Dana, Lee" names two people, not Dana Lee.
-  const tokens = herAnswer.split(/,|[.!](?=\s|$)/).flatMap((part, i) => [
+  const tokens = herAnswer.split(BREAKS).flatMap((part, i) => [
     ...(i > 0 ? [BREAK] : []),
     ...normaliseName(part)
       .split(" ")
@@ -879,7 +914,9 @@ export function decideBooking(input: {
   if (
     !place(input.herMessageSeq) ||
     !(input.herMessageSeq > offer.shownSeq) ||
-    !(instant(input.herMessageAt) >= instant(offer.shownAt))
+    // Strictly after. A message that arrived in the same instant the text was sent
+    // cannot be an answer to it.
+    !(instant(input.herMessageAt) > instant(offer.shownAt))
   ) {
     return deny("she has not answered since these times were shown. Wait for her reply");
   }

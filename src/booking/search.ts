@@ -62,9 +62,11 @@ export function chooseSlots<T extends FoundSlot>(
     if (chosen.length >= most) {
       break;
     }
-    // One person can be in one place at a time, so the same person at the same start is
-    // the same time, whichever service it was listed under.
-    const key = [slot.businessId, slot.staffId, slot.startsAt.getTime()].join("\u001f");
+    // The same person at the same start for the same service is one time. Two services
+    // at that time are two offers: they differ in what she gets and what it costs.
+    const key = [slot.businessId, slot.staffId, slot.serviceId, slot.startsAt.getTime()].join(
+      "\u001f",
+    );
     const count = taken.get(slot.businessId) ?? 0;
     if (seen.has(key) || count >= perBusiness) {
       continue;

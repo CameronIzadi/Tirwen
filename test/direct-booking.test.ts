@@ -173,6 +173,13 @@ async function start(
   options: { name?: string | null; otherwise?: Turn } = {},
 ) {
   const h = harness(database, { script: byHerText(turns, options.otherwise) });
+  // A second passes before each of her texts. The test clock otherwise stands still, and
+  // an answer that arrives in the very instant the list was sent is not an answer to it.
+  const text = h.text;
+  h.text = (from, body, textOptions) => {
+    h.clock.advanceMinutes(1 / 60);
+    return text(from, body, textOptions);
+  };
   await connectDemoSalons(h);
   const phone = newPhone();
   await h.text(phone, "hi");
@@ -624,11 +631,13 @@ describe("the offer must be live", () => {
 
   it("does not send an older list late once a newer one has reached her", async () => {
     const { h, phone, scope } = await start(db(), { [ASK]: look(), [ASK_AGAIN]: look() });
-    // The first list is written down and its send is lost, as in a crash.
-    h.messaging.mode = "unknown";
     await h.text(phone, ASK);
-    h.messaging.mode = "ok";
     const first = await offersOf(scope);
+    h.clock.advanceMinutes(5);
+    await h.text(phone, ASK_AGAIN);
+    const sentBefore = h.messaging.sent.length;
+    // The first text is put back to "written down and not sent", as if its send had never
+    // been recorded. Its times have been replaced by the second list.
     const [stuck] = await systemRun(h.metis.db, (tx) =>
       tx
         .update(actions)
@@ -637,10 +646,7 @@ describe("the offer must be live", () => {
         .returning({ id: actions.id }),
     );
     h.clock.advanceMinutes(5);
-    await h.text(phone, ASK_AGAIN);
-    const sentBefore = h.messaging.sent.length;
 
-    // Housekeeping now finds the first text still waiting. Its times were replaced.
     await h.metis.housekeeping();
     expect(h.messaging.sent.length).toBe(sentBefore);
     const [late] = await scope.run((tx) =>
@@ -650,11 +656,41 @@ describe("the offer must be live", () => {
         .where(eq(actions.id, stuck?.id ?? "")),
     );
     expect(late?.status).toBe("failed");
-    for (const offer of await offersOf(scope)) {
-      const old = first.some((before) => before.id === offer.id);
-      expect(offer.retiredAt === null).toBe(!old);
-      expect(offer.shownSeq === null).toBe(old);
-    }
+  });
+
+  // Found by the confirming round: a first list left unsent by a crash was being sent by
+  // housekeeping when a second look wrote, sent and finished a newer list, so she got the
+  // older list last and only the newer could be booked.
+  it("does not start a second list while an earlier one is still on its way to her", async () => {
+    const { h, phone, scope, calendar } = await start(db(), {
+      [ASK]: look(),
+      [ASK_AGAIN]: look(),
+      "1": bookOption(1),
+    });
+    // The first list is written down and its send is lost, as in a crash.
+    h.messaging.mode = "unknown";
+    await h.text(phone, ASK);
+    h.messaging.mode = "ok";
+    const first = await offersOf(scope);
+    await systemRun(h.metis.db, (tx) =>
+      tx
+        .update(actions)
+        .set({ status: "approved" })
+        .where(eq(actions.id, first[0]?.textActionId ?? "")),
+    );
+    const sentBefore = h.messaging.sent.length;
+
+    await h.text(phone, ASK_AGAIN);
+    expect(lastOutputs(h)[0]).toMatchObject({ ok: false, status: "pending" });
+    expect(h.messaging.sent.length).toBe(sentBefore);
+    expect(await offersOf(scope)).toHaveLength(3);
+
+    // Housekeeping sends the one list there is, and she can answer it.
+    h.clock.advanceMinutes(3);
+    await h.metis.housekeeping();
+    expect(h.messaging.bodies(phone).at(-1)).toBe(OPTIONS_TEXT);
+    await h.text(phone, "1");
+    expect(calendar.bookings).toHaveLength(1);
   });
 
   it("retires the older offers when a newer options text goes out", async () => {
@@ -693,13 +729,15 @@ describe("the offer must be live", () => {
     const late = await start(db(), { [ASK]: look(), "1": bookOption(1) });
     await late.h.text(late.phone, ASK);
     const [offer] = await offersOf(late.scope);
-    expect(offer?.expiresAt.toISOString()).toBe("2026-11-14T15:00:00.000Z");
+    expect((offer?.expiresAt.getTime() ?? 0) - (offer?.shownAt?.getTime() ?? 0)).toBe(
+      24 * 60 * 60_000,
+    );
     const named = offer?.id;
     late.h.clock.advanceMinutes(24 * 60);
     const again = harness(db(), { script: byHerText({ "1": bookId(() => named) }) });
     // The same clock time on a second harness, so the model can name an offer its context
-    // no longer shows.
-    again.clock.advanceMinutes(24 * 60);
+    // no longer shows. The first harness let a second pass before each of her two texts.
+    again.clock.advanceMinutes(24 * 60 + 1);
     await connectDemoSalons(again);
     await again.text(late.phone, "1");
     const told = lastOutputs(again);
@@ -2143,5 +2181,150 @@ describe("what the review of the flow found", () => {
     expect(told).toMatchObject({ ok: false, status: "pending" });
     expect(told).not.toHaveProperty("offers");
     expect(h.messaging.bodies(phone)).toEqual([OPTIONS_TEXT]);
+  });
+});
+
+// Each test here is one finding of the confirming round (see docs/reviews.md).
+describe("what the confirming round found", () => {
+  const db = useDatabase();
+
+  it("does not book from a reply that arrived in the same instant the options text was sent", async () => {
+    const { h, phone, scope } = await start(db(), { [ASK]: look(), "1": bookOption(1) });
+    let early: Promise<unknown> | undefined;
+    h.messaging.whileSending = async (message) => {
+      if (!early && message.body.startsWith("Here is what I found open")) {
+        // The clock does not move: her "1" arrives at the very time the list is sent.
+        early = h.metis.router.ingestExternal({
+          type: "message.received",
+          source: "test",
+          externalId: "same-instant",
+          channel: "imessage",
+          from: phone,
+          body: "1",
+        });
+        await early;
+      }
+    };
+    await h.text(phone, ASK);
+    h.messaging.whileSending = undefined;
+    await h.metis.inlineQueue?.drain();
+
+    expect(early).toBeDefined();
+    await expectNothingBooked(h, scope);
+    expect(await bookingActionsOf(scope)).toEqual([]);
+  });
+
+  it("starts the numbers again at 1 once, not on every list after 99", async () => {
+    const { h, phone, scope } = await start(db(), {}, { otherwise: look() });
+    // Her first text looked once already. Thirty-two more lists of three take the numbers to 99.
+    for (let n = 0; n < 32; n += 1) {
+      await h.text(phone, `look ${n}`);
+    }
+    expect((await offersOf(scope)).map((offer) => offer.optionNumber).at(-1)).toBe(99);
+    await h.text(phone, "look again");
+    await h.text(phone, "and again");
+    const numbers = (await offersOf(scope)).map((offer) => offer.optionNumber).slice(-6);
+    expect(numbers).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+
+  it("leaves the model a text to tell her with when the confirmation clearly did not go out", async () => {
+    const { h, phone, scope, calendar } = await start(db(), {
+      [ASK]: look(),
+      "1": (request, outputs) => {
+        if (outputs.length === 0) {
+          return [
+            call("reply_to_customer", { text: "a" }),
+            call("reply_to_customer", { text: "b" }),
+            ...(bookOption(1)(request, outputs) ?? []),
+          ];
+        }
+        return outputs.length === 3
+          ? [call("reply_to_customer", { text: "It is booked." })]
+          : undefined;
+      },
+    });
+    await h.text(phone, ASK);
+    const send = h.messaging.send.bind(h.messaging);
+    h.messaging.send = async (message, key) => {
+      if (message.body.startsWith("Booked.")) {
+        h.messaging.mode = "refuse";
+      }
+      try {
+        return await send(message, key);
+      } finally {
+        h.messaging.mode = "ok";
+      }
+    };
+    await h.text(phone, "1");
+
+    expect(calendar.bookings).toHaveLength(1);
+    expect((await appointmentsOf(scope)).map((row) => row.status)).toEqual(["booked"]);
+    expect(h.messaging.bodies(phone).slice(-3)).toEqual(["a", "b", "It is booked."]);
+  });
+
+  it("counts the notice that a time has gone as one of the run's three texts", async () => {
+    const { h, phone, scope, calendar } = await start(db(), {
+      [ASK]: look(),
+      "1": (request, outputs) =>
+        outputs.length === 0
+          ? [
+              ...(bookOption(1)(request, outputs) ?? []),
+              call("reply_to_customer", { text: "a" }),
+              call("reply_to_customer", { text: "b" }),
+              call("reply_to_customer", { text: "c" }),
+            ]
+          : undefined,
+    });
+    await h.text(phone, ASK);
+    calendar.mode = "refuse";
+    await h.text(phone, "1");
+
+    const texts = h.messaging.bodies(phone).slice(1);
+    expect(texts).toHaveLength(3);
+    expect(texts[0]).toContain("That time has gone");
+    expect(texts.slice(1)).toEqual(["a", "b"]);
+    expect((await appointmentsOf(scope)).map((row) => row.status)).toEqual(["failed"]);
+  });
+
+  it("keeps a long booking reference instead of calling the booking unknown", async () => {
+    const { h, phone, scope, calendar } = await start(db(), { [ASK]: look(), "1": bookOption(1) });
+    await h.text(phone, ASK);
+    const book = calendar.book.bind(calendar);
+    const long = `appt_${"x".repeat(296)}`;
+    calendar.book = async (connection, request, key) => {
+      await book(connection, request, key);
+      return { providerRef: long };
+    };
+    await h.text(phone, "1");
+
+    const [booked] = await appointmentsOf(scope);
+    expect(booked).toMatchObject({ status: "booked", providerRef: long });
+    expect(h.messaging.bodies(phone).at(-1)).toBe(BOOKED_LUNA);
+  });
+
+  it("shows two services at the same time with the same person as two offers", async () => {
+    const window = day("2026-11-19");
+    const { h, phone, scope } = await start(db(), { [ASK]: look(window) });
+    await h.metis.directory.connect({ platform: "fake", externalRef: "twin", name: "Twin Cuts" });
+    const at = new Date("2026-11-19T16:00:00Z");
+    calendarOf(h).addBusiness("twin", {
+      services: [
+        { serviceId: "premium", name: "Premium Haircut", durationMinutes: 60, priceCents: 15000 },
+        { serviceId: "basic", name: "Basic Haircut", durationMinutes: 30, priceCents: 2500 },
+      ],
+      slots: ["premium", "basic"].map((serviceId) => ({
+        serviceId,
+        staffId: "sam",
+        staffName: "Sam",
+        startsAt: at,
+      })),
+    });
+    await h.text(phone, ASK);
+
+    const stored = (await offersOf(scope)).filter((offer) => offer.businessName === "Twin Cuts");
+    expect(stored.map((offer) => offer.serviceName).sort()).toEqual([
+      "Basic Haircut",
+      "Premium Haircut",
+    ]);
   });
 });
