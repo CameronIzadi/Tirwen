@@ -915,6 +915,14 @@ describe("what a check of her own words accepts", () => {
     expect(wroteNumber("+49 30 12345678/415-555-2671", "+14155552671")).toBe(false);
   });
 
+  it("T2: never reads digits that stand inside a link", () => {
+    const wanted = "+15550100199";
+    expect(wroteNumber("https://shop.test/?order=5550100199", wanted)).toBe(false);
+    expect(wroteNumber("see https://shop.test/o/555-010-0199 thanks", wanted)).toBe(false);
+    expect(wroteNumber("https://halo.test call 555 010 0199", wanted)).toBe(true);
+    expect(wroteNumber("tel:+15550100199", wanted)).toBe(true);
+  });
+
   it("finds the number in 900 generated texts, with other numbers on both sides", () => {
     const random = seededRandom(7);
     const pick = (n: number) => Math.floor(random() * n);

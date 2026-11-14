@@ -163,6 +163,15 @@ export function wroteNumber(text: string, wanted: string): boolean {
         (MARKS_AFTER.test(cleaned.charAt(group.end)) &&
           (!COLON.test(cleaned.charAt(group.end)) || DIGIT.test(cleaned.charAt(group.end + 1)))),
     }));
+  // Digits inside a link are an address or an order number, never a phone number. A link
+  // is a run of characters with no space in it that holds "://".
+  for (const link of cleaned.matchAll(/\S*:\/\/\S*/g)) {
+    for (const group of groups) {
+      if (group.start >= link.index && group.end <= link.index + link[0].length) {
+        group.other = true;
+      }
+    }
+  }
   // A decimal amount is one amount. The group that a single dot joins to a priced group, on
   // the side away from the currency sign, is part of the same price (4155552671.00$).
   for (let at = 0; at < groups.length; at += 1) {
