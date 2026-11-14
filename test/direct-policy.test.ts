@@ -1005,6 +1005,141 @@ describe("what the probe of the reader found", () => {
   });
 });
 
+describe("what the review of the reader and the decision found", () => {
+  it("does not join two people she named with a comma into a third", () => {
+    const three = [
+      offer(1, "Luna Salon", "Dana", { businessAlsoCalled: "Luna" }),
+      offer(2, "Luna Salon", "Lee", { businessAlsoCalled: "Luna" }),
+      offer(3, "Luna Salon", "Dana Lee", { businessAlsoCalled: "Luna" }),
+    ];
+    expect(pick("Luna with Dana, Lee", three)).toBeUndefined();
+    expect(pick("Luna with Dana. Lee", three)).toBeUndefined();
+    expect(pick("Luna with Dana Lee", three)).toBe("offer-3");
+    expect(pick("Luna, Dana Lee, thanks", three)).toBe("offer-3");
+    // A place's name does not run across a comma either.
+    expect(pick("Luna, Salon")).toBeUndefined();
+    expect(pick("Luna, please")).toBe("offer-1");
+    expect(pick("Halo, Nails with Maya")).toBeUndefined();
+    // The line she was shown has commas of its own, and echoing it still works.
+    expect(pick("Luna Salon: Sat, Nov 14 at 11:00 AM with Dana.".replace(":", ""))).toBe("offer-1");
+  });
+
+  it("does not let a longer name swallow a refusal or a condition", () => {
+    const named = (staffName: string) => [
+      offer(1, "Luna Salon", staffName, { businessAlsoCalled: "Luna" }),
+      offer(2, "Luna Salon", "Kim", { businessAlsoCalled: "Luna" }),
+    ];
+    expect(pick("Luna, not Dana", named("Not Dana"))).toBeUndefined();
+    expect(pick("Luna with Dana if free", named("Dana If Free"))).toBeUndefined();
+    expect(pick("Luna with Dana later", named("Dana Later"))).toBeUndefined();
+    expect(pick("Luna with Dana, no", named("Dana No"))).toBeUndefined();
+    expect(pick("not Luna", [offer(1, "Not Luna", "Dana")])).toBeUndefined();
+  });
+});
+
+describe("the decision refuses what it cannot read", () => {
+  const now = new Date("2026-11-14T15:00:00.000Z");
+  const facts: BookingFacts = {
+    ...(shown[0] as OfferFacts),
+    depositCents: 0,
+    cancellationFeeCents: 0,
+    expiresAt: new Date("2026-11-14T16:00:00.000Z"),
+    retiredAt: null,
+    shownSeq: 10,
+    shownAt: new Date("2026-11-14T14:00:00.000Z"),
+  };
+  const good = {
+    trust: "customer" as const,
+    offer: facts,
+    shownWith: shown,
+    textStatus: "sent" as const,
+    herMessageSeq: 11,
+    herMessageAt: now,
+    herAnswer: "1",
+    herName: "Ava",
+    herPhone: "+15550100123",
+    now,
+    earlier: "none" as const,
+  };
+  // The cases are values a correct caller never passes. They are typed loosely on purpose.
+  const decide = (change: Record<string, unknown>) =>
+    decideBooking({ ...good, ...change } as unknown as Parameters<typeof decideBooking>[0]);
+
+  it("allows the well-formed case, so the refusals below mean something", () => {
+    expect(decide({}).decision).toBe("allow");
+  });
+
+  it("refuses an order of messages it cannot read", () => {
+    for (const herMessageSeq of [Number.NaN, Number.POSITIVE_INFINITY, 11.5, -1, "11", null]) {
+      expect(decide({ herMessageSeq }).decision, String(herMessageSeq)).toBe("deny");
+    }
+    for (const shownSeq of [undefined, Number.NaN, Number.NEGATIVE_INFINITY, -1, 9.5]) {
+      expect(decide({ offer: { ...facts, shownSeq } }).decision, String(shownSeq)).toBe("deny");
+    }
+    for (const change of [
+      { herMessageAt: new Date(Number.NaN) },
+      { herMessageAt: "2026-11-14T15:00:00.000Z" },
+      { offer: { ...facts, shownAt: new Date(Number.NaN) } },
+      { offer: { ...facts, shownAt: undefined } },
+    ]) {
+      expect(decide(change).decision, JSON.stringify(change)).toBe("deny");
+    }
+  });
+
+  it("refuses a time it cannot read", () => {
+    expect(decide({ offer: { ...facts, expiresAt: new Date(Number.NaN) } }).decision).toBe("deny");
+    expect(decide({ offer: { ...facts, expiresAt: undefined } }).decision).toBe("deny");
+    expect(decide({ now: new Date(Number.NaN) }).decision).toBe("deny");
+  });
+
+  it("refuses a state of earlier bookings it does not know", () => {
+    for (const earlier of [undefined, null, "", "in_flight ", "IN_FLIGHT", false, 0, Number.NaN]) {
+      expect(decide({ earlier }).decision, String(earlier)).toBe("deny");
+    }
+  });
+
+  it("refuses money it cannot read, and a name or number that is not one", () => {
+    for (const depositCents of [Number.NaN, -1, undefined]) {
+      expect(decide({ offer: { ...facts, depositCents } }).decision).toBe("deny");
+    }
+    for (const cancellationFeeCents of [Number.NaN, -1, undefined]) {
+      expect(decide({ offer: { ...facts, cancellationFeeCents } }).decision).toBe("deny");
+    }
+    const zeroWidth = String.fromCodePoint(0x200b);
+    for (const herName of [zeroWidth, " ", "123", 7, null]) {
+      expect(decide({ herName }).decision, String(herName)).toBe("deny");
+    }
+    for (const herPhone of [zeroWidth, "555 0100", "+1", "15550100123", 15550100123]) {
+      expect(decide({ herPhone }).decision, String(herPhone)).toBe("deny");
+    }
+  });
+
+  it("needs her tap when the id matches some other record than the one she was shown", () => {
+    const halo = {
+      ...(shown[1] as OfferFacts),
+      id: "offer-1",
+      startsAt: new Date("2026-11-14T20:00:00.000Z"),
+    };
+    // The model's offer is Halo Nails under Luna's id, and her words say Luna.
+    expect(
+      decide({
+        offer: { ...facts, ...halo },
+        shownWith: [shown[0], halo],
+        herAnswer: "Luna",
+      }).decision,
+    ).not.toBe("allow");
+    // The list holds a different time under the same id as the model's offer.
+    expect(decide({ shownWith: [halo], herAnswer: "Halo Nails with Maya" }).decision).toBe(
+      "needs_approval",
+    );
+    // No id at all must not agree with no pick at all.
+    expect(decide({ offer: { ...facts, id: undefined }, herAnswer: "not Luna" }).decision).toBe(
+      "deny",
+    );
+    expect(decide({ herAnswer: 1 }).decision).toBe("needs_approval");
+  });
+});
+
 describe("direct booking policy", () => {
   const now = new Date("2026-11-14T15:00:00.000Z");
   const later = new Date("2026-11-15T15:00:00.000Z");

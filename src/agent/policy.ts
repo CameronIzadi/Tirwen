@@ -394,6 +394,9 @@ const REFUSING_WORDS = new Set([
   "sorry",
 ]);
 
+/** Stands in the list of her words where she wrote a comma or ended a sentence. No name holds it. */
+const BREAK = "|";
+
 /** A question is not a choice. The question marks of other alphabets count too. */
 const QUESTION_MARK = /[?\uff1f\u061f\u037e\u00bf]/;
 
@@ -748,7 +751,15 @@ export function readHerPick(herAnswer: string, offers: readonly OfferFacts[]): s
     return undefined;
   }
 
-  const tokens = plain.split(" ").filter((token) => token !== "");
+  // The words of her message, with a mark wherever she put a comma or ended a sentence.
+  // A name or a time is looked for as words standing next to each other, so it cannot be
+  // put together across such a mark: "Dana, Lee" names two people, not Dana Lee.
+  const tokens = herAnswer.split(/,|[.!](?=\s|$)/).flatMap((part, i) => [
+    ...(i > 0 ? [BREAK] : []),
+    ...normaliseName(part)
+      .split(" ")
+      .filter((token) => token !== ""),
+  ]);
 
   // A person's name alone is not enough, and nor are two businesses.
   const named = [...namesByBusiness].filter(([, names]) =>
@@ -795,7 +806,8 @@ export function readHerPick(herAnswer: string, offers: readonly OfferFacts[]): s
   // "book" joins only as the first word: "book Luna with Dana". Further in it is a
   // thing ("I want the book on Luna"), not a request.
   const plainChoice = tokens.every(
-    (token, i) => used[i] || (JOINING_WORDS.has(token) && (token !== "book" || i === 0)),
+    (token, i) =>
+      used[i] || token === BREAK || (JOINING_WORDS.has(token) && (token !== "book" || i === 0)),
   );
   return plainChoice ? candidate.id : undefined;
 }
@@ -837,46 +849,55 @@ export function decideBooking(input: {
     return deny("only her own message can start a booking");
   }
   const offer = input.offer;
-  if (!offer) {
+  if (!offer || typeof offer.id !== "string" || offer.id === "") {
     return deny("that offer is not one of hers. Look for open times again");
   }
+  // Every comparison below is written so that a value that cannot be read (a missing
+  // number, an invalid date, a state this code does not know) refuses the booking. A
+  // comparison with such a value is false, and "false" must never mean "go ahead".
+  const place = (value: unknown): value is number =>
+    typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+  const instant = (value: unknown): number =>
+    value instanceof Date ? value.getTime() : Number.NaN;
   if (offer.retiredAt) {
     return deny(
       "those times were replaced by a newer list or are no longer on offer. Look for open times again",
     );
   }
   // She can only have picked from a text that reached her.
-  if (input.textStatus !== "sent" || offer.shownSeq === null) {
+  if (input.textStatus !== "sent" || !place(offer.shownSeq)) {
     return deny(
       "the text that showed her these times is not recorded as sent, so she may not have seen them. Look for open times again",
     );
   }
-  if (input.now >= offer.expiresAt) {
+  if (!(instant(input.now) < instant(offer.expiresAt))) {
     return deny("that offer has expired. Look for open times again");
   }
   // A message from before the options text cannot be an answer to it. Both orders are
   // checked: a message is stored when its run starts, so one that arrived while the text
   // was still going out is stored after it, and only its time of arrival shows the truth.
   if (
-    input.herMessageSeq === undefined ||
-    input.herMessageSeq <= offer.shownSeq ||
-    offer.shownAt === null ||
-    input.herMessageAt === undefined ||
-    input.herMessageAt.getTime() < offer.shownAt.getTime()
+    !place(input.herMessageSeq) ||
+    !(input.herMessageSeq > offer.shownSeq) ||
+    !(instant(input.herMessageAt) >= instant(offer.shownAt))
   ) {
     return deny("she has not answered since these times were shown. Wait for her reply");
+  }
+  if (!(offer.depositCents >= 0) || !(offer.cancellationFeeCents >= 0)) {
+    return deny("what this time costs could not be read, so it is not booked");
   }
   if (offer.depositCents > 0) {
     return deny(
       "this time needs a deposit, and Metis cannot pay one yet. She can book it with the business herself, or pick another time",
     );
   }
-  if (!input.herName?.trim()) {
+  // A name is something with a letter in it. A space that cannot be seen is not a name.
+  if (typeof input.herName !== "string" || !/\p{L}/u.test(input.herName)) {
     return deny(
       "her name is not known, and the business needs it. Ask her name, save it with update_card under the field name, then book",
     );
   }
-  if (!input.herPhone?.trim()) {
+  if (typeof input.herPhone !== "string" || !/^\+[1-9]\d{6,14}$/.test(input.herPhone)) {
     return deny("she has no verified phone number to give the business");
   }
   if (input.earlier === "already_booked") {
@@ -897,14 +918,35 @@ export function decideBooking(input: {
         "an earlier booking at this business could not be confirmed, so booking again needs her approval",
     };
   }
+  if (input.earlier !== "none") {
+    return deny("what happened before at this business could not be read, so nothing is booked");
+  }
   if (offer.cancellationFeeCents > 0) {
     return {
       decision: "needs_approval",
       reason: "this time has a cancellation fee, so it needs her approval",
     };
   }
+  // The offer must be on the list her answer is read against, once, and as the same time
+  // at the same place with the same person. An id alone could match some other record.
+  const listed = input.shownWith.filter((candidate) => candidate.id === offer.id);
+  const [same] = listed;
+  if (
+    listed.length !== 1 ||
+    same === undefined ||
+    same.connectedBusinessId !== offer.connectedBusinessId ||
+    same.staffName !== offer.staffName ||
+    instant(same.startsAt) !== instant(offer.startsAt)
+  ) {
+    return {
+      decision: "needs_approval",
+      reason: "this offer is not on the list she was answering, so it needs her approval",
+    };
+  }
   // Code's own reading of her words and the model's choice must be the same offer.
-  if (input.herAnswer === undefined || readHerPick(input.herAnswer, input.shownWith) !== offer.id) {
+  const pick =
+    typeof input.herAnswer === "string" ? readHerPick(input.herAnswer, input.shownWith) : undefined;
+  if (pick === undefined || pick !== offer.id) {
     return {
       decision: "needs_approval",
       reason: "her own words do not single out this offer, so it needs her approval",
