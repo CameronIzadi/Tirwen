@@ -923,6 +923,14 @@ describe("what a check of her own words accepts", () => {
     expect(wroteNumber("tel:+15550100199", wanted)).toBe(true);
   });
 
+  it("T3: sees a currency sign through a plus sign in front of the digits", () => {
+    const wanted = "+14155552671";
+    expect(wroteNumber("Price $+1415555.2671", wanted)).toBe(false);
+    expect(wroteNumber("Price $+14155552671", wanted)).toBe(false);
+    expect(wroteNumber("+1415555-2671", wanted)).toBe(true);
+    expect(wroteNumber("Phone +1415555.2671", wanted)).toBe(true);
+  });
+
   it("finds the number in 900 generated texts, with other numbers on both sides", () => {
     const random = seededRandom(7);
     const pick = (n: number) => Math.floor(random() * n);
