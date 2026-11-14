@@ -1,18 +1,30 @@
 import { type Handler, Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { renderApprovalPage, renderResultPage } from "../approvals/page.js";
 import type { Approvals } from "../approvals/service.js";
 import type { FakeMessaging, FakeVoice } from "../channels/fake.js";
+import { readLinqEvent, verifyLinqSignature } from "../channels/linq.js";
 import type { Router } from "../events/router.js";
 
 export interface HttpDeps {
   router: Router;
   approvals: Approvals;
-  /** Present only in development: endpoints that stand in for the texting and voice providers. */
-  dev?: { messaging: FakeMessaging; voice: FakeVoice } | undefined;
+  /**
+   * Present only in development: endpoints that stand in for the providers. `messaging` is
+   * left out when a real texting provider is connected, and then nobody can pose as a
+   * customer here.
+   */
+  dev?: { messaging?: FakeMessaging | undefined; voice: FakeVoice } | undefined;
+  /** Present only when Linq is connected: what its webhook route checks deliveries against. */
+  linq?: { webhookSecret: string; ourNumber: string } | undefined;
+  /** The app's clock. Defaults to the system's. */
+  now?: (() => Date) | undefined;
   /** Present only when Inngest is in use: its handler for /api/inngest. */
   inngestHandler?: Handler | undefined;
 }
+
+const LINQ_MAX_BODY_BYTES = 1024 * 1024;
 
 const DevText = z.object({
   from: z.string(),
@@ -66,15 +78,75 @@ export function createHttpApp(deps: HttpDeps): Hono {
     app.on(["GET", "POST", "PUT"], "/api/inngest", deps.inngestHandler);
   }
 
-  // Real provider webhooks (texting, voice, email) will be added here, one route per
-  // provider. Each must check the provider's signature before calling router.ingestExternal:
-  // the router trusts the sender's number it is given.
+  // Provider webhooks, one route per provider. Each checks the provider's signature before
+  // it calls router.ingestExternal: the router trusts the sender's number it is given.
+  // Texting through Linq is here. Voice and email routes are still to come.
+  if (deps.linq) {
+    const linq = deps.linq;
+    const now = deps.now ?? (() => new Date());
 
-  if (deps.dev) {
-    const dev = deps.dev;
+    app.post(
+      "/webhooks/linq",
+      // Turned away before any work is spent hashing it. Linq's payloads are a few kilobytes.
+      bodyLimit({ maxSize: LINQ_MAX_BODY_BYTES }),
+      async (c) => {
+        const body = new Uint8Array(await c.req.arrayBuffer());
+        const verified = verifyLinqSignature({
+          secret: linq.webhookSecret,
+          id: c.req.header("webhook-id"),
+          timestamp: c.req.header("webhook-timestamp"),
+          signature: c.req.header("webhook-signature"),
+          body,
+          now: now(),
+        });
+        if (!verified.ok) {
+          // One fixed answer, so a caller cannot learn which check it failed. Nothing from
+          // an unverified body is parsed, logged or stored.
+          return c.json({ error: "unauthorized" }, 401);
+        }
 
+        let payload: unknown;
+        try {
+          payload = JSON.parse(Buffer.from(body).toString("utf8"));
+        } catch {
+          return c.json({ error: "the body is not JSON" }, 400);
+        }
+        const read = readLinqEvent(payload, { ourNumber: linq.ourNumber, now: now() });
+
+        if (read.kind === "ignored") {
+          if (read.failed) {
+            // Linq accepted a text and then could not deliver it. The action stays recorded
+            // as sent, so this line is the only trace until something acts on it.
+            console.warn(
+              `linq: message.failed for message ${read.failed.messageId}, code ${read.failed.code}`,
+            );
+          }
+          // Acknowledged, so that Linq does not send it again.
+          return c.json({ status: "ignored" });
+        }
+        if (read.kind === "unreadable") {
+          // An error answer makes Linq retry for its 30 minutes and shows the failure on
+          // Linq's side. A 200 here would make her message vanish in silence.
+          console.error(`linq: could not read event ${read.eventId}: ${read.reason}`);
+          return c.json({ error: "the event could not be read" }, 500);
+        }
+        // If this throws, the request fails with 500 and Linq retries. The router's dedupe
+        // key drops the repeat if the first try was stored after all.
+        const result = await deps.router.ingestExternal(read.event);
+        // Linq is told the outcome and not our ids.
+        return c.json(
+          result.status === "dropped"
+            ? { status: result.status, reason: result.reason }
+            : { status: result.status },
+        );
+      },
+    );
+  }
+
+  if (deps.dev?.messaging) {
     // Pretend a customer sent a text. Anyone who can reach this can pose as any customer,
-    // so these routes exist only in development, and the server then listens on localhost.
+    // so it exists only in development with the texting stand-in, and the server then
+    // listens on localhost.
     app.post("/dev/text", async (c) => {
       const input = DevText.safeParse(await c.req.json().catch(() => undefined));
       if (!input.success) {
@@ -91,6 +163,10 @@ export function createHttpApp(deps: HttpDeps): Hono {
       });
       return c.json(result);
     });
+  }
+
+  if (deps.dev) {
+    const dev = deps.dev;
 
     // Pretend a booking call ended.
     app.post("/dev/call-ended", async (c) => {
@@ -111,7 +187,8 @@ export function createHttpApp(deps: HttpDeps): Hono {
     // See what the stand-in providers were asked to send.
     app.get("/dev/outbox", (c) =>
       c.json({
-        texts: dev.messaging.sent.map((entry) => entry.message),
+        // Texts sent through a real provider are not held here.
+        texts: (dev.messaging?.sent ?? []).map((entry) => entry.message),
         calls: dev.voice.calls.map((entry) => ({ callId: entry.brief.callId, brief: entry.brief })),
       }),
     );

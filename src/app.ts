@@ -7,6 +7,7 @@ import { OpenAIModel } from "./agent/models/openai.js";
 import { Runner } from "./agent/runner.js";
 import { Approvals } from "./approvals/service.js";
 import { FakeMessaging, FakeVoice } from "./channels/fake.js";
+import { LinqMessaging } from "./channels/linq.js";
 import type { Adapters } from "./channels/types.js";
 import type { Config } from "./config.js";
 import { type Clock, systemClock } from "./core/clock.js";
@@ -26,6 +27,8 @@ export interface Overrides {
   vault?: Vault;
   /** "manual" holds events until the test calls queue.drain(). */
   inlineQueueMode?: "immediate" | "manual";
+  /** What the Linq adapter sends its requests with. Tests pass their own, so nothing reaches the network. */
+  fetch?: typeof fetch;
 }
 
 export interface Metis {
@@ -62,15 +65,46 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     overrides.vault ??
     (config.METIS_VAULT_KEY ? Vault.fromBase64(config.METIS_VAULT_KEY) : Vault.ephemeral());
 
-  // No texting or voice provider is connected yet. The stand-ins report success and send
-  // nothing, so production must never fall back to them.
+  // loadConfig lets the three Linq settings through only together.
+  const linq =
+    !overrides.adapters &&
+    config.LINQ_API_KEY &&
+    config.LINQ_WEBHOOK_SECRET &&
+    config.LINQ_FROM_NUMBER
+      ? {
+          apiKey: config.LINQ_API_KEY,
+          webhookSecret: config.LINQ_WEBHOOK_SECRET,
+          fromNumber: config.LINQ_FROM_NUMBER,
+        }
+      : undefined;
+
+  // No voice provider is connected yet. The stand-ins report success and do nothing, so
+  // production must never fall back to one.
   if (!overrides.adapters && config.METIS_ENV === "production") {
-    throw new Error("production needs real texting and voice providers, and none is connected yet");
+    throw new Error(
+      linq
+        ? "production needs a real voice provider, and none is connected yet (texting goes through Linq)"
+        : "production needs real texting and voice providers, and none is connected yet",
+    );
   }
+  // With Linq connected the texting stand-in is still made, so that `fakes` keeps one
+  // shape. Nothing sends through it then.
   const fakes = overrides.adapters
     ? undefined
     : { messaging: new FakeMessaging(), voice: new FakeVoice() };
-  const adapters: Adapters = overrides.adapters ?? (fakes as Adapters);
+  const adapters: Adapters =
+    overrides.adapters ??
+    (linq
+      ? {
+          messaging: new LinqMessaging({
+            apiKey: linq.apiKey,
+            fromNumber: linq.fromNumber,
+            baseUrl: config.LINQ_BASE_URL,
+            ...(overrides.fetch ? { fetch: overrides.fetch } : {}),
+          }),
+          voice: (fakes as { voice: FakeVoice }).voice,
+        }
+      : (fakes as Adapters));
 
   const model: ModelClient =
     overrides.model ??
@@ -108,10 +142,18 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
   let inngestHandler: Handler | undefined;
 
   if (config.QUEUE === "inngest") {
-    const workflows = createWorkflows({
-      processEvent: (eventId) => runner.processEvent(eventId),
-      housekeeping,
-    });
+    const workflows = createWorkflows(
+      {
+        processEvent: (eventId) => runner.processEvent(eventId),
+        housekeeping,
+      },
+      {
+        // Only production talks to Inngest's cloud, and there every request is signed.
+        isDev: config.METIS_ENV !== "production",
+        eventKey: config.INNGEST_EVENT_KEY,
+        signingKey: config.INNGEST_SIGNING_KEY,
+      },
+    );
     queue = workflows.queue;
     inngestHandler = inngestServe({ client: workflows.inngest, functions: workflows.functions });
   } else {
@@ -125,7 +167,14 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
   const http = createHttpApp({
     router,
     approvals,
-    dev: config.METIS_ENV !== "production" ? fakes : undefined,
+    // With a real texting provider there is no way to pose as a customer: a posed first
+    // text would make Metis send a real text to a stranger's number.
+    dev:
+      config.METIS_ENV !== "production" && fakes
+        ? { messaging: linq ? undefined : fakes.messaging, voice: fakes.voice }
+        : undefined,
+    linq: linq ? { webhookSecret: linq.webhookSecret, ourNumber: linq.fromNumber } : undefined,
+    now: () => clock.now(),
     inngestHandler,
   });
 

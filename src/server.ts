@@ -1,7 +1,9 @@
 import { serve } from "@hono/node-server";
 import { createMetis } from "./app.js";
-import { loadConfig } from "./config.js";
+import { loadConfig, loadEnvFile } from "./config.js";
 
+// Settings come from .env when there is one. What is already in the environment wins.
+loadEnvFile();
 const config = loadConfig();
 const metis = createMetis(config);
 const production = config.METIS_ENV === "production";
@@ -16,6 +18,11 @@ if (!production) {
   if (!config.METIS_VAULT_KEY) {
     console.log("No METIS_VAULT_KEY set: sealed values will not survive a restart.");
   }
+  console.log(
+    config.LINQ_API_KEY
+      ? "Texting goes through Linq. Voice is a stand-in."
+      : "No LINQ_ settings: texting and voice are stand-ins, and nothing is sent.",
+  );
 }
 
 if (config.QUEUE === "inline") {

@@ -33,7 +33,17 @@ export interface DatabaseOptions {
 export function createDatabase(options: DatabaseOptions = {}): Database {
   if (options.url) {
     // prepare: false keeps this working behind a transaction-mode connection pooler.
-    const client = postgres(options.url, { prepare: false });
+    const client = postgres(options.url, {
+      prepare: false,
+      // The driver prints every notice as a raw object. A repeated migration always sends
+      // two that mean nothing ("schema drizzle already exists, skipping" and the same for
+      // its table), so those are dropped and any other is kept as one line.
+      onnotice: (notice) => {
+        if (notice.code !== "42P06" && notice.code !== "42P07") {
+          console.warn(`postgres notice ${notice.code}: ${notice.message}`);
+        }
+      },
+    });
     const db = drizzlePostgres(client, { schema });
     return {
       db: db as unknown as Db,

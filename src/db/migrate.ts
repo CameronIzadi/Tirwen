@@ -1,9 +1,10 @@
 // Applies the SQL migrations in ./drizzle to the configured database.
 // Usage: npm run db:migrate
 
-import { loadConfig } from "../config.js";
+import { loadConfig, loadEnvFile } from "../config.js";
 import { createDatabase } from "./client.js";
 
+loadEnvFile();
 const config = loadConfig();
 const database = createDatabase({
   url: config.DATABASE_URL,

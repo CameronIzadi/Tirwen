@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
+import postgres from "postgres";
 import type { ModelRequest } from "../src/agent/model.js";
 import { type Script, ScriptedModel } from "../src/agent/models/scripted.js";
 import { decideCall, type Grant } from "../src/agent/policy.js";
@@ -12,11 +14,62 @@ import { customerScope, type Scope, systemRun } from "../src/db/scope.js";
 import type { IngestResult } from "../src/events/router.js";
 import { Vault } from "../src/secrets/vault.js";
 
-/** One in-process Postgres with the migrations applied. Share it across the tests in a file. */
+/**
+ * One Postgres with the migrations applied. Share it across the tests in a file.
+ *
+ * It is in-process (PGlite) unless TEST_DATABASE_URL names a real server, as an admin
+ * connection string. Then each call makes a database of its own on that server.
+ */
 export async function freshDatabase(): Promise<Database> {
+  const serverUrl = process.env.TEST_DATABASE_URL;
+  if (serverUrl) {
+    return freshServerDatabase(serverUrl);
+  }
   const database = createDatabase();
   await database.migrate();
   return database;
+}
+
+/** Any fixed number: every test file must ask for the same lock. */
+const MIGRATE_LOCK = 4_815_162_342;
+
+async function freshServerDatabase(serverUrl: string): Promise<Database> {
+  const name = `metis_test_${randomUUID().replaceAll("-", "")}`;
+  const url = new URL(serverUrl);
+  url.pathname = `/${name}`;
+  // One connection, because a session lock belongs to the connection that took it.
+  const admin = postgres(serverUrl, { max: 1, onnotice: () => {} });
+  let database: Database;
+  try {
+    await admin.unsafe(`create database ${name}`);
+    database = createDatabase({ url: url.href });
+    // Roles belong to the whole server, and test files run side by side. Two migrations
+    // that create and grant metis_app at the same moment can fail, so they take turns.
+    await admin`select pg_advisory_lock(${MIGRATE_LOCK})`;
+    try {
+      await database.migrate();
+    } finally {
+      await admin`select pg_advisory_unlock(${MIGRATE_LOCK})`;
+    }
+  } finally {
+    await admin.end({ timeout: 5 });
+  }
+  return {
+    db: database.db,
+    migrate: () => database.migrate(),
+    async close() {
+      await database.close();
+      // Best effort: a database left behind does no harm to the next run.
+      const cleaner = postgres(serverUrl, { max: 1, onnotice: () => {} });
+      try {
+        await cleaner.unsafe(`drop database if exists ${name} with (force)`);
+      } catch {
+        // left in place
+      } finally {
+        await cleaner.end({ timeout: 5 });
+      }
+    },
+  };
 }
 
 let phoneCounter = 0;
