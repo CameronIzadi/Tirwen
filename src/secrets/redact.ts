@@ -8,9 +8,10 @@ const CARD_REMOVED = "[card number removed]";
  * What may stand between two groups of one card number: a space or two (also a tab or a
  * non-breaking space, as pasted text has), a dash or a dot, a dash with a space on each
  * side, or a line break. Anything else ends the number. A full stop followed by a space
- * ends a sentence, so the digits after it are something else.
+ * ends a sentence, so the digits after it are something else. A dash is the ASCII one or
+ * any of U+2010 to U+2015, which pasted text often has in its place.
  */
-const CARD_GAP = /^(?:[ \t\u00a0]{1,2}|-|\.| - |\r?\n)$/;
+const CARD_GAP = /^(?:[ \t\u00a0]{1,2}|[-\u2010-\u2015]|\.| [-\u2010-\u2015] |\r?\n)$/;
 
 /** Card lengths, most usual first: 16 for most cards, 15 for Amex, then the rarer ones. */
 const USUAL_LENGTHS = [16, 15, 19, 14, 13, 18, 17];
