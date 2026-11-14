@@ -209,10 +209,15 @@ function removeCards(text: string): string {
       !phoneFollows &&
       !dateOrAmountFollows &&
       after.digits.length === (cardLength === 15 ? 4 : 3);
-    const lastRemoved = groups[securityCode ? cardEnd + 1 : cardEnd];
+    // A group that makes the card a longer card of its brand, check digit and all, is card
+    // digits. It goes whatever else it looks like: the start of a phone number, an amount.
+    const longerCard =
+      after !== undefined && cardEnd + 1 <= chainEnd && isCard(groups.slice(index, cardEnd + 2));
+    const takeAfter = securityCode || longerCard;
+    const lastRemoved = groups[takeAfter ? cardEnd + 1 : cardEnd];
     result += text.slice(copied, start.start) + CARD_REMOVED;
     copied = lastRemoved ? lastRemoved.end : start.end;
-    index = (securityCode ? cardEnd + 1 : cardEnd) + 1;
+    index = (takeAfter ? cardEnd + 1 : cardEnd) + 1;
   }
   return result + text.slice(copied);
 }

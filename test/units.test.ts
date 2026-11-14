@@ -72,6 +72,25 @@ function passesCheckDigit(digits: string): boolean {
  * had a faulty generator and tried almost one layout only.
  */
 const shapeOf = (text: string) => text.replace(/\d/g, "9");
+/**
+ * Whether more digits straight after a generated card make it a longer card of its brand:
+ * the brand has cards of that length, the card is written in fours, and the check digit
+ * holds. The filter then removes those digits with the card, so a generated test that
+ * expects them to stay has to know.
+ */
+const LONGER_LENGTHS: Record<string, number[]> = {
+  visa: [19],
+  discover: [17, 18, 19],
+  jcb: [17, 18, 19],
+  diners: [16, 17, 18, 19],
+};
+const makesLongerCard = (brand: string, layout: number[], card: string, more: string) =>
+  more.length > 0 &&
+  layout.every((size) => size === 4) &&
+  (LONGER_LENGTHS[brand] ?? []).includes(card.length + more.length) &&
+  passesCheckDigit(card + more);
+/** The digits a tail begins with, when only a space or a line break is in front of them. */
+const firstDigits = (tail: string) => /^[ \n](\d+)/.exec(tail)?.[1] ?? "";
 const CARD_ONE_MIN = 300;
 const CARD_TWO_MIN = 350;
 const NO_CARD_MIN = 18;
@@ -229,7 +248,12 @@ describe("removing what must not be stored", () => {
         expect(cleaned, text).toContain(PHONE);
       }
       if (text.endsWith(" 555 010 0199")) {
-        expect(cleaned, text).toContain("555 010 0199");
+        // Where the card and the 555 together are a longer card, the 555 goes with it.
+        const longer =
+          text.endsWith(`${written} 555 010 0199`) &&
+          makesLongerCard(brand.name, layout, card, "555");
+        const kept = longer ? "[card number removed] 010 0199" : "555 010 0199";
+        expect(cleaned, text).toContain(kept);
       }
       if (text.endsWith(" on 2026-11-13")) {
         expect(cleaned, text).toContain("2026-11-13");
@@ -331,6 +355,7 @@ describe("removing what must not be stored", () => {
       let expected = `${lead}[card number removed]`;
       let second = "";
       let lastLength = brand.length;
+      let last = { name: brand.name, layout, card };
       // One text in five has a second card straight after the first.
       if (pick(5) === 0) {
         const other = from(brands);
@@ -339,6 +364,7 @@ describe("removing what must not be stored", () => {
         expected += " [card number removed]";
         used.second += 1;
         lastLength = other.length;
+        last = { name: other.name, layout: other.layouts[0] as number[], card: second };
       }
       const which = pick(after.length + codeJoints.length);
       if (which >= after.length) {
@@ -357,6 +383,11 @@ describe("removing what must not be stored", () => {
           const [x, y] = [100 + pick(900), 100 + pick(900)];
           tail = pick(2) === 0 ? `\n${x}-${y} Main St` : `\n${x}.${y} MHz`;
           used.lines += 1;
+        }
+        // A tail whose first digits would make the card a longer card is not ordinary text
+        // after a card. Those are tried on their own further down.
+        while (makesLongerCard(last.name, last.layout, last.card, firstDigits(tail))) {
+          tail = tail.replace(/\d/, (digit) => String((Number(digit) + 1) % 10));
         }
         text += tail;
         expected += tail;
@@ -558,6 +589,20 @@ describe("removing what must not be stored", () => {
     );
     expect(redactInbound("Card 4111 1111 1111 1111 123.45$")).toBe(
       "Card [card number removed] 123.45$",
+    );
+  });
+
+  it("T5: removes the digits after a card that make it a longer card of the same brand", () => {
+    expect(redactInbound("19-digit card 4111 1111 1111 1111 128.456 MHz")).toBe(
+      "19-digit card [card number removed].456 MHz",
+    );
+    expect(redactInbound("19-digit card 4111 1111 1111 1111 128 5552671")).toBe(
+      "19-digit card [card number removed] 5552671",
+    );
+    expect(redactInbound("Card 6011 0009 9013 9424 9")).toBe("Card [card number removed]");
+    expect(redactInbound("Card 6011 0009 9013 9424 26")).toBe("Card [card number removed]");
+    expect(redactInbound("Cards 4111 1111 1111 1111 4111 1111 1111 1111 128.456 MHz")).toBe(
+      "Cards [card number removed] [card number removed].456 MHz",
     );
   });
 
