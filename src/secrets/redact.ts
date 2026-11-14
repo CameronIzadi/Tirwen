@@ -180,10 +180,24 @@ function removeCards(text: string): string {
     if (!start) {
       break;
     }
-    const { chainEnd, cardEnd } = cardFrom(index);
-    if (cardEnd === -1) {
+    const found = cardFrom(index);
+    if (found.cardEnd === -1) {
       index += 1;
       continue;
+    }
+    const chainEnd = found.chainEnd;
+    // A number in front of a card can pair with the card's first groups and read as a card
+    // itself (4008 before 4111 1111 1111 1111), which would leave the real card's last
+    // digits behind. So each later group of what was found is asked for a card too. One
+    // that ends further on moves the end of the removal, and the asking goes on from there.
+    let cardStart = index;
+    let cardEnd = found.cardEnd;
+    for (let inner = index + 1; inner <= cardEnd; inner += 1) {
+      const later = cardFrom(inner).cardEnd;
+      if (later > cardEnd) {
+        cardStart = inner;
+        cardEnd = later;
+      }
     }
     // Three digits straight after a card are most likely its security code, so they go
     // too. American Express, the fifteen-digit card, has four. Four digits after any other
@@ -191,7 +205,7 @@ function removeCards(text: string): string {
     // number (3-3-4 or 3-7), another card, a date or a decimal amount are left alone too.
     const after = groups[cardEnd + 1];
     const cardLength = groups
-      .slice(index, cardEnd + 1)
+      .slice(cardStart, cardEnd + 1)
       .reduce((sum, group) => sum + group.digits.length, 0);
     const following = groups.slice(cardEnd + 1, chainEnd + 1).map((group) => group.digits.length);
     const phoneFollows =
@@ -212,7 +226,9 @@ function removeCards(text: string): string {
     // A group that makes the card a longer card of its brand, check digit and all, is card
     // digits. It goes whatever else it looks like: the start of a phone number, an amount.
     const longerCard =
-      after !== undefined && cardEnd + 1 <= chainEnd && isCard(groups.slice(index, cardEnd + 2));
+      after !== undefined &&
+      cardEnd + 1 <= chainEnd &&
+      isCard(groups.slice(cardStart, cardEnd + 2));
     const takeAfter = securityCode || longerCard;
     const lastRemoved = groups[takeAfter ? cardEnd + 1 : cardEnd];
     result += text.slice(copied, start.start) + CARD_REMOVED;

@@ -91,6 +91,20 @@ const makesLongerCard = (brand: string, layout: number[], card: string, more: st
   passesCheckDigit(card + more);
 /** The digits a tail begins with, when only a space or a line break is in front of them. */
 const firstDigits = (tail: string) => /^[ \n](\d+)/.exec(tail)?.[1] ?? "";
+/**
+ * Whether some other card starts inside this written card and runs on into what follows it.
+ * The filter then removes up to the later end, so what follows is not ordinary text after a
+ * card. Asked of the filter itself: with the card's first group blanked out, the rest of
+ * the card should come through untouched unless a card starts inside it.
+ */
+const runsOn = (text: string, written: string, firstSize: number) => {
+  if (written.length <= firstSize) {
+    return false;
+  }
+  const at = text.indexOf(written);
+  const blanked = text.slice(0, at) + "0".repeat(firstSize) + text.slice(at + firstSize);
+  return !redactInbound(blanked).includes(written.slice(firstSize));
+};
 const CARD_ONE_MIN = 300;
 const CARD_TWO_MIN = 350;
 const NO_CARD_MIN = 18;
@@ -247,7 +261,9 @@ describe("removing what must not be stored", () => {
       if (text.includes(PHONE)) {
         expect(cleaned, text).toContain(PHONE);
       }
-      if (text.endsWith(" 555 010 0199")) {
+      // Not where a card that starts inside this one runs on into the phone number: the
+      // removal then runs on with it.
+      if (text.endsWith(" 555 010 0199") && !runsOn(text, written, layout[0] ?? 0)) {
         // Where the card and the 555 together are a longer card, the 555 goes with it.
         const longer =
           text.endsWith(`${written} 555 010 0199`) &&
@@ -343,6 +359,9 @@ describe("removing what must not be stored", () => {
       second: 0,
       codes: 0,
       lines: 0,
+      redrawn: 0,
+      nineteen: 0,
+      paired: 0,
     };
 
     for (let n = 0; n < 600; n += 1) {
@@ -351,16 +370,19 @@ describe("removing what must not be stored", () => {
       const layout = from(brand.layouts);
       const gap = from(gaps);
       const lead = from(before);
-      let text = lead + write(card, layout, gap);
+      const written = write(card, layout, gap);
+      let text = lead + written;
       let expected = `${lead}[card number removed]`;
       let second = "";
+      let secondWritten = "";
       let lastLength = brand.length;
       let last = { name: brand.name, layout, card };
       // One text in five has a second card straight after the first.
       if (pick(5) === 0) {
         const other = from(brands);
         second = makeCard(from(other.prefixes), other.length);
-        text += ` ${write(second, other.layouts[0] as number[], from(gaps))}`;
+        secondWritten = write(second, other.layouts[0] as number[], from(gaps));
+        text += ` ${secondWritten}`;
         expected += " [card number removed]";
         used.second += 1;
         lastLength = other.length;
@@ -393,6 +415,16 @@ describe("removing what must not be stored", () => {
         expected += tail;
       }
 
+      // A text in which a card starts inside one of the cards and runs on is another case
+      // (the removal runs on too), so another text is drawn in its place.
+      if (
+        runsOn(text, written, layout[0] ?? 0) ||
+        (secondWritten !== "" && runsOn(text, secondWritten, last.layout[0] ?? 0))
+      ) {
+        used.redrawn += 1;
+        n -= 1;
+        continue;
+      }
       if (layout.length > 1) {
         used.gaps.set(gap, (used.gaps.get(gap) ?? 0) + 1);
       }
@@ -400,6 +432,75 @@ describe("removing what must not be stored", () => {
       distinct.add(shapeOf(text));
       expect(redactInbound(text), JSON.stringify(text)).toBe(expected);
     }
+    expect(used.redrawn).toBeLessThan(120);
+
+    // A sixteen-digit Visa number with three more digits that make it a valid nineteen-digit
+    // one, and then a dot or the rest of a phone number. All nineteen digits go.
+    const fours = [4, 4, 4, 4];
+    for (let n = 0; n < 150; n += 1) {
+      const card = makeCard("4", 16);
+      let more = 100 + pick(900);
+      while (!passesCheckDigit(card + more)) {
+        more = more === 999 ? 100 : more + 1;
+      }
+      const written = write(card, fours, from(gaps));
+      const tail = n % 2 === 0 ? `.${100 + pick(900)} MHz` : ` ${1000000 + pick(9000000)}`;
+      const text = `Card ${written} ${more}${tail}`;
+      if (runsOn(text, written, 4)) {
+        continue;
+      }
+      used.nineteen += 1;
+      distinct.add(shapeOf(text));
+      expect(redactInbound(text), JSON.stringify(text)).toBe(`Card [card number removed]${tail}`);
+    }
+    expect(used.nineteen).toBeGreaterThan(100);
+
+    // A four-digit reference in front of the card, joined by each separator a card may have.
+    // Where the reference and the card's first twelve digits read as a card, both go, and
+    // none of the real card is left. Half the references are chosen so that they do.
+    const joints = [
+      " ",
+      "  ",
+      "\t",
+      "\u00a0",
+      "-",
+      "\u2010",
+      "\u2011",
+      "\u2012",
+      "\u2013",
+      "\u2014",
+      "\u2015",
+      ".",
+      " - ",
+      "\u00a0\u2013\u00a0",
+      "\n",
+      "\r\n",
+    ];
+    for (let n = 0; n < 320; n += 1) {
+      const joint = joints[n % joints.length] as string;
+      const card = makeCard(from(["4", "51", "6011"]), 16);
+      const written = write(card, fours, " ");
+      let ref = 4000 + pick(1000);
+      if (n % 2 === 0) {
+        while (!passesCheckDigit(`${ref}${card.slice(0, 12)}`)) {
+          ref = ref === 4999 ? 4000 : ref + 1;
+        }
+      }
+      const text = `Ref ${ref}${joint}${written}`;
+      const pairs = passesCheckDigit(`${ref}${card.slice(0, 12)}`);
+      const expected = pairs
+        ? "Ref [card number removed]"
+        : `Ref ${ref}${joint}[card number removed]`;
+      const cleaned = redactInbound(text);
+      if (pairs) {
+        used.paired += 1;
+      }
+      distinct.add(shapeOf(text));
+      expect(cleaned, JSON.stringify(text)).toBe(expected);
+      // No run of four or more of the card's own digits is left.
+      expect(cleaned.replace(`Ref ${ref}`, ""), JSON.stringify(text)).not.toMatch(/\d{4}/);
+    }
+    expect(used.paired).toBeGreaterThan(150);
     for (const gap of gaps) {
       expect(used.gaps.get(gap) ?? 0, JSON.stringify(gap)).toBeGreaterThan(20);
     }
@@ -603,6 +704,21 @@ describe("removing what must not be stored", () => {
     expect(redactInbound("Card 6011 0009 9013 9424 26")).toBe("Card [card number removed]");
     expect(redactInbound("Cards 4111 1111 1111 1111 4111 1111 1111 1111 128.456 MHz")).toBe(
       "Cards [card number removed] [card number removed].456 MHz",
+    );
+  });
+
+  it("T6: removes the whole card when a number in front pairs with its first groups", () => {
+    for (const joint of ["\u2013", "\u00a0-\u00a0", " ", "-"]) {
+      expect(redactInbound(`Ref 4008${joint}4111 1111 1111 1111`), JSON.stringify(joint)).toBe(
+        "Ref [card number removed]",
+      );
+    }
+    // Two separate cards side by side are still two.
+    expect(redactInbound("Cards 4111 1111 1111 1111 5500 0000 0000 0004")).toBe(
+      "Cards [card number removed] [card number removed]",
+    );
+    expect(redactInbound("Cards 4111 1111 1111 1111 4111 1111 1111 1111")).toBe(
+      "Cards [card number removed] [card number removed]",
     );
   });
 
