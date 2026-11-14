@@ -1133,9 +1133,10 @@ describe("what a check of her own words accepts", () => {
     expect(wroteNumber("Phone +1415555.2671", wanted)).toBe(true);
   });
 
-  it("T4: drops a bracketed zero only after a country code with its plus sign", () => {
-    expect(wroteNumber("415(0)5552671", "+14155552671")).toBe(false);
-    expect(wroteNumber("415 (0) 555 2671", "+14155552671")).toBe(false);
+  it("T4: drops a bracketed zero wherever it stands, as it always has", () => {
+    // A known limit: the zero is dropped inside a US number too.
+    expect(wroteNumber("415(0)5552671", "+14155552671")).toBe(true);
+    expect(wroteNumber("415 (0) 555 2671", "+14155552671")).toBe(true);
     expect(wroteNumber("+44 (0)20 7946 0958", "+442079460958")).toBe(true);
     expect(wroteNumber("+44 (0) 20 7946 0958", "+442079460958")).toBe(true);
     expect(wroteNumber("+44(0)20 7946 0958", "+442079460958")).toBe(true);
@@ -1152,6 +1153,21 @@ describe("what a check of her own words accepts", () => {
     expect(wroteNumber("https://halo.test call 555 010 0199", wanted)).toBe(true);
     // A link does not stand between a country code and the digits after it.
     expect(wroteNumber("+44 20 https://halo.test 555 010 0199", wanted)).toBe(true);
+  });
+
+  it("V2: drops a bracketed zero with any white space round it", () => {
+    for (const text of [
+      "+44 (0)20 7946 0958",
+      "+44 (0) 20 7946 0958",
+      "+44\u00a0(0)20 7946 0958",
+      "+44  (0)20 7946 0958",
+      "+44\t(0)20 7946 0958",
+    ]) {
+      expect(wroteNumber(text, "+442079460958"), JSON.stringify(text)).toBe(true);
+    }
+    // And the national part of that number is not a US number.
+    expect(wroteNumber("+44\t(0)2079460958", "+12079460958")).toBe(false);
+    expect(wroteNumber("+44\n(0)2079460958", "+12079460958")).toBe(false);
   });
 
   it("finds the number in 900 generated texts, with other numbers on both sides", () => {

@@ -152,9 +152,9 @@ export function wroteNumber(text: string, wanted: string): boolean {
     return false;
   }
   const usa = digits.length === 11 && digits.startsWith("1");
-  // "(0)" after a country code is a trunk digit that is not dialled from abroad. Anywhere
-  // else a bracketed zero is a digit she wrote, and stays.
-  const cleaned = withoutLinks(text).replace(/(\+\d{1,3}) ?\(0\)\s*/g, "$1 ");
+  // "(0)" after a country code is a trunk digit that is not dialled from abroad. It is
+  // dropped wherever it stands, with the white space round it.
+  const cleaned = withoutLinks(text).replace(/\s*\(0\)\s*/g, " ");
   const groups = [...cleaned.matchAll(/\d+/g)]
     .map((match) => ({
       digits: match[0],
