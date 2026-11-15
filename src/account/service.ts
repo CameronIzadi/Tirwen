@@ -96,7 +96,9 @@ export class Account {
     }
     const now = this.deps.clock.now();
     const addressHash =
-      address === undefined ? undefined : sha256Hex(`metis sign-up address\u001f${address}`);
+      address === undefined
+        ? undefined
+        : this.deps.vault.keyedHash("metis sign-up address", address);
     return systemRun(this.deps.db, async (tx): Promise<SignUpResult> => {
       await lockKey(tx, "metis sign-ups");
       await sweepSignUps(tx, now);

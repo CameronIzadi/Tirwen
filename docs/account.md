@@ -92,11 +92,11 @@ Written by the implementer of the pages (rules 1 to 14, 16 and 18), 2026-11-15. 
 - **Rule 6, the cookie's name.** `__Host-metis_session` when the address is `https`, which makes the browser hold it to `Secure`, `Path=/` and no domain. `metis_session` on plain `http`.
 - **Rule 10 and the architecture test.** `signups` has no customer id, and the test's one list for such a table demands that runs may read it. So the test has a second, stricter list for it: row security on, no policy, no grant. `signin_links` and `web_sessions` have the usual policy and no grant.
 - **Rule 14.** The code is eight characters from 31 letters and digits (no I, L, O, 0 or 1), such as `K7QM-2XHD`.
-- **Rule 18.** Ten sign-ups a day from one address and 2,000 from all. The address is the connection's, or the last entry of the header named by `CLIENT_ADDRESS_HEADER`, and is kept as a hash for a day. When no address can be read, only the limit on all applies. Over a limit the answer is one fixed page with status 429.
+- **Rule 18.** Ten sign-ups a day from one address and 2,000 from all. The address is the connection's, or the last entry of the header named by `CLIENT_ADDRESS_HEADER`, and is kept for a day as a keyed hash (HMAC-SHA256 under a key derived from the vault key), because an address has so few possible values that a plain hash could be reversed by trying them all. When no address can be read, only the limit on all applies. Over a limit the answer is one fixed page with status 429.
 - **The button.** `sms:number&body=` for iPhone and Mac and `sms:number?body=` for Android, chosen from the user agent. Apple's own page for the `sms:` scheme documents no body at all, so the prepared text rests on behaviour that Apple does not promise.
-- **A typed number** is read by one strict pattern for a US number. No library was added for it: a number read wrongly, or refused, costs only that no link is sent.
+- **A typed number** must be laid out as one US number, by one strict pattern, and is then asked of `libphonenumber-js`, as `src/places/desk.ts` does: a +1 number in Canada, the Caribbean or a US territory, and a number no US line can have, are refused. A number read wrongly, or refused, costs only that no link is sent.
 - **A name** is cleaned by the function that cleans every name shown to someone else and cut to 40 characters. A name with nothing usable in it is asked for again.
-- **A sign-in link pasted into the chat** is removed before the text is stored, as an approval link is.
+- **A sign-in link pasted into the chat** is removed before the text is stored, as an approval link is. Only `/s/` followed by exactly the 43 characters of a token, with no address-safe character after them, is taken for one, so a shop's address with `/s/` in it comes through whole. A shop's slug of exactly that length would still be removed.
 - **Production refuses to start** unless `PUBLIC_BASE_URL` is `https`.
 
 ## What is not in this version

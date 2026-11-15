@@ -117,6 +117,53 @@ describe("removing what must not be stored", () => {
     expect(redactInbound("amex 378282246310005.")).toBe("amex [card number removed].");
   });
 
+  it("removes a pasted sign-in link, which is exactly a token long", () => {
+    for (let i = 0; i < 50; i += 1) {
+      const token = newToken();
+      expect(token).toHaveLength(43);
+      for (const [before, after] of [
+        ["is this safe? https://metis.test/s/", ""],
+        ["https://metis.test/s/", " thanks"],
+        ["(https://metis.test/s/", ")"],
+        ["metis.test/s/", "."],
+        ["/s/", "?x=1"],
+        ["/s/", "\nnext line"],
+      ] as const) {
+        const cleaned = redactInbound(`${before}${token}${after}`);
+        expect(cleaned, `${before}${token}${after}`).toBe(`${before}[link removed]${after}`);
+      }
+    }
+  });
+
+  it("leaves a shop's address with /s/ in it whole", () => {
+    for (const address of [
+      "https://www.amazon.com/s/ref=nb_sb_noss_2?url=search-alias%3Daps&field-keywords=black+dress",
+      "https://shop.example/s/black-linen-midi-dress-with-pockets-and-belt-size-small-1234567",
+      "https://shop.example/s/black-linen-midi-dress",
+      "https://shop.example/s/womens_clothing_dresses_midi_black_linen_2026/item/99",
+      // A slug one character shorter and one longer than a token.
+      `https://shop.example/s/${"a".repeat(42)}`,
+      `https://shop.example/s/${"a".repeat(44)}`,
+      // A token with more written straight after it is not a sign-in link.
+      `https://shop.example/s/${newToken()}-sale`,
+      `https://shop.example/s/${newToken()}A`,
+    ]) {
+      expect(redactInbound(`look at ${address} please`), address).toBe(`look at ${address} please`);
+    }
+  });
+
+  it("still removes an approval link of any length from 20 characters", () => {
+    expect(redactInbound(`https://metis.test/a/${"x".repeat(20)}`)).toBe(
+      "https://metis.test/a/[link removed]",
+    );
+    expect(redactInbound(`https://metis.test/a/${"x".repeat(60)} ok`)).toBe(
+      "https://metis.test/a/[link removed] ok",
+    );
+    expect(redactInbound(`https://metis.test/a/${"x".repeat(19)}`)).toBe(
+      `https://metis.test/a/${"x".repeat(19)}`,
+    );
+  });
+
   it("leaves phone numbers, prices and other digit runs alone", () => {
     const text = "call +1 555 010 0199 at 5:30, order 1234 5678 9012 3456, total $45";
     expect(redactInbound(text)).toBe(text);

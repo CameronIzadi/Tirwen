@@ -26,6 +26,7 @@ import {
 } from "../src/db/schema.js";
 import { systemRun } from "../src/db/scope.js";
 import { PAGE_CSP, registerAccount } from "../src/http/account.js";
+import { Vault } from "../src/secrets/vault.js";
 import {
   everythingTheModelSaw,
   freshDatabase,
@@ -57,10 +58,20 @@ function form(fields: Record<string, string>, headers: Record<string, string> = 
   };
 }
 
+let usPhones = 0;
+/**
+ * A number the sign-in form accepts. The harness's own numbers start with 555, which is
+ * no US area code, so the form would refuse them.
+ */
+function newUsPhone(): string {
+  usPhones += 1;
+  return `+1201555${String(usPhones).padStart(4, "0")}`;
+}
+
 /** A harness whose model answers every text once, and a customer made by her first text. */
 async function withCustomer(): Promise<{ h: Harness; phone: string; customerId: string }> {
   const h = harness(database, { script: replyOnce("Hi!") });
-  const phone = newPhone();
+  const phone = newUsPhone();
   await h.text(phone, "hello");
   return { h, phone, customerId: (await h.scopeFor(phone)).customerId };
 }
@@ -136,40 +147,63 @@ async function storedText(h: Harness): Promise<string> {
 describe("the typed phone number", () => {
   it("reads a US number written the usual ways as the one stored form", () => {
     for (const typed of [
-      "5551000001",
-      "555 100 0001",
-      "555-100-0001",
-      "555.100.0001",
-      "(555) 100-0001",
-      "(555)100-0001",
-      "1 555 100 0001",
-      "+1 555 100 0001",
-      "+15551000001",
-      "1-555-100-0001",
-      "  +1 (555) 100-0001  ",
+      "2015550142",
+      "201 555 0142",
+      "201-555-0142",
+      "201.555.0142",
+      "(201) 555-0142",
+      "(201)555-0142",
+      "1 201 555 0142",
+      "+1 201 555 0142",
+      "+12015550142",
+      "1-201-555-0142",
+      "  +1 (201) 555-0142  ",
     ]) {
-      expect(normaliseUsPhone(typed), typed).toBe("+15551000001");
+      expect(normaliseUsPhone(typed), typed).toBe("+12015550142");
+    }
+    // A toll-free number and another area code are US numbers too.
+    expect(normaliseUsPhone("(800) 555-0142")).toBe("+18005550142");
+    expect(normaliseUsPhone("+1 212 555 0142")).toBe("+12125550142");
+  });
+
+  it("refuses a +1 number outside the United States, and one no US line can have", () => {
+    // Canada, the Bahamas, Jamaica, Puerto Rico and Guam share +1 with the United States.
+    for (const typed of [
+      "+1 416 555 0123",
+      "(416) 555-0123",
+      "+1 242 555 0123",
+      "+1 876 555 0123",
+      "+1 787 555 0123",
+      "+1 671 555 0123",
+      "+1 664 900 8010",
+      // An area code or an exchange cannot start with 0 or 1, and 555 is no area code.
+      "101 555 0142",
+      "201 155 0142",
+      "555 100 0001",
+    ]) {
+      expect(normaliseUsPhone(typed), typed).toBeUndefined();
     }
   });
 
   it("refuses everything else", () => {
     for (const typed of [
       "",
-      "555100000",
-      "55510000011",
+      "201555014",
+      "20155501422",
       "+44 20 7946 0958",
-      "+2 555 100 0001",
-      "555 100 0001 ext 2",
-      "call 555 100 0001",
-      "555 1000 001",
-      "(555 100 0001",
-      "555) 100 0001",
-      "555--100-0001",
-      "555 100\n0001",
-      "\uff15551000001",
-      `${"5".repeat(41)}`,
+      "+2 201 555 0142",
+      "201 555 0142 ext 2",
+      "call 201 555 0142",
+      "201 5550 142",
+      "(201 555 0142",
+      "201) 555 0142",
+      "201--555-0142",
+      "201 555\n0142",
+      "\uff12015550142",
+      "tel:2015550142",
+      `${"2".repeat(41)}`,
       undefined,
-      5551000001,
+      2015550142,
     ]) {
       expect(normaliseUsPhone(typed), String(typed)).toBeUndefined();
     }
@@ -333,6 +367,30 @@ describe("signing up (rules 13, 14, 16 and 18)", () => {
       expect(await response.text()).toContain('name="name"');
     }
     expect(await systemRun(h.metis.db, (tx) => tx.$count(signups))).toBe(before);
+  });
+
+  it("keeps the address of a sign-up only as a hash that needs the vault key to make", async () => {
+    const h = harness(database);
+    const address = "203.0.113.77";
+    expect((await h.metis.account.signUp("Maya", address)).ok).toBe(true);
+    const rows = await systemRun(h.metis.db, (tx) =>
+      tx.select({ addressHash: signups.addressHash }).from(signups),
+    );
+    const kept = rows.map((row) => row.addressHash);
+    expect(kept).toContain(h.metis.vault.keyedHash("metis sign-up address", address));
+    // Trying every address against a plain hash finds nothing, and neither does a hash
+    // keyed with the vault key itself or made under another key.
+    for (const guess of [
+      sha256Hex(address),
+      sha256Hex(`metis sign-up address\u001f${address}`),
+      Vault.ephemeral().keyedHash("metis sign-up address", address),
+    ]) {
+      expect(kept).not.toContain(guess);
+    }
+    expect(h.metis.vault.keyedHash("another purpose", address)).not.toBe(
+      h.metis.vault.keyedHash("metis sign-up address", address),
+    );
+    expect(JSON.stringify(rows)).not.toContain(address);
   });
 
   it("limits sign-ups from one address, counted in the database", async () => {
@@ -844,7 +902,7 @@ describe("sessions (rule 6)", () => {
 describe("forms that change something (rules 7, 8 and 9)", () => {
   it("changes the switch only with the session's form token, and only hers", async () => {
     const { h, phone, customerId } = await withCustomer();
-    const other = newPhone();
+    const other = newUsPhone();
     await h.text(other, "hello");
     const otherId = (await h.scopeFor(other)).customerId;
     const cookie = await signIn(h, phone);
