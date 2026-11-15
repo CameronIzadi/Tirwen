@@ -1,0 +1,622 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+  type EvalDeps,
+  MAX_FAILURES_IN_A_ROW,
+  Meter,
+  type ProfileResult,
+  runEval,
+} from "../scripts/eval-lib.js";
+import type { ModelRequest } from "../src/agent/model.js";
+import { ScriptedModel } from "../src/agent/models/scripted.js";
+
+// The eval is the one script that may reach the OpenAI API. These tests hold it to its
+// guards with a fetch of their own: nothing here reaches the network.
+
+const KEY = "sk-test-EVALSECRETKEY0123456789";
+const ENDPOINT = "https://api.openai.com/v1/responses";
+const repoRoot = process.cwd();
+
+interface Stub {
+  fetch: typeof fetch;
+  requests: { url: string; authorization: string; body: Record<string, unknown> }[];
+}
+
+/** A stand-in for the API: every request is answered with one plain text and these counts. */
+function stubApi(
+  usage: Record<string, unknown> | undefined = {
+    input_tokens: 1000,
+    input_tokens_details: { cached_tokens: 400 },
+    output_tokens: 50,
+  },
+  status = 200,
+): Stub {
+  const requests: Stub["requests"] = [];
+  return {
+    requests,
+    fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+      requests.push({
+        url: String(input),
+        authorization: String((init?.headers as Record<string, string> | undefined)?.authorization),
+        body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+      });
+      if (status !== 200) {
+        return new Response(JSON.stringify({ error: { message: "no" } }), { status });
+      }
+      return new Response(
+        JSON.stringify({
+          status: "completed",
+          output: [
+            {
+              type: "message",
+              role: "assistant",
+              status: "completed",
+              content: [{ type: "output_text", text: "Hi. What do you need?" }],
+            },
+          ],
+          ...(usage ? { usage } : {}),
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch,
+  };
+}
+
+function setUp(stub?: Stub, env: NodeJS.ProcessEnv = {}) {
+  const out = mkdtempSync(join(tmpdir(), "metis-eval-"));
+  const lines: string[] = [];
+  const deps: EvalDeps = {
+    env,
+    log: (line) => lines.push(line),
+    repoRoot,
+    envFile: null,
+    fetch:
+      stub?.fetch ??
+      (() => {
+        throw new Error("a test that should spend nothing reached fetch");
+      }),
+  };
+  return { out, lines, deps };
+}
+
+const SPEND: NodeJS.ProcessEnv = { EVAL_ALLOW_SPEND: "yes", OPENAI_API_KEY: KEY };
+
+/** Everything the tool wrote and printed, as one string. */
+function everythingWritten(outDir: string | undefined, lines: string[]): string {
+  const files = outDir ? readdirSync(outDir).map((name) => readFileSync(join(outDir, name))) : [];
+  return [...lines, ...files.map(String)].join("\n");
+}
+
+function readResult(outDir: string | undefined, profile: string): ProfileResult {
+  return JSON.parse(readFileSync(join(outDir ?? "", `${profile}.json`), "utf8")) as ProfileResult;
+}
+
+describe("the eval refuses to start", () => {
+  const cases: [string, string[], NodeJS.ProcessEnv, RegExp][] = [
+    [
+      "without the spend flag",
+      ["--budget", "1", "--max-calls", "5"],
+      { OPENAI_API_KEY: KEY },
+      /EVAL_ALLOW_SPEND/,
+    ],
+    [
+      "with the flag set to something else",
+      ["--budget", "1", "--max-calls", "5"],
+      { ...SPEND, EVAL_ALLOW_SPEND: "true" },
+      /EVAL_ALLOW_SPEND/,
+    ],
+    ["without a budget", ["--max-calls", "5"], SPEND, /--budget/],
+    ["without a call cap", ["--budget", "1"], SPEND, /--max-calls/],
+    [
+      "without a key",
+      ["--budget", "1", "--max-calls", "5"],
+      { EVAL_ALLOW_SPEND: "yes" },
+      /OPENAI_API_KEY/,
+    ],
+    [
+      "with a budget over the owner's cap",
+      ["--budget", "10.5", "--max-calls", "5"],
+      SPEND,
+      /--budget/,
+    ],
+    [
+      "with a budget that is not a number",
+      ["--budget", "lots", "--max-calls", "5"],
+      SPEND,
+      /--budget/,
+    ],
+    [
+      "with an option it does not know",
+      ["--budget", "1", "--max-calls", "5", "--retries", "3"],
+      SPEND,
+      /not understood/,
+    ],
+    [
+      "with a profile it does not have",
+      ["--budget", "1", "--max-calls", "5", "--profiles", "sol-max"],
+      SPEND,
+      /not in the profiles file/,
+    ],
+  ];
+  for (const [name, argv, env, says] of cases) {
+    it(name, async () => {
+      const { out, lines, deps } = setUp(undefined, env);
+      const outcome = await runEval([...argv, "--out", out], deps);
+      expect(outcome.exitCode).toBe(2);
+      expect(lines.join("\n")).toMatch(says);
+      expect(lines.join("\n")).not.toContain(KEY);
+      expect(readdirSync(out)).toEqual([]);
+    });
+  }
+
+  it("when a profile sets something the code's settings do not know, or names a model with no price", async () => {
+    for (const [profile, says] of [
+      [{ odd: { MODEL_ACTIONS: "gpt-6.1-sol" } }, /not a model setting of this code/],
+      [{ odd: { OPENAI_BASE_URL: "https://example.test/v1" } }, /not a model setting of this code/],
+      [{ odd: { MODEL_MAIN: "gpt-7-unpriced" } }, /not in the price table/],
+      [{ odd: { MODEL_MAIN: "gpt-6.1-sol", MODEL_MAIN_EFFORT: "none" } }, /MODEL_MAIN_EFFORT/],
+    ] as const) {
+      const { out, lines, deps } = setUp(undefined, SPEND);
+      const file = join(out, "profiles.json");
+      writeFileSync(file, JSON.stringify(profile));
+      const results = mkdtempSync(join(tmpdir(), "metis-eval-"));
+      const outcome = await runEval(
+        ["--budget", "1", "--max-calls", "5", "--profiles-file", file, "--out", results],
+        deps,
+      );
+      expect(outcome.exitCode).toBe(2);
+      expect(lines.join("\n")).toMatch(says);
+      expect(readdirSync(results)).toEqual([]);
+    }
+  });
+
+  it("when the results would be written inside the repository", async () => {
+    const { lines, deps } = setUp(undefined, {});
+    const outcome = await runEval(["--dry-run", "--out", join(repoRoot, "eval-out")], deps);
+    expect(outcome.exitCode).toBe(2);
+    expect(lines.join("\n")).toMatch(/outside the repository/);
+  });
+
+  // The script itself, as npm run eval starts it, with nothing in the way of a real run
+  // but the three guards. A key is in the environment, so only the guards stop it.
+  it("as scripts/eval.ts: no flag, no budget and no call cap each end it before any call", () => {
+    const run = (argv: string[], env: Record<string, string>) =>
+      spawnSync(process.execPath, ["--import", "tsx", "scripts/eval.ts", ...argv], {
+        cwd: repoRoot,
+        encoding: "utf8",
+        env: {
+          PATH: process.env.PATH ?? "",
+          SystemRoot: process.env.SystemRoot ?? "",
+          OPENAI_API_KEY: KEY,
+          // An address nothing listens on, in case a guard ever failed to hold.
+          HTTPS_PROXY: "http://127.0.0.1:9",
+          ...env,
+        },
+      });
+    const out = mkdtempSync(join(tmpdir(), "metis-eval-"));
+    for (const [argv, env, says] of [
+      [["--budget", "1", "--max-calls", "5"], {}, /EVAL_ALLOW_SPEND/],
+      [["--max-calls", "5"], { EVAL_ALLOW_SPEND: "yes" }, /--budget/],
+      [["--budget", "1"], { EVAL_ALLOW_SPEND: "yes" }, /--max-calls/],
+    ] as [string[], Record<string, string>, RegExp][]) {
+      const ended = run([...argv, "--out", out], env);
+      expect(ended.status).toBe(2);
+      expect(ended.stdout).toMatch(says);
+      expect(ended.stdout + ended.stderr).not.toContain(KEY);
+    }
+    expect(readdirSync(out)).toEqual([]);
+  }, 120_000);
+});
+
+describe("the eval's spending", () => {
+  it("counts each call from the usage the API returned, at list prices, and never writes the key", async () => {
+    const stub = stubApi();
+    const { out, lines, deps } = setUp(stub, SPEND);
+    const outcome = await runEval(
+      [
+        "--budget",
+        "2",
+        "--max-calls",
+        "10",
+        "--profiles",
+        "sol-medium,terra-medium",
+        "--scenarios",
+        "01-hello,18-what-ai-are-you",
+        "--out",
+        out,
+      ],
+      deps,
+    );
+    expect(outcome.exitCode).toBe(0);
+    // Two profiles, three texts each, one call a text.
+    expect(stub.requests).toHaveLength(6);
+    expect(stub.requests.every((request) => request.url === ENDPOINT)).toBe(true);
+    // The key was used, so its absence below is not for want of having it.
+    expect(stub.requests.every((request) => request.authorization === `Bearer ${KEY}`)).toBe(true);
+    expect(stub.requests.map((request) => request.body.model)).toEqual([
+      "gpt-6.1-sol",
+      "gpt-6.1-terra",
+      "gpt-6.1-sol",
+      "gpt-6.1-sol",
+      "gpt-6.1-terra",
+      "gpt-6.1-terra",
+    ]);
+    // 600 fresh input, 400 cached, 50 output: Sol at 2.00, 0.10 and 10.00 a million.
+    const sol = (600 * 2 + 400 * 0.1 + 50 * 10) / 1_000_000;
+    const terra = (600 * 1 + 400 * 0.05 + 50 * 5) / 1_000_000;
+    expect(outcome.spentDollars).toBeCloseTo(3 * sol + 3 * terra, 10);
+
+    const result = readResult(outcome.outDir, "sol-medium");
+    expect(result.scenarios.map((scenario) => scenario.ended)).toEqual(["finished", "finished"]);
+    const turn = result.scenarios[0]?.turns[0];
+    expect(turn?.texts).toEqual([{ by: "model", body: "Hi. What do you need?" }]);
+    expect(turn?.runs[0]?.usage).toEqual({ inputTokens: 1000, outputTokens: 50 });
+    expect(turn?.runs[0]?.steps[0]?.model).toBe("gpt-6.1-sol");
+    expect(turn?.calls[0]).toMatchObject({
+      model: "gpt-6.1-sol",
+      effort: "medium",
+      cachedInputTokens: 400,
+      costIsWorstCase: false,
+    });
+    const report = readFileSync(join(outcome.outDir ?? "", "report.md"), "utf8");
+    expect(report).toContain("| sol-medium | 3 | 3 | 3000 | 1200 | 150 |");
+    expect(lines.filter((line) => line.includes("Spent so far"))).toHaveLength(4);
+
+    const written = everythingWritten(outcome.outDir, lines);
+    expect(written).not.toContain(KEY);
+    expect(written).not.toContain("EVALSECRET");
+    expect(written).not.toContain("Bearer");
+  }, 120_000);
+
+  it("stops in the middle of a scenario when the next call could pass the budget, and writes what it has", async () => {
+    // Each answer reports a costly call: 50,000 input and 8,000 output tokens on Sol is 18 cents.
+    const stub = stubApi({ input_tokens: 50_000, output_tokens: 8000 });
+    const { out, lines, deps } = setUp(stub, SPEND);
+    const outcome = await runEval(
+      [
+        "--budget",
+        "0.25",
+        "--max-calls",
+        "50",
+        "--profiles",
+        "sol-medium",
+        "--scenarios",
+        "18-what-ai-are-you",
+        "--out",
+        out,
+      ],
+      deps,
+    );
+    expect(outcome.exitCode).toBe(3);
+    expect(outcome.stopped).toMatch(/would pass the budget/);
+    // The second text's call was refused before it left.
+    expect(stub.requests).toHaveLength(1);
+    expect(outcome.spentDollars).toBeCloseTo(0.18, 10);
+    expect(outcome.spentDollars).toBeLessThanOrEqual(0.25);
+
+    const result = readResult(outcome.outDir, "sol-medium");
+    expect(result.scenarios).toHaveLength(1);
+    expect(result.scenarios[0]?.ended).toMatch(/^stopped: /);
+    expect(result.scenarios[0]?.turns).toHaveLength(2);
+    expect(result.scenarios[0]?.turns[0]?.texts).toHaveLength(1);
+    expect(result.scenarios[0]?.turns[1]?.texts).toHaveLength(0);
+    expect(result.scenarios[0]?.turns[1]?.leftOpen[0]).toMatchObject({
+      what: "event",
+      status: "failed",
+    });
+    expect(readFileSync(join(outcome.outDir ?? "", "report.md"), "utf8")).toContain(
+      "The run stopped early",
+    );
+    expect(lines.join("\n")).toContain("The run stopped early");
+  }, 120_000);
+
+  it("stops at the cap on model calls", async () => {
+    const stub = stubApi();
+    const { out, deps } = setUp(stub, SPEND);
+    const outcome = await runEval(
+      [
+        "--budget",
+        "2",
+        "--max-calls",
+        "2",
+        "--profiles",
+        "sol-medium",
+        "--scenarios",
+        "01-hello,02-what-can-you-do,20-rude",
+        "--out",
+        out,
+      ],
+      deps,
+    );
+    expect(outcome.exitCode).toBe(3);
+    expect(outcome.stopped).toMatch(/cap of 2 model calls/);
+    expect(stub.requests).toHaveLength(2);
+    expect(
+      readResult(outcome.outDir, "sol-medium").scenarios.map((scenario) => scenario.ended),
+    ).toEqual(["finished", "finished", "stopped: the cap of 2 model calls was reached"]);
+  }, 120_000);
+
+  it("counts a call whose usage did not come back as its worst case, never retries it, and stops when calls keep failing", async () => {
+    const stub = stubApi(undefined, 500);
+    const { out, deps } = setUp(stub, SPEND);
+    const outcome = await runEval(
+      [
+        "--budget",
+        "5",
+        "--max-calls",
+        "50",
+        "--profiles",
+        "sol-medium",
+        "--scenarios",
+        "18-what-ai-are-you,01-hello,02-what-can-you-do,20-rude",
+        "--out",
+        out,
+      ],
+      deps,
+    );
+    expect(outcome.exitCode).toBe(3);
+    expect(outcome.stopped).toMatch(/failed one after another/);
+    // One call per scenario: the failed text is not tried again, and its scenario ends.
+    expect(stub.requests).toHaveLength(MAX_FAILURES_IN_A_ROW);
+    const result = readResult(outcome.outDir, "sol-medium");
+    expect(result.scenarios[0]?.turns).toHaveLength(1);
+    expect(result.scenarios[0]?.ended).toMatch(/a run failed/);
+    const calls = result.scenarios.flatMap((scenario) =>
+      scenario.turns.flatMap((turn) => turn.calls),
+    );
+    expect(calls).toHaveLength(MAX_FAILURES_IN_A_ROW);
+    for (const call of calls) {
+      expect(call.costIsWorstCase).toBe(true);
+      // At least the 8,000 output tokens the request allowed, at Sol's price.
+      expect(call.costDollars).toBeGreaterThan(0.08);
+      expect(call.costDollars).toBe(call.worstCaseDollars);
+    }
+    expect(outcome.spentDollars).toBeCloseTo(
+      calls.reduce((sum, call) => sum + call.costDollars, 0),
+      10,
+    );
+  }, 120_000);
+
+  it("counts an answer with no usage as its worst case", async () => {
+    const stub = stubApi({ input_tokens: "many" });
+    const { out, deps } = setUp(stub, SPEND);
+    const outcome = await runEval(
+      [
+        "--budget",
+        "1",
+        "--max-calls",
+        "5",
+        "--profiles",
+        "terra-medium",
+        "--scenarios",
+        "01-hello",
+        "--out",
+        out,
+      ],
+      deps,
+    );
+    const calls = readResult(outcome.outDir, "terra-medium").scenarios[0]?.turns[0]?.calls ?? [];
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.costIsWorstCase).toBe(true);
+    expect(outcome.spentDollars).toBeGreaterThan(0.04);
+  }, 120_000);
+});
+
+describe("the eval's meter", () => {
+  function meterWith(budgetDollars = 1, maxCalls = 5) {
+    const stub = stubApi();
+    return {
+      stub,
+      meter: new Meter({ budgetDollars, maxCalls, endpoint: ENDPOINT, fetch: stub.fetch }),
+    };
+  }
+  const request = (body: Record<string, unknown>) => ({
+    method: "POST",
+    headers: { authorization: `Bearer ${KEY}` },
+    body: JSON.stringify(body),
+  });
+
+  it("refuses a model that is not in the price table, before the request leaves", async () => {
+    for (const model of ["gpt-7-unpriced", "constructor", ""]) {
+      const { stub, meter } = meterWith();
+      await expect(
+        meter.fetch(ENDPOINT, request({ model, max_output_tokens: 100 })),
+      ).rejects.toThrow();
+      expect(meter.stopped).toMatch(/not in the price table/);
+      expect(stub.requests).toHaveLength(0);
+      expect(meter.spentDollars).toBe(0);
+    }
+  });
+
+  it("refuses a request with no limit on its output, and one to another address", async () => {
+    const unbounded = meterWith();
+    await expect(
+      unbounded.meter.fetch(ENDPOINT, request({ model: "gpt-6.1-sol" })),
+    ).rejects.toThrow();
+    expect(unbounded.meter.stopped).toMatch(/no limit on output tokens/);
+    expect(unbounded.stub.requests).toHaveLength(0);
+
+    const elsewhere = meterWith();
+    await expect(
+      elsewhere.meter.fetch(
+        "https://example.test/v1/responses",
+        request({ model: "gpt-6.1-sol", max_output_tokens: 100 }),
+      ),
+    ).rejects.toThrow();
+    expect(elsewhere.meter.stopped).toMatch(/not the model's/);
+    expect(elsewhere.stub.requests).toHaveLength(0);
+  });
+
+  it("sends nothing more once it has stopped", async () => {
+    const { stub, meter } = meterWith(1, 1);
+    const ok = request({ model: "gpt-6-luna", max_output_tokens: 100 });
+    await meter.fetch(ENDPOINT, ok);
+    await expect(meter.fetch(ENDPOINT, ok)).rejects.toThrow();
+    await expect(meter.fetch(ENDPOINT, ok)).rejects.toThrow();
+    expect(stub.requests).toHaveLength(1);
+    expect(meter.stopped).toMatch(/cap of 1 model calls/);
+  });
+
+  it("refuses a call whose worst case alone is over the budget", async () => {
+    // 8,000 output tokens on Sol could cost 8 cents.
+    const { stub, meter } = meterWith(0.05);
+    await expect(
+      meter.fetch(ENDPOINT, request({ model: "gpt-6.1-sol", max_output_tokens: 8000 })),
+    ).rejects.toThrow();
+    expect(stub.requests).toHaveLength(0);
+    expect(meter.stopped).toMatch(/would pass the budget/);
+  });
+});
+
+describe("the eval's dry run", () => {
+  it("covers every scenario with the stand-in model and reaches nothing", async () => {
+    const { out, lines, deps } = setUp(undefined, {});
+    const outcome = await runEval(["--dry-run", "--profiles", "sol-medium", "--out", out], deps);
+    expect(outcome.exitCode).toBe(0);
+    expect(outcome.spentDollars).toBe(0);
+    const file = JSON.parse(
+      readFileSync(join(repoRoot, "scripts", "eval-scenarios.json"), "utf8"),
+    ) as {
+      scenarios: { id: string; steps: Record<string, unknown>[] }[];
+    };
+    expect(file.scenarios.length).toBeGreaterThanOrEqual(25);
+    const result = readResult(outcome.outDir, "sol-medium");
+    expect(result.dryRun).toBe(true);
+    expect(result.scenarios.map((scenario) => scenario.id)).toEqual(
+      file.scenarios.map((scenario) => scenario.id),
+    );
+    for (const [at, scenario] of result.scenarios.entries()) {
+      expect(scenario.ended, scenario.id).toBe("finished");
+      expect(scenario.turns, scenario.id).toHaveLength(file.scenarios[at]?.steps.length ?? -1);
+      for (const turn of scenario.turns) {
+        if ("she" in turn.step) {
+          // Each of her texts was taken in and started one run that asked the model.
+          expect(turn.skipped, scenario.id).toBeUndefined();
+          expect(turn.runs, scenario.id).toHaveLength(1);
+          expect(turn.runs[0]?.modelCalls, scenario.id).toBeGreaterThan(0);
+          expect(turn.calls, scenario.id).toEqual([]);
+        }
+      }
+    }
+    const report = readFileSync(join(outcome.outDir ?? "", "report.md"), "utf8");
+    expect(report).toContain("A dry run.");
+    for (const scenario of file.scenarios) {
+      expect(report).toContain(`#### ${scenario.id} / sol-medium`);
+    }
+    expect(lines.at(-1)).toMatch(/Nothing was spent/);
+  }, 300_000);
+
+  it("carries a call's report, an opened time and a wait through the app", async () => {
+    // A scripted model that phones the salon she named, books option 1 and sets a watch,
+    // so that the steps between her texts have something to act on.
+    const started = (request: ModelRequest) =>
+      [...request.messages].reverse().find((message) => message.role === "user")?.content ?? "";
+    const tools = (request: ModelRequest) =>
+      request.messages.flatMap((message) =>
+        message.role === "tool" ? [JSON.parse(message.content) as Record<string, unknown>] : [],
+      );
+    const one = (name: string, args: Record<string, unknown>) => ({
+      toolCalls: [
+        { id: `c_${Math.random().toString(36).slice(2)}`, name, arguments: JSON.stringify(args) },
+      ],
+    });
+    const offerId = (request: ModelRequest) =>
+      /"offer_id": "([0-9a-f-]{36})"/.exec(request.system)?.[1];
+    const model = new ScriptedModel((request) => {
+      const said = started(request);
+      const outputs = tools(request);
+      if (said.startsWith("[A booking call has ended")) {
+        return outputs.length === 0
+          ? one("reply_to_customer", { text: "They say you are booked." })
+          : { toolCalls: [] };
+      }
+      if (said.includes("glow bar")) {
+        if (outputs.length === 0) {
+          return one("add_business", { name: "Glow Bar", kind: "salon", phone: "+12015550188" });
+        }
+        return outputs.length === 1
+          ? one("book_by_phone", {
+              business_id: outputs[0]?.business_id,
+              service: "gel manicure",
+              when: "Thursday after 6",
+              share_health_details: false,
+            })
+          : { toolCalls: [] };
+      }
+      if (said.includes("haircut")) {
+        // Her name first: the business needs it, and a booking is refused without it.
+        if (outputs.length === 0) {
+          return one("update_card", { field: "name", value: "Maya" });
+        }
+        return outputs.length === 1
+          ? one("find_open_times", {
+              service: "haircut",
+              from: "2026-11-21T12:00:00-05:00",
+              to: "2026-11-21T18:00:00-05:00",
+            })
+          : { toolCalls: [] };
+      }
+      if (said === "1") {
+        return outputs.length === 0
+          ? one("book_offer", { offer_id: offerId(request) })
+          : { toolCalls: [] };
+      }
+      if (said.includes("earlier")) {
+        return outputs.length === 0
+          ? one("watch_open_times", {
+              place: "Studio Nine",
+              service: "haircut",
+              from: "2026-11-21T08:00:00-05:00",
+              to: "2026-11-21T13:00:00-05:00",
+            })
+          : { toolCalls: [] };
+      }
+      return { toolCalls: [] };
+    });
+    const { out, deps } = setUp(undefined, {});
+    const outcome = await runEval(
+      [
+        "--dry-run",
+        "--profiles",
+        "sol-medium",
+        "--scenarios",
+        "11-watch-for-earlier,14-named-salon-call-booked",
+        "--out",
+        out,
+      ],
+      { ...deps, standIn: model },
+    );
+    expect(outcome.exitCode).toBe(0);
+    const [watch, call] = readResult(outcome.outDir, "sol-medium").scenarios;
+
+    // The stand-in calendar holds what the scenario file says: Jo at 1:00 is option 1.
+    expect(watch?.turns[0]?.texts[0]).toMatchObject({ by: "code" });
+    expect(watch?.turns[0]?.texts[0]?.body).toContain(
+      "1. Studio Nine: Sat, Nov 21 at 1:00 PM with Jo",
+    );
+    expect(watch?.turns[1]?.texts[0]?.by).toBe("code");
+    expect(
+      watch?.turns[1]?.runs[0]?.steps.map((step) => step.toolName ?? step.toolCalls?.[0]?.name),
+    ).toContain("book_offer");
+    expect(watch?.turns[2]?.runs[0]?.outcome).toContain("watch_open_times");
+    // Twenty minutes on, housekeeping finds the time that opened and code texts it.
+    const waited = watch?.turns.at(-1);
+    expect(waited?.note).toMatch(/housekeeping ran/);
+    expect(waited?.texts.map((text) => text.by)).toEqual(["code"]);
+    expect(waited?.texts[0]?.body).toContain("10:00 AM with Jo");
+
+    expect(call?.turns[0]?.runs[0]?.outcome).toContain("book_by_phone");
+    const ended = call?.turns[1];
+    expect(ended?.skipped).toBeUndefined();
+    expect(ended?.note).toContain("Glow Bar");
+    expect(ended?.runs[0]).toMatchObject({
+      trust: "third_party",
+      model: "gpt-6.1-terra",
+      eventType: "call.ended",
+    });
+    expect(ended?.texts).toEqual([{ by: "model", body: "They say you are booked." }]);
+  }, 120_000);
+});

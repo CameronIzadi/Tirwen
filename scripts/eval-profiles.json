@@ -1,0 +1,10 @@
+{
+  "sol-medium": {
+    "MODEL_MAIN": "gpt-6.1-sol",
+    "MODEL_MAIN_EFFORT": "medium"
+  },
+  "terra-medium": {
+    "MODEL_MAIN": "gpt-6.1-terra",
+    "MODEL_MAIN_EFFORT": "medium"
+  }
+}
