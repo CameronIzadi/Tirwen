@@ -258,6 +258,12 @@ const Env = z.object({
   PICTURE_MAKE_TIMEOUT_SECONDS: z.coerce.number().int().min(1).max(420).default(180),
 });
 
+/**
+ * The name of every setting there is. The eval tool checks a profile against it, so that a
+ * profile naming a setting this code does not have is refused and not quietly ignored.
+ */
+export const SETTING_NAMES: readonly string[] = Object.keys(Env.shape);
+
 const LINQ_TOGETHER = ["LINQ_API_KEY", "LINQ_WEBHOOK_SECRET", "LINQ_FROM_NUMBER"] as const;
 const R2_TOGETHER = [
   "R2_ACCOUNT_ID",
@@ -342,8 +348,9 @@ export async function runEntryPoint(
  * and as dist/config.js.
  *
  * A setting that is already in the environment wins over the file. A missing file is not
- * an error. Only the server and the migration script call this: tests and the demo build
- * their settings by hand and must not pick up a developer's file.
+ * an error. Only the server, the migration script and a real run of the eval call this: tests
+ * and the demo build their settings by hand and must not pick up a developer's file. The
+ * eval reads the file into a copy of the environment and takes only the OpenAI key from it.
  */
 export function loadEnvFile(
   path: string | URL = new URL("../.env", import.meta.url),
