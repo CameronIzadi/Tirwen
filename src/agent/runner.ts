@@ -66,6 +66,17 @@ const GIVE_UP_TEXT: Record<string, string> = {
 const MAX_EVENTS_PER_JOB = 10;
 
 /**
+ * How long a failed event is left alone before a job may try it again. Without it, three
+ * quick texts during an outage would spend the first text's three tries in one instant,
+ * because each later job finds it at the head of her line.
+ */
+export const RETRY_COOLDOWN_SECONDS = 10;
+
+/** What a job fails with when her oldest event failed too recently to try again. */
+export const RETRY_TOO_SOON =
+  "the customer's oldest event failed a moment ago and is not tried again yet";
+
+/**
  * One short run per event. Nothing stays awake between events: the run loads what it needs
  * from the database, lets the model propose, lets code decide, and ends.
  */
@@ -83,8 +94,15 @@ export class Runner {
    * still three and then the fixed give-up text, whichever jobs made them.
    *
    * It stops when nothing is waiting, when another run holds her oldest event (that run's
-   * job carries on from there), or when a run throws. The error goes up so the queue can
-   * try the job again, and the next job starts from the same event.
+   * job carries on from there), or when a run throws and the event is left for another
+   * try. The error goes up so the queue can try the job again, and the next job starts
+   * from the same event. A run whose failure was the last, so that the event was given up
+   * on and she was told, does not stop it: that event is settled, and her later events
+   * would otherwise wait for housekeeping.
+   *
+   * An event that failed less than RETRY_COOLDOWN_SECONDS ago is neither run nor stepped
+   * over. The job throws in fixed words instead, so that the queue's own delay before a
+   * retry applies. Ending normally there would use the job up with the work not done.
    */
   async processWaiting(customerId: string): Promise<{ ran: number }> {
     const scope = customerScope(this.deps.db, customerId);
@@ -106,10 +124,29 @@ export class Runner {
         // A live run has it. Going on to a later event would overtake it.
         break;
       }
-      const summary = await this.processEvent(oldest.id);
-      if (summary.status === "skipped") {
-        // Another worker claimed it between the look and the claim. It is theirs now.
-        break;
+      if (oldest.status === "failed" && oldest.claimedAt) {
+        // The hold is renewed by the write that records a failure, so it tells when the
+        // last try ended.
+        const sinceLastTry = this.deps.clock.now().getTime() - oldest.claimedAt.getTime();
+        if (sinceLastTry < RETRY_COOLDOWN_SECONDS * 1000) {
+          throw new Error(RETRY_TOO_SOON);
+        }
+      }
+      try {
+        const summary = await this.processEvent(oldest.id);
+        if (summary.status === "skipped") {
+          // Another worker claimed it between the look and the claim. It is theirs now.
+          break;
+        }
+      } catch (error) {
+        const [after] = await scope.run((tx) =>
+          tx.select({ status: events.status }).from(events).where(eq(events.id, oldest.id)),
+        );
+        if (after?.status !== "dropped") {
+          throw error;
+        }
+        // Given up on, with the text that tells her written down in the same step. The
+        // reason is on the event's row, and there is nothing left for a retry to do.
       }
       ran += 1;
     }
@@ -120,7 +157,6 @@ export class Runner {
    * Runs one event by id, if it can be claimed. It does not look at her other events:
    * queue jobs go through processWaiting, which keeps the order.
    */
-
   async processEvent(eventId: string): Promise<RunSummary> {
     const now = this.deps.clock.now();
     const deadClaim = new Date(now.getTime() - STALE_CLAIM_MINUTES * 60_000);

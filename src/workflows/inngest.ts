@@ -117,8 +117,12 @@ export function createWorkflows(deps: WorkflowDeps, options: WorkflowOptions) {
       // the runner takes her oldest unfinished event by the number the database gave it
       // on arrival (Runner.processWaiting). Whichever job runs first handles the oldest.
       concurrency: { key: "event.data.customerId", limit: 1 },
-      // Three attempts in all, the same number the runner allows (MAX_ATTEMPTS). On the
-      // third the runner gives up and tells her, so Inngest has nothing left to retry.
+      // Three attempts in all, the same number the runner allows an event (MAX_ATTEMPTS).
+      // The two counts are separate: a job's attempt can be spent on an older event of
+      // hers, or on finding that event failed too recently to try again (RETRY_TOO_SOON).
+      // When a try is an event's last, the runner gives up on it, tells her and goes on to
+      // her next event, and the job ends normally unless a later event fails. Events left
+      // with no job attempt to run them are found by housekeeping.
       retries: 2,
     },
     async ({ event, step }) => {
