@@ -535,6 +535,7 @@ describe("through Inngest's wiring", () => {
         METIS_ENV: "test",
         PUBLIC_BASE_URL: "https://metis.test",
         QUEUE: "inngest",
+        SIGNUP_REQUIRED: "off",
       } as NodeJS.ProcessEnv),
       { database, model, clock },
     );

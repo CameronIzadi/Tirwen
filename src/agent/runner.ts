@@ -6,7 +6,15 @@ import type { Clock } from "../core/clock.js";
 import { idempotencyKey } from "../core/ids.js";
 import type { Db } from "../db/client.js";
 import { ensureCustomerConversation } from "../db/queries.js";
-import { calls, customers, events, messages, runs, type Trust } from "../db/schema.js";
+import {
+  calls,
+  conversations,
+  customers,
+  events,
+  messages,
+  runs,
+  type Trust,
+} from "../db/schema.js";
 import { ClaimLost, customerScope, type Scope, systemRun } from "../db/scope.js";
 import { MAX_ATTEMPTS, STALE_CLAIM_MINUTES } from "../events/router.js";
 import { ApprovalGranted, CallEnded, MessageReceived, TimerFired } from "../events/types.js";
@@ -306,16 +314,39 @@ export class Runner {
               createdAt: this.deps.clock.now(),
             })
             .onConflictDoNothing({ target: [messages.customerId, messages.externalId] });
-          return { id, herWords: await herRecentWords(tx, id) };
+          if (message.chatId) {
+            // The provider's id for this chat, kept for sharing the contact card into it.
+            await tx
+              .update(conversations)
+              .set({ providerChatId: message.chatId })
+              .where(eq(conversations.id, id));
+          }
+          // Her first text is the only one of hers stored so far. A retry of this event
+          // finds the same, so the welcome is asked for again and not lost.
+          const hers = await tx
+            .select({ id: messages.id })
+            .from(messages)
+            .where(eq(messages.direction, "in"))
+            .limit(2);
+          return { id, herWords: await herRecentWords(tx, id), first: hers.length <= 1 };
         });
-        return this.runModel(scope, {
+        const summary = await this.runModel(scope, {
           eventId: event.id,
           trust: event.trust,
           conversationId: thread.id,
           model: this.deps.models.main,
           effort: this.deps.efforts?.main,
           herWords: thread.herWords,
+          firstMessage: thread.first,
         });
+        // After the run, so the reply to her text has gone first: the provider shares a
+        // card only into a chat the line has written in. The outbox checks everything
+        // else, and does it once for a customer.
+        await this.deps.outbox.shareContactCard(scope, {
+          trust: event.trust,
+          conversationId: thread.id,
+        });
+        return summary;
       }
       case "call.ended": {
         const ended = CallEnded.parse(payload);
@@ -368,6 +399,8 @@ export class Runner {
       effort?: ReasoningEffort | undefined;
       herWords: string[];
       eventNote?: string | undefined;
+      /** True when this is the first text she has ever sent. */
+      firstMessage?: boolean | undefined;
     },
   ): Promise<RunSummary> {
     const { clock } = this.deps;
@@ -428,6 +461,7 @@ export class Runner {
       clock,
       conversationId: input.conversationId,
       eventNote: input.eventNote,
+      firstMessage: input.firstMessage,
       resultsSent: toolContext.resultsSent,
     });
 

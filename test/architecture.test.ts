@@ -78,8 +78,10 @@ describe("boundaries in the code", () => {
     // Its rule is stricter than the shared table's: row security on, no policy, and no
     // grant of any kind. The two that do hold a customer id are held to the rule of every
     // customer table further down, and to "no grant" here as well.
-    const closed = ["signups"];
-    const noGrant = ["signups", "signin_links", "web_sessions"];
+    // turned_away is the same kind of table: a number that texted without signing up is
+    // nobody's, and only the router, as the owner role, keeps count of it.
+    const closed = ["signups", "turned_away"];
+    const noGrant = ["signups", "signin_links", "web_sessions", "turned_away"];
     const created = [...migrations.matchAll(/CREATE TABLE "(\w+)" \(([\s\S]*?)\n\);/g)];
     expect(created.length).toBeGreaterThan(10);
     expect(created.map(([, table]) => table)).toEqual(expect.arrayContaining(shared));

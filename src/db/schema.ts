@@ -30,7 +30,8 @@ export type ActionKind =
   | "payment.make"
   | "booking.make"
   | "booking.cancel"
-  | "signin.link";
+  | "signin.link"
+  | "contact.share";
 export type ActionStatus =
   | "awaiting_approval"
   | "approved"
@@ -145,6 +146,11 @@ export const conversations = pgTable(
       .notNull()
       .references(() => customers.id),
     channel: text("channel").$type<Channel>().notNull(),
+    /**
+     * The texting provider's own id for this chat, as her latest text carried it. The
+     * line's contact card is shared into a chat by this id. Null until a text brings one.
+     */
+    providerChatId: text("provider_chat_id"),
     createdAt: createdAt(),
   },
   (t) => [uniqueIndex("conversations_customer_channel").on(t.customerId, t.channel)],
@@ -776,4 +782,30 @@ export const webSessions = pgTable(
     uniqueIndex("web_sessions_secret_hash").on(t.secretHash),
     index("web_sessions_customer").on(t.customerId),
   ],
+);
+
+export type TurnedAwayStatus = "sending" | "sent" | "failed" | "unknown";
+
+/**
+ * A number that texted without having signed up. It is nobody's: no customer exists, and
+ * none of its words are kept. What is kept is the number, when it was last answered and a
+ * count, so that it is answered at most once a day. Never read or written by a run.
+ * Swept thirty days after the last answer.
+ */
+export const turnedAway = pgTable(
+  "turned_away",
+  {
+    phone: text("phone").primaryKey(),
+    /** When the fixed answer was last written down to be sent. */
+    lastAnsweredAt: ts("last_answered_at").notNull(),
+    /** The key of that answer, recorded before it was sent. */
+    answerKey: text("answer_key").notNull(),
+    /** What became of that answer. "sending" that never changes is an unknown outcome. */
+    answerStatus: text("answer_status").$type<TurnedAwayStatus>().notNull(),
+    /** How many texts have come from this number without a sign-up. */
+    texts: integer("texts").notNull().default(1),
+    lastTextAt: ts("last_text_at").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("turned_away_last_answered").on(t.lastAnsweredAt)],
 );

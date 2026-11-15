@@ -113,6 +113,20 @@
       "when": 1794770006298,
       "tag": "0015_account_security",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1794770426417,
+      "tag": "0016_texting_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1794770427472,
+      "tag": "0017_texting_security",
+      "breakpoints": true
     }
   ]
 }

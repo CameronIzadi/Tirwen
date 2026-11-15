@@ -1,5 +1,8 @@
-import { and, eq, inArray, lt, or } from "drizzle-orm";
+import { and, eq, inArray, lt, or, sql } from "drizzle-orm";
+import { claimSignUp, SIGNUP_CODE_SHAPE } from "../account/signups.js";
+import { DefiniteFailure, type MessagingAdapter } from "../channels/types.js";
 import type { Clock } from "../core/clock.js";
+import { idempotencyKey } from "../core/ids.js";
 import type { Db, Tx } from "../db/client.js";
 import { lockKey } from "../db/queries.js";
 import {
@@ -10,6 +13,8 @@ import {
   events,
   sensitiveDetails,
   type Trust,
+  type TurnedAwayStatus,
+  turnedAway,
 } from "../db/schema.js";
 import { systemRun } from "../db/scope.js";
 import { redactInbound, scrubValues } from "../secrets/redact.js";
@@ -20,7 +25,37 @@ import { ExternalEvent, type InboundEvent } from "./types.js";
 export type IngestResult =
   | { status: "accepted"; eventId: string; customerId: string }
   | { status: "duplicate" }
-  | { status: "dropped"; reason: string };
+  | { status: "dropped"; reason: string }
+  /**
+   * A text from a number that has not signed up. Nothing of it was kept. "answered" says
+   * what became of the fixed answer, or "not_again" when the number was answered already
+   * within the day.
+   */
+  | { status: "turned_away"; answered: TurnedAwayStatus | "not_again" };
+
+/** What ingest's own transaction hands back: a result, or an answer still to be sent. */
+type Stored =
+  | IngestResult
+  | { status: "to_answer"; to: string; channel: "imessage" | "sms"; key: string };
+
+type Message = Extract<InboundEvent, { type: "message.received" }>;
+
+/**
+ * The one text a number that has not signed up is answered with. Fixed, written by code.
+ * It holds no web address: the texting provider refuses a link in a chat's first message.
+ */
+export const TURNED_AWAY_TEXT =
+  "Hi, this is Metis. I can only chat with people who have signed up. Sign up on the Metis website, then text me from the button there.";
+/** A number that has not signed up is answered at most once in this long. */
+export const TURNED_AWAY_ANSWER_EVERY_MS = 24 * 60 * 60_000;
+/** What is kept about such a number is removed this long after it was last answered. */
+export const TURNED_AWAY_KEPT_MS = 30 * 24 * 60 * 60_000;
+/** How long the provider may take over that answer before its outcome is called unknown. */
+const ANSWER_TIMEOUT_MS = 60_000;
+/** How many things shaped like a sign-up code are looked up in one text. */
+const MOST_CODES_TRIED = 3;
+// A code standing alone: the one shape a code has, with no letter or digit against it.
+const CODE_IN_TEXT = new RegExp(`(?<![A-Z0-9])${SIGNUP_CODE_SHAPE.source}(?![A-Z0-9])`, "g");
 
 export interface RouterDeps {
   db: Db;
@@ -28,6 +63,13 @@ export interface RouterDeps {
   clock: Clock;
   /** Opens a customer's sealed details, only to remove them from a call report. */
   vault: Vault;
+  /** Sends the one fixed answer to a number that has not signed up. Nothing else here sends. */
+  messaging: MessagingAdapter;
+  /**
+   * True when Metis talks only with people who have signed up on the website. False only
+   * in development and tests: a first text from any number then makes a customer.
+   */
+  signUpRequired: boolean;
 }
 
 /** How many times one event may be run before it is given up on. */
@@ -53,8 +95,12 @@ const TRUST: Record<InboundEvent["type"], Trust> = {
  * This is one of the few places that works across customers, because the customer is not
  * known until the sender has been matched.
  *
+ * A text from a number that is not a customer's makes one only if it holds a live sign-up
+ * code. Otherwise, while sign-up is required, it is turned away: nothing of it is stored,
+ * and code answers it with one fixed text at most once a day.
+ *
  * It does not check that an event is genuine. Each provider's webhook route must verify
- * the provider's signature before calling ingestExternal. No such route exists yet.
+ * the provider's signature before calling ingestExternal.
  */
 export class Router {
   constructor(private readonly deps: RouterDeps) {}
@@ -71,7 +117,16 @@ export class Router {
   async ingest(input: InboundEvent): Promise<IngestResult> {
     const now = this.deps.clock.now();
     const dedupeKey = `${input.type}:${input.source}:${input.externalId}`;
-    const result = await systemRun(this.deps.db, async (tx): Promise<IngestResult> => {
+    const stored = await systemRun(this.deps.db, async (tx): Promise<Stored> => {
+      // Who a text is from is settled before anything of it is stored: a text from a
+      // number that has not signed up leaves no event and none of its words.
+      let texter: string | undefined;
+      if (input.type === "message.received") {
+        texter = await this.whoTexted(tx, input, now);
+        if (texter === undefined) {
+          return this.turnAway(tx, input, now);
+        }
+      }
       // Cleaned before anything is written, so the stored event never holds these.
       const event = await this.cleaned(tx, input);
       const [stored] = await tx
@@ -89,7 +144,7 @@ export class Router {
       if (!stored) {
         return { status: "duplicate" };
       }
-      const customerId = await this.resolveCustomer(tx, event);
+      const customerId = texter ?? (await this.resolveCustomer(tx, event));
       if (!customerId) {
         const reason = "no customer matched this event";
         await tx
@@ -101,10 +156,179 @@ export class Router {
       await tx.update(events).set({ customerId }).where(eq(events.id, stored.id));
       return { status: "accepted", eventId: stored.id, customerId };
     });
-    if (result.status === "accepted") {
-      await this.deps.queue.enqueue({ eventId: result.eventId, customerId: result.customerId });
+    if (stored.status === "to_answer") {
+      return { status: "turned_away", answered: await this.answerStranger(stored) };
     }
-    return result;
+    if (stored.status === "accepted") {
+      await this.deps.queue.enqueue({ eventId: stored.eventId, customerId: stored.customerId });
+    }
+    return stored;
+  }
+
+  /**
+   * The customer a text is from, or undefined when its number is nobody's and must be
+   * turned away. A number becomes a customer's here, in the same transaction that uses up
+   * her sign-up code, so she never has an account without her name or a used code without
+   * an account. A customer who already exists is never turned away, signed up or not.
+   */
+  private async whoTexted(tx: Tx, message: Message, now: Date): Promise<string | undefined> {
+    const known = async () => {
+      const [row] = await tx
+        .select({ customerId: customerIdentities.customerId })
+        .from(customerIdentities)
+        .where(
+          and(eq(customerIdentities.kind, "phone"), eq(customerIdentities.value, message.from)),
+        )
+        .limit(1);
+      return row?.customerId;
+    };
+    const already = await known();
+    if (already) {
+      return already;
+    }
+    // Two first texts from one number can arrive together. They take turns here, so the
+    // second finds the account the first one made, or the answer the first one was given.
+    await lockKey(tx, `phone:${message.from}`);
+    const made = await known();
+    if (made) {
+      return made;
+    }
+    const signUp = await this.claimCodeIn(tx, message.body, now);
+    if (!signUp && this.deps.signUpRequired) {
+      return undefined;
+    }
+    // Her first text is her agreement to be texted. It creates her account.
+    const [customer] = await tx.insert(customers).values({ createdAt: now }).returning();
+    if (!customer) {
+      throw new Error("could not create the customer");
+    }
+    await tx.insert(customerIdentities).values({
+      customerId: customer.id,
+      kind: "phone",
+      value: message.from,
+      verifiedAt: now,
+    });
+    // The name was cleaned and cut when the sign-up took it.
+    await tx
+      .insert(customerCards)
+      .values({ customerId: customer.id, data: signUp ? { name: signUp.name } : {} });
+    return customer.id;
+  }
+
+  /**
+   * Looks in a first text for a live sign-up code and uses it up. Only the one shape a
+   * code has is looked for, standing alone, in either case of letter, and only the first
+   * few such things in a text are looked up. A wrong, stale or used code finds nothing.
+   */
+  private async claimCodeIn(
+    tx: Tx,
+    body: string,
+    now: Date,
+  ): Promise<{ name: string } | undefined> {
+    const candidates = body.toUpperCase().match(CODE_IN_TEXT) ?? [];
+    for (const candidate of candidates.slice(0, MOST_CODES_TRIED)) {
+      const claimed = await claimSignUp(tx, candidate, now);
+      if (claimed) {
+        return claimed;
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * Writes down that a number which has not signed up wrote, and whether it is owed the
+   * fixed answer. Its words are not kept. The answer is recorded here, with its key,
+   * before it is sent, and the day until the next one counts from this moment, so an
+   * answer whose outcome is never learned is not sent again. The caller holds the lock
+   * on this number.
+   */
+  private async turnAway(tx: Tx, message: Message, now: Date): Promise<Stored> {
+    const [seen] = await tx
+      .select({ lastAnsweredAt: turnedAway.lastAnsweredAt })
+      .from(turnedAway)
+      .where(eq(turnedAway.phone, message.from))
+      .limit(1);
+    if (seen && now.getTime() - seen.lastAnsweredAt.getTime() < TURNED_AWAY_ANSWER_EVERY_MS) {
+      await tx
+        .update(turnedAway)
+        .set({ texts: sql`${turnedAway.texts} + 1`, lastTextAt: now })
+        .where(eq(turnedAway.phone, message.from));
+      return { status: "turned_away", answered: "not_again" };
+    }
+    const key = idempotencyKey("turned-away", message.from, now.toISOString());
+    await tx
+      .insert(turnedAway)
+      .values({
+        phone: message.from,
+        lastAnsweredAt: now,
+        answerKey: key,
+        answerStatus: "sending",
+        lastTextAt: now,
+        createdAt: now,
+      })
+      .onConflictDoUpdate({
+        target: turnedAway.phone,
+        set: {
+          lastAnsweredAt: now,
+          answerKey: key,
+          answerStatus: "sending",
+          texts: sql`${turnedAway.texts} + 1`,
+          lastTextAt: now,
+        },
+      });
+    return { status: "to_answer", to: message.from, channel: message.channel, key };
+  }
+
+  /**
+   * Sends the fixed answer that turnAway wrote down, once, and records what became of
+   * it. Nothing of the provider's error is kept: only which of the three it was.
+   */
+  private async answerStranger(answer: {
+    to: string;
+    channel: "imessage" | "sms";
+    key: string;
+  }): Promise<TurnedAwayStatus> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tooLong = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("timed out")), ANSWER_TIMEOUT_MS);
+      timer.unref?.();
+    });
+    let outcome: TurnedAwayStatus;
+    try {
+      await Promise.race([
+        this.deps.messaging.send(
+          { to: answer.to, channel: answer.channel, body: TURNED_AWAY_TEXT },
+          answer.key,
+        ),
+        tooLong,
+      ]);
+      outcome = "sent";
+    } catch (error) {
+      // A clear refusal, such as a number that asked the line to stop, is "failed".
+      // Anything else is unknown. Neither is tried again inside the day.
+      outcome = error instanceof DefiniteFailure ? "failed" : "unknown";
+    } finally {
+      clearTimeout(timer);
+    }
+    await systemRun(this.deps.db, (tx) =>
+      tx
+        .update(turnedAway)
+        .set({ answerStatus: outcome })
+        .where(and(eq(turnedAway.phone, answer.to), eq(turnedAway.answerKey, answer.key))),
+    );
+    return outcome;
+  }
+
+  /** Removes what is kept about numbers that were last answered thirty days ago or more. */
+  async sweepTurnedAway(): Promise<number> {
+    const cutoff = new Date(this.deps.clock.now().getTime() - TURNED_AWAY_KEPT_MS);
+    const gone = await systemRun(this.deps.db, (tx) =>
+      tx
+        .delete(turnedAway)
+        .where(lt(turnedAway.lastAnsweredAt, cutoff))
+        .returning({ phone: turnedAway.phone }),
+    );
+    return gone.length;
   }
 
   /**
@@ -186,45 +410,9 @@ export class Router {
 
   private async resolveCustomer(tx: Tx, event: InboundEvent): Promise<string | undefined> {
     switch (event.type) {
-      case "message.received": {
-        const [known] = await tx
-          .select({ customerId: customerIdentities.customerId })
-          .from(customerIdentities)
-          .where(
-            and(eq(customerIdentities.kind, "phone"), eq(customerIdentities.value, event.from)),
-          )
-          .limit(1);
-        if (known) {
-          return known.customerId;
-        }
-        // Two first texts from one number can arrive together. They take turns here, so
-        // the second finds the account the first one made.
-        await lockKey(tx, `phone:${event.from}`);
-        const [made] = await tx
-          .select({ customerId: customerIdentities.customerId })
-          .from(customerIdentities)
-          .where(
-            and(eq(customerIdentities.kind, "phone"), eq(customerIdentities.value, event.from)),
-          )
-          .limit(1);
-        if (made) {
-          return made.customerId;
-        }
-        // Her first text is her agreement to be texted. It creates her account.
-        const now = this.deps.clock.now();
-        const [customer] = await tx.insert(customers).values({ createdAt: now }).returning();
-        if (!customer) {
-          return undefined;
-        }
-        await tx.insert(customerIdentities).values({
-          customerId: customer.id,
-          kind: "phone",
-          value: event.from,
-          verifiedAt: now,
-        });
-        await tx.insert(customerCards).values({ customerId: customer.id, data: {} });
-        return customer.id;
-      }
+      case "message.received":
+        // Settled by whoTexted before the event was stored.
+        return undefined;
       case "call.ended": {
         // Matched by our own call id, which is stored before the call is placed.
         const [call] = await tx

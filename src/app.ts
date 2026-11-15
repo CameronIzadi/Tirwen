@@ -194,7 +194,14 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
       : { readTimeoutMs: overrides.placeReadTimeoutMs }),
   });
 
-  const outbox = new Outbox({ db, adapters, booking, vault, clock });
+  const outbox = new Outbox({
+    db,
+    adapters,
+    booking,
+    vault,
+    clock,
+    contactCard: config.CONTACT_CARD === "on",
+  });
   const approvals = new Approvals({
     db,
     clock,
@@ -242,6 +249,8 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     };
     // Old sign-ups, links and ended sessions are removed. Nothing waits on this.
     await account.sweep();
+    // So is what was kept about numbers that were turned away a month ago.
+    await router?.sweepTurnedAway();
     return done;
   };
 
@@ -270,7 +279,14 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     queue = inlineQueue;
   }
 
-  router = new Router({ db, queue, clock, vault });
+  router = new Router({
+    db,
+    queue,
+    clock,
+    vault,
+    messaging: adapters.messaging,
+    signUpRequired: config.SIGNUP_REQUIRED === "on",
+  });
 
   const http = createHttpApp({
     router,

@@ -67,6 +67,19 @@ const Env = z.object({
     .string()
     .regex(/^[a-z][a-z0-9-]{0,63}$/)
     .optional(),
+  /**
+   * Whether Metis talks only with people who have signed up on its website. On unless it
+   * is set to "off", and production refuses to start with it off. With it off, a first
+   * text from any number makes a customer, as it did before the website existed: that is
+   * for development and for tests.
+   */
+  SIGNUP_REQUIRED: z.enum(["on", "off"]).default("on"),
+  /**
+   * Set to "on" once a contact card has been set up for the line with the texting
+   * provider, which is done once, outside this code. Only then is the card shared into a
+   * new customer's chat after her first text is answered.
+   */
+  CONTACT_CARD: z.enum(["on", "off"]).default("off"),
   /** Postgres connection string. Leave unset locally to use the in-process PGlite. */
   DATABASE_URL: z.string().min(1).optional(),
   /** Folder for PGlite's files. Leave unset to keep the local database in memory. */
@@ -289,6 +302,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     );
     if (missing.length > 0) {
       throw new SettingsError(`production needs these settings: ${missing.join(", ")}`);
+    }
+    if (config.SIGNUP_REQUIRED !== "on") {
+      // Off, a text from any number would make a customer and start a model run.
+      throw new SettingsError("production needs SIGNUP_REQUIRED to be on");
     }
     if (!/^https:\/\//i.test(config.PUBLIC_BASE_URL)) {
       // A sign-in link and a session cookie must not travel in the clear.

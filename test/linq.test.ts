@@ -608,6 +608,9 @@ describe("the Linq signature check", () => {
 const linqEnv = {
   METIS_ENV: "development",
   PUBLIC_BASE_URL: "https://metis.test",
+  // These tests make their customer by her first text. The rule that asks for a sign-up
+  // is tested on its own, in test/signup-texting.test.ts.
+  SIGNUP_REQUIRED: "off",
   LINQ_API_KEY: API_KEY,
   LINQ_WEBHOOK_SECRET: SECRET,
   LINQ_FROM_NUMBER: OUR_NUMBER,
@@ -749,6 +752,8 @@ describe("the Linq webhook", () => {
       channel: "imessage",
       from: sender(payload),
       body: "Hello!",
+      // Linq's id for the chat, kept for sharing the contact card into it.
+      chatId: "8f392755-6865-4b18-880a-227f9d8b458f",
     });
 
     // Linq's own retry: the same body under new headers.
@@ -1662,6 +1667,7 @@ describe("the whole app on Linq", () => {
   it("still refuses to start in production, because voice is a stand-in", () => {
     const production = loadConfig({
       ...linqEnv,
+      SIGNUP_REQUIRED: "on",
       METIS_ENV: "production",
       DATABASE_URL: "postgres://unused",
       METIS_VAULT_KEY: Buffer.alloc(32, 7).toString("base64"),

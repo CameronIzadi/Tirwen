@@ -13,7 +13,11 @@ import { loadConfig } from "../src/config.js";
 import type { Clock } from "../src/core/clock.js";
 import { DEFAULT_TIMEZONE, mustWait, timerSettingsFrom } from "../src/timers/settings.js";
 
-const config = loadConfig({ METIS_ENV: "development" } as NodeJS.ProcessEnv);
+const config = loadConfig({
+  METIS_ENV: "development",
+  // The demo's customer is made by her first text, with no website in front of it.
+  SIGNUP_REQUIRED: "off",
+} as NodeJS.ProcessEnv);
 // The real time, plus an offset that part three moves. Until then it is the real clock.
 let clockOffsetMs = 0;
 const clock: Clock = { now: () => new Date(Date.now() + clockOffsetMs) };

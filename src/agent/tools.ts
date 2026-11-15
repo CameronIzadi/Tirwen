@@ -964,6 +964,9 @@ const replyToCustomer = tool({
   },
 });
 
+/** The longest name kept on her card, the same as a sign-up's. */
+const NAME_MAX = 40;
+
 const updateCard = tool({
   name: "update_card",
   description:
@@ -977,13 +980,21 @@ const updateCard = tool({
         error: "health and payment details are not kept in her card. Do not store them here.",
       };
     }
+    // What she is called is kept under one key, cleaned and cut like the name a sign-up
+    // gives, because it is later shown to the model and given to a business.
+    const isName = args.field.trim().toLowerCase() === "name";
+    const field = isName ? "name" : args.field;
+    const value = isName ? cleanLabel(args.value, NAME_MAX) : args.value;
+    if (isName && !value) {
+      return { ok: false, error: "that is not a name that can be kept. Ask her what to call her." };
+    }
     await ctx.scope.run(async (tx) => {
       const [card] = await tx
         .select()
         .from(customerCards)
         .where(eq(customerCards.customerId, ctx.scope.customerId))
         .limit(1);
-      const data = { ...(card?.data ?? {}), [args.field]: args.value };
+      const data = { ...(card?.data ?? {}), [field]: value };
       if (card) {
         await tx
           .update(customerCards)

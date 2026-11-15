@@ -61,6 +61,17 @@ export function allowMessageToCustomer(reason = "a message to the customer herse
 }
 
 /**
+ * The grant for sharing the line's contact card into her chat, after her text has been
+ * answered. Only a run started by her own message may do it: a run started by a
+ * business's words or a timer gets no grant, so it can share nothing.
+ */
+export function allowContactCard(trust: Trust): Grant | undefined {
+  return trust === "customer"
+    ? grant("the line's contact card, shared once into her own chat after her text was answered")
+    : undefined;
+}
+
+/**
  * The text with a sign-in link, asked for on the website by someone who typed her number.
  * It goes only to her own number, and the website's code limits how many go out.
  */

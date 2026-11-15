@@ -13,6 +13,12 @@ export const MessageReceived = z.object({
   from: z.string().regex(E164),
   body: z.string().min(1).max(10_000),
   media: z.array(z.object({ url: z.url(), contentType: z.string().optional() })).optional(),
+  /**
+   * The provider's own id for the chat this text came in, when it gives one. The line's
+   * contact card is shared into a chat by this id. Only a UUID is taken, because the id
+   * goes into the path of a request.
+   */
+  chatId: z.uuid().optional(),
 });
 
 /** The result of a booking call, as reported by the voice provider. Outside content: not trusted. */

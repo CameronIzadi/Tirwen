@@ -13,7 +13,8 @@ afterAll(async () => {
   await database.close();
 });
 
-const devConfig = () => loadConfig({ METIS_ENV: "development" } as NodeJS.ProcessEnv);
+const devConfig = () =>
+  loadConfig({ METIS_ENV: "development", SIGNUP_REQUIRED: "off" } as NodeJS.ProcessEnv);
 const productionConfig = () =>
   loadConfig({
     METIS_ENV: "production",

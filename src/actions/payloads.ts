@@ -82,6 +82,16 @@ export const SignInPayload = z.object({
 });
 export type SignInPayload = z.infer<typeof SignInPayload>;
 
+/**
+ * Sharing the line's contact card into her chat. It says nothing: the card is the line's
+ * own name and picture, set up outside this code. The chat is named by the provider's id.
+ */
+export const ContactCardPayload = z.object({
+  conversationId: z.uuid(),
+  chatId: z.uuid(),
+});
+export type ContactCardPayload = z.infer<typeof ContactCardPayload>;
+
 /** A booking call to one of her businesses. */
 export const CallPayload = z.object({
   businessId: z.uuid(),
