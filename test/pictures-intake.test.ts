@@ -8,7 +8,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryBlobs, SealedBlobs } from "../src/pictures/blobs.js";
 import { PictureIntake, type PictureIntakeOptions } from "../src/pictures/intake.js";
 import { Vault } from "../src/secrets/vault.js";
-import { gif, jpeg, noisyJpeg, png, startsLikeJpeg } from "./pictures-helpers.js";
+import {
+  avif,
+  avifWithSequenceBrand,
+  gif,
+  jpeg,
+  noisyJpeg,
+  png,
+  startsLikeJpeg,
+} from "./pictures-helpers.js";
 
 const HOST = "cdn.linqapp.com";
 const SIGNATURE = "signature=s3cr3t-Sig-9f8e7d6c5b4a";
@@ -113,6 +121,38 @@ describe("taking the pictures of a text", () => {
     expect(Buffer.from(original).includes("TestPhone")).toBe(true);
     expect(Buffer.from(kept ?? []).includes("TestPhone")).toBe(false);
     expect((await sharp(kept).metadata()).exif).toBeUndefined();
+  });
+
+  it("keeps an AVIF, the kind of file a picture saved from a web page is, as a sealed JPEG", async () => {
+    const original = await avif();
+    const { intake, raw, blobs } = setup(
+      () => new Response(original, { status: 200, headers: { "content-type": "image/avif" } }),
+    );
+    const taken = await intake.take([{ url: address("saved.avif"), id: randomUUID() }], 1);
+    expect(taken.notKept).toBe(0);
+    expect(taken.pictures).toHaveLength(1);
+    const [picture] = taken.pictures;
+    expect([picture?.width, picture?.height]).toEqual([64, 48]);
+    expect(raw.count("incoming")).toBe(1);
+    const kept = await blobs.get("incoming", picture?.id ?? "");
+    expect(kept && startsLikeJpeg(kept)).toBe(true);
+    expect(kept?.length).toBe(picture?.bytes);
+    expect((await sharp(kept).metadata()).format).toBe("jpeg");
+    expect(logged).toEqual(["pictures: 1 of 1 attachments kept"]);
+    holdsNoAddress(taken);
+  });
+
+  it("does not keep an animated AVIF, and the log names what it was", async () => {
+    const animated = avifWithSequenceBrand(await avif());
+    const { intake, raw } = setup(() => new Response(animated, { status: 200 }));
+    const taken = await intake.take([{ url: address("moving.avif") }], 1);
+    expect(taken).toEqual({ pictures: [], notKept: 1, providerRefs: [] });
+    expect(raw.count("incoming")).toBe(0);
+    expect(logged).toEqual([
+      `pictures: an attachment was not kept: not_a_photo_type, its bytes are image/avif-sequence (${animated.length} bytes)`,
+      "pictures: 0 of 1 attachments kept",
+    ]);
+    holdsNoAddress(taken);
   });
 
   it("fetches only https on the allowed host: other hosts, http, a port and a user name are never fetched", async () => {

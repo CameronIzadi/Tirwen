@@ -5,6 +5,8 @@
 // Nothing here reads a file's bytes by hand. The type comes from `file-type`, the decode
 // and the new JPEG from `sharp` (libvips), and an iPhone's HEIC from `heic-decode`
 // (libheif compiled to WebAssembly), because sharp's prebuilt binaries do not read HEIC.
+// An AVIF, which is what many websites serve, is decoded in WebAssembly too: avif.ts says
+// how, and what of that path has never met a real file.
 //
 // THE HEIC PATH HAS NEVER BEEN RUN ON A REAL iPHONE PHOTO. Its tests cover the wiring
 // only: no HEIC file can be made here to test with. Not verified: that a real photo
@@ -18,7 +20,8 @@
 // black, because a JPEG has no transparency.
 
 import { fileTypeFromBuffer } from "file-type";
-import sharp from "sharp";
+import sharp, { type Sharp } from "sharp";
+import { decodeAvif, type Turn } from "./avif.js";
 import { type CheckedPicture, KEPT_MEDIA_TYPE } from "./types.js";
 
 /** The most pixels a photo may have, width times height. An iPhone's largest is 48 million in ProRAW and 12 or 24 otherwise. */
@@ -34,9 +37,10 @@ export const MADE_MAX_SIDE = 4096;
 
 // Only three of libvips's loaders may ever run in this process: JPEG, PNG and WebP, each
 // from a buffer. Every other loader is switched off by its parent's name, so a GIF, a
-// TIFF, an SVG, an AVIF or a PDF is never decoded whatever the bytes claim to be. Three
+// TIFF, an SVG, an AVIF or a PDF is never decoded by libvips whatever the bytes claim. Three
 // advisories against sharp in 2026 were in loaders that are off here (GIF and TIFF, HEIF,
-// SVG). Raw pixels are not a loader, so the HEIC path's hand-over still works.
+// SVG). Raw pixels are not a loader, so the hand-over from the HEIC and the AVIF paths,
+// which decode in WebAssembly and never in libvips, still works.
 // This is set once for the whole process, as soon as this file is loaded.
 sharp.block({ operation: ["VipsForeignLoad"] });
 sharp.unblock({
@@ -53,7 +57,7 @@ export type NotAPhotoReason =
 const REASON_WORDS: Record<NotAPhotoReason, string> = {
   empty: "the file is empty",
   too_many_bytes: "the file is larger than the limit",
-  not_a_photo_type: "the file is not a JPEG, PNG, WebP or HEIC photo",
+  not_a_photo_type: "the file is not a JPEG, PNG, WebP, HEIC or AVIF photo",
   too_many_pixels: "the picture has more pixels than the limit",
   unreadable: "the picture could not be read",
 };
@@ -70,7 +74,8 @@ export class NotAPhoto extends Error {
     /**
      * For a file of the wrong type: the type its own bytes showed, as the type library
      * names it, or undefined when it could not tell. It is one of that library's fixed
-     * names, never anything read out of the file, so it is safe in a log line.
+     * names, or the one fixed name this file gives an animated AVIF, never anything read
+     * out of the file, so it is safe in a log line.
      */
     readonly detected?: string | undefined,
   ) {
@@ -86,10 +91,21 @@ export interface PictureLimits {
 const DECODED_BY_SHARP = new Set(["image/jpeg", "image/png", "image/webp"]);
 // The single-picture members of the HEIF family. The sequence types are short videos.
 const DECODED_BY_LIBHEIF = new Set(["image/heic", "image/heif"]);
+// The type library gives a still AVIF and an animated one the same name.
+const AVIF = "image/avif";
+/** What an animated AVIF is called in a refusal. A name fixed here, on the pattern of the HEIF sequence types. */
+const AVIF_SEQUENCE = "image/avif-sequence";
 
 type Input =
   | { bytes: Uint8Array }
-  | { pixels: Uint8Array; width: number; height: number; channels: 4 };
+  | {
+      pixels: Uint8Array;
+      width: number;
+      height: number;
+      channels: 4;
+      /** For pixels that are not yet the right way up. Left out, they are kept as they lie. */
+      turn?: Turn;
+    };
 
 /**
  * The sharp step by itself: decodes, turns the picture the right way up, shrinks it and
@@ -100,15 +116,25 @@ type Input =
 export async function reencode(input: Input): Promise<CheckedPicture> {
   const options = { limitInputPixels: MAX_INPUT_PIXELS, failOn: "error" } as const;
   try {
-    const image =
-      "bytes" in input
-        ? sharp(input.bytes, options)
-        : sharp(input.pixels, {
-            ...options,
-            raw: { width: input.width, height: input.height, channels: input.channels },
-          });
+    let image: Sharp;
+    if ("bytes" in input) {
+      image = sharp(input.bytes, options).autoOrient();
+    } else {
+      image = sharp(input.pixels, {
+        ...options,
+        raw: { width: input.width, height: input.height, channels: input.channels },
+      });
+      // Raw pixels carry no orientation of their own, so the caller says how they lie.
+      // sharp mirrors before it turns, whatever order the two are asked for in, and a
+      // Turn is written that way round. The tests hold every one of the eight ways.
+      if (input.turn && input.turn.quarterTurns !== 0) {
+        image = image.rotate(input.turn.quarterTurns * 90);
+      }
+      if (input.turn?.mirror) {
+        image = image.flop();
+      }
+    }
     const { data, info } = await image
-      .autoOrient()
       .resize({
         width: KEPT_MAX_SIDE,
         height: KEPT_MAX_SIDE,
@@ -182,6 +208,19 @@ async function decodeHeic(
   }
 }
 
+/** An AVIF still, decoded to raw pixels outside libvips. See avif.ts. */
+async function decodeAvifStill(bytes: Uint8Array): Promise<Extract<Input, { pixels: Uint8Array }>> {
+  const decoded = await decodeAvif(bytes, MAX_INPUT_PIXELS);
+  if (!("refused" in decoded)) {
+    return decoded;
+  }
+  if (decoded.refused === "sequence") {
+    // An animation is not a photo, as the HEIF sequence types are not.
+    throw new NotAPhoto("not_a_photo_type", AVIF_SEQUENCE);
+  }
+  throw new NotAPhoto(decoded.refused);
+}
+
 /**
  * Takes bytes that arrived as an attachment and returns a picture that is safe to keep,
  * or throws NotAPhoto. What the sender or the provider said the file is plays no part.
@@ -199,6 +238,9 @@ export async function checkPicture(
   const mime = await realType(bytes);
   if (mime !== undefined && DECODED_BY_LIBHEIF.has(mime)) {
     return reencode(await decodeHeic(bytes));
+  }
+  if (mime === AVIF) {
+    return reencode(await decodeAvifStill(bytes));
   }
   if (mime === undefined || !DECODED_BY_SHARP.has(mime)) {
     throw new NotAPhoto("not_a_photo_type", mime);

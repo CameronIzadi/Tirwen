@@ -11,7 +11,24 @@ import {
   NotAPhoto,
   reencode,
 } from "../src/pictures/check.js";
-import { gif, JPEG_START, jpeg, png, SVG, startsLikeJpeg, tiff, webp } from "./pictures-helpers.js";
+import {
+  avif,
+  avifStatingSize,
+  avifWithProperty,
+  avifWithSequenceBrand,
+  cleanApertureBox,
+  corneredPhoto,
+  corners,
+  gif,
+  JPEG_START,
+  jpeg,
+  png,
+  rotationBox,
+  SVG,
+  startsLikeJpeg,
+  tiff,
+  webp,
+} from "./pictures-helpers.js";
 
 const LIMITS = { maxBytes: 15_000_000 };
 
@@ -163,19 +180,228 @@ describe("checkPicture", () => {
       await refusal(checkPicture(new Uint8Array(0), LIMITS)),
       await refusal(reencode({ bytes: SVG })),
       await refusal(checkMadePicture(fakeJpeg)),
+      await refusal(checkPicture(avifWithSequenceBrand(await avif()), LIMITS)),
+      await refusal(checkPicture((await avif()).subarray(0, 200), LIMITS)),
+      await refusal(checkPicture(avifStatingSize(await avif(), 7000, 6000), LIMITS)),
     ];
     const allowed = [
       "not a photo that can be kept: the file is empty",
       "not a photo that can be kept: the file is larger than the limit",
-      "not a photo that can be kept: the file is not a JPEG, PNG, WebP or HEIC photo",
+      "not a photo that can be kept: the file is not a JPEG, PNG, WebP, HEIC or AVIF photo",
       "not a photo that can be kept: the picture has more pixels than the limit",
       "not a photo that can be kept: the picture could not be read",
     ];
     for (const error of errors) {
       expect(allowed).toContain(error.message);
       expect(error.cause).toBeUndefined();
-      expect(JSON.stringify(error)).not.toMatch(/vips|sharp|buffer|Input/i);
+      expect(JSON.stringify(error)).not.toMatch(/vips|sharp|buffer|Input|heif|decod/i);
     }
+  });
+});
+
+// Every AVIF here was written by sharp's own encoder, which works while the loaders are
+// off. None came from a website, an app or a phone.
+describe("an AVIF", () => {
+  /** An AVIF with noise in it, so that its data is more than a few bytes. */
+  async function noisyAvif(): Promise<Uint8Array> {
+    const pixels = Buffer.from(Array.from({ length: 300 * 200 * 3 }, (_, i) => (i * 7919) % 251));
+    return new Uint8Array(
+      await sharp(pixels, { raw: { width: 300, height: 200, channels: 3 } })
+        .avif()
+        .toBuffer(),
+    );
+  }
+
+  it("is kept as a JPEG of the same size with no metadata", async () => {
+    const original = await corneredPhoto("avif", 1);
+    // The test file really is an AVIF and really carries what must go.
+    expect(Buffer.from(original).toString("latin1", 4, 12)).toBe("ftypavif");
+    expect(Buffer.from(original).includes("Exif")).toBe(true);
+    expect(Buffer.from(original).includes("TestPhone")).toBe(true);
+
+    const kept = await checkPicture(original, LIMITS);
+    expect(kept.mediaType).toBe("image/jpeg");
+    expect(startsLikeJpeg(kept.bytes)).toBe(true);
+    expect([kept.width, kept.height]).toEqual([64, 48]);
+    const after = await sharp(kept.bytes).metadata();
+    expect(after.format).toBe("jpeg");
+    expect([after.width, after.height]).toEqual([64, 48]);
+    expect(after.exif).toBeUndefined();
+    expect(after.xmp).toBeUndefined();
+    expect(after.iptc).toBeUndefined();
+    expect(after.icc).toBeUndefined();
+    expect(after.orientation).toBeUndefined();
+    expect(Buffer.from(kept.bytes).includes("TestPhone")).toBe(false);
+    expect(Buffer.from(kept.bytes).includes("Exif")).toBe(false);
+    // The picture itself, and not a blank of the right size.
+    expect(await corners(kept.bytes)).toBe("64x48 RGBW");
+  });
+
+  it("comes out the right way up for each of the eight turns and mirrors, as a JPEG does", async () => {
+    for (const orientation of [1, 2, 3, 4, 5, 6, 7, 8]) {
+      const fromJpeg = await checkPicture(await corneredPhoto("jpeg", orientation), LIMITS);
+      const fromAvif = await checkPicture(await corneredPhoto("avif", orientation), LIMITS);
+      expect(await corners(fromAvif.bytes), `orientation ${orientation}`).toBe(
+        await corners(fromJpeg.bytes),
+      );
+    }
+    // Spot checks that do not lean on the JPEG path: a quarter turn changes the sides,
+    // and a mirror alone does not.
+    expect(await corners((await checkPicture(await corneredPhoto("avif", 6), LIMITS)).bytes)).toBe(
+      "48x64 BRWG",
+    );
+    expect(await corners((await checkPicture(await corneredPhoto("avif", 2), LIMITS)).bytes)).toBe(
+      "64x48 GRWB",
+    );
+  });
+
+  it("folds several turns in the order the file lists them", async () => {
+    // A left-right mirror (orientation 2), then two quarter turns added to the file: the
+    // same as a top-to-bottom mirror.
+    const turnedTwice = avifWithProperty(
+      avifWithProperty(await corneredPhoto("avif", 2), rotationBox(1)),
+      rotationBox(1),
+    );
+    expect(await corners((await checkPicture(turnedTwice, LIMITS)).bytes)).toBe("64x48 BWRG");
+    // One quarter turn anticlockwise added to a plain file.
+    const turnedOnce = avifWithProperty(await corneredPhoto("avif", 1), rotationBox(1));
+    expect(await corners((await checkPicture(turnedOnce, LIMITS)).bytes)).toBe("48x64 GWRB");
+  });
+
+  it("with see-through parts is kept with those parts black, as a PNG is", async () => {
+    const clear = { r: 255, g: 255, b: 255, alpha: 0 };
+    const create = { width: 64, height: 48, channels: 4, background: clear } as const;
+    const fromAvif = await checkPicture(
+      new Uint8Array(await sharp({ create }).avif({ lossless: true }).toBuffer()),
+      LIMITS,
+    );
+    const fromPng = await checkPicture(
+      new Uint8Array(await sharp({ create }).png().toBuffer()),
+      LIMITS,
+    );
+    for (const kept of [fromAvif, fromPng]) {
+      const { data } = await sharp(kept.bytes).raw().toBuffer({ resolveWithObject: true });
+      expect([data[0], data[1], data[2]]).toEqual([0, 0, 0]);
+    }
+  });
+
+  it("of ten bits a colour is kept, and a large one is shrunk to 1,536 pixels", async () => {
+    const deep = new Uint8Array(
+      await sharp({ create: { width: 64, height: 48, channels: 3, background: "#ff0000" } })
+        .avif({ bitdepth: 10, lossless: true })
+        .toBuffer(),
+    );
+    expect(await corners((await checkPicture(deep, LIMITS)).bytes)).toBe("64x48 RRRR");
+    const large = new Uint8Array(
+      await sharp({ create: { width: 4000, height: 3000, channels: 3, background: "#804020" } })
+        .avif({ effort: 0 })
+        .toBuffer(),
+    );
+    const kept = await checkPicture(large, LIMITS);
+    expect([kept.width, kept.height]).toEqual([KEPT_MAX_SIDE, 1152]);
+  });
+
+  it("over the pixel limit by its header is refused before it is decoded", async () => {
+    // A real one: 42 million pixels of one colour in a small file.
+    const huge = new Uint8Array(
+      await sharp({ create: { width: 7000, height: 6000, channels: 3, background: "#123456" } })
+        .avif({ effort: 0 })
+        .toBuffer(),
+    );
+    expect(7000 * 6000).toBeGreaterThan(MAX_INPUT_PIXELS);
+    expect(huge.length).toBeLessThan(1_000_000);
+    expect((await refusal(checkPicture(huge, LIMITS))).reason).toBe("too_many_pixels");
+    // And a small one whose header only states that size.
+    expect(
+      (await refusal(checkPicture(avifStatingSize(await avif(), 7000, 6000), LIMITS))).reason,
+    ).toBe("too_many_pixels");
+    // Right at the limit by its header, it gets as far as the decoder, which finds a
+    // picture of another size.
+    expect(
+      (await refusal(checkPicture(avifStatingSize(await avif(), 8000, 5000), LIMITS))).reason,
+    ).toBe("unreadable");
+  });
+
+  it("whose header and picture disagree on the size is refused", async () => {
+    // The size checked against the limit must be the size that is kept.
+    expect(
+      (await refusal(checkPicture(avifStatingSize(await avif(), 32, 24), LIMITS))).reason,
+    ).toBe("unreadable");
+    expect(
+      (await refusal(checkPicture(avifStatingSize(await avif(), 48, 64), LIMITS))).reason,
+    ).toBe("unreadable");
+  });
+
+  it("with a clean-aperture crop is refused, so that nothing its maker cut away is kept", async () => {
+    const whole = await avif();
+    const cropped = avifWithProperty(whole, cleanApertureBox(32, 24));
+    expect(Buffer.from(cropped).includes("clap")).toBe(true);
+    expect((await refusal(checkPicture(cropped, LIMITS))).reason).toBe("unreadable");
+    // The file it was built from is a good one, and so is one built the same way with a
+    // box that is understood: the refusal is for the crop.
+    await expect(checkPicture(whole, LIMITS)).resolves.toBeDefined();
+    await expect(
+      checkPicture(avifWithProperty(whole, rotationBox(0)), LIMITS),
+    ).resolves.toBeDefined();
+  });
+
+  it("that is cut short is refused wherever the cut falls", async () => {
+    const whole = await noisyAvif();
+    expect(whole.length).toBeGreaterThan(5000);
+    await expect(checkPicture(whole, LIMITS)).resolves.toMatchObject({ width: 300, height: 200 });
+    for (const cut of [16, 20, 60, 300, whole.length >> 1, whole.length - 10]) {
+      expect((await refusal(checkPicture(whole.subarray(0, cut), LIMITS))).reason, `${cut}`).toBe(
+        "unreadable",
+      );
+    }
+    // A good one is still taken afterwards: a failed decode leaves nothing broken behind.
+    await expect(checkPicture(whole, LIMITS)).resolves.toMatchObject({ width: 300, height: 200 });
+  });
+
+  it("that only starts like one is refused: rubbish, a JPEG and a WebP behind an AVIF's first bytes", async () => {
+    const start = (await avif()).subarray(0, 32);
+    expect(Buffer.from(start).toString("latin1", 4, 12)).toBe("ftypavif");
+    const rubbish = Uint8Array.from({ length: 2000 }, (_, i) => (i * 53) % 256);
+    for (const [name, rest] of [
+      ["rubbish", rubbish],
+      ["a JPEG", await jpeg()],
+      ["a WebP", await webp()],
+    ] as const) {
+      const bytes = new Uint8Array([...start, ...rest]);
+      expect((await refusal(checkPicture(bytes, LIMITS))).reason, name).toBe("unreadable");
+    }
+  });
+
+  it("with the brand of an animation is refused as not a photo, and the refusal names what it was", async () => {
+    // No animated AVIF can be made here: this is a still with an animation's major brand,
+    // which is what the type library and the decoder go by.
+    const error = await refusal(checkPicture(avifWithSequenceBrand(await avif()), LIMITS));
+    expect(error.reason).toBe("not_a_photo_type");
+    expect(error.detected).toBe("image/avif-sequence");
+  });
+
+  it("never reaches a libvips loader: it is kept while that loader stays switched off", async () => {
+    const bytes = await avif();
+    await expect(checkPicture(bytes, LIMITS)).resolves.toMatchObject({ mediaType: "image/jpeg" });
+    // After an AVIF was kept, libvips still cannot read one: not its header, not its
+    // pixels, and not through this project's own sharp step.
+    await expect(sharp(bytes).metadata()).rejects.toThrow();
+    await expect(sharp(bytes).jpeg().toBuffer()).rejects.toThrow();
+    expect((await refusal(reencode({ bytes }))).reason).toBe("unreadable");
+  });
+
+  it("is the only new type: a JPEG XL, a GIF and a TIFF are refused as before, each named", async () => {
+    const jxl = new Uint8Array([0xff, 0x0a, ...Array.from({ length: 64 }, (_, i) => i)]);
+    for (const [bytes, detected] of [
+      [jxl, "image/jxl"],
+      [await gif(), "image/gif"],
+      [await tiff(), "image/tiff"],
+    ] as const) {
+      const error = await refusal(checkPicture(bytes, LIMITS));
+      expect(error.reason, detected).toBe("not_a_photo_type");
+      expect(error.detected, detected).toBe(detected);
+    }
+    expect((await refusal(checkPicture(SVG, LIMITS))).reason).toBe("not_a_photo_type");
   });
 });
 

@@ -55,7 +55,7 @@ export function attachmentsNotKeptLine(count: number): string {
     count === 1
       ? "1 attachment came with this message"
       : `${count} attachments came with this message`;
-  return `[${came} and could not be kept. Only photos (JPEG, PNG, WebP or HEIC) up to 15 MB can be read.]`;
+  return `[${came} and could not be kept. Only photos (JPEG, PNG, WebP, HEIC or AVIF) up to 15 MB can be read.]`;
 }
 const DAY_MS = 86_400_000;
 

@@ -404,7 +404,7 @@ describe("a text with a photo, through the signed Linq webhook", () => {
     expect(request.messages.at(-1)).toEqual({
       role: "user",
       content:
-        "see these\n[2 attachments came with this message and could not be kept. Only photos (JPEG, PNG, WebP or HEIC) up to 15 MB can be read.]",
+        "see these\n[2 attachments came with this message and could not be kept. Only photos (JPEG, PNG, WebP, HEIC or AVIF) up to 15 MB can be read.]",
     });
     expect(request.pictures).toBeUndefined();
     expect(app.raw.count("incoming") + app.raw.count("kept")).toBe(0);
@@ -548,7 +548,7 @@ describe("where pictures cannot be kept", () => {
       content: `here\n${attachmentsNotKeptLine(3)}`,
     });
     expect(attachmentsNotKeptLine(1)).toBe(
-      "[1 attachment came with this message and could not be kept. Only photos (JPEG, PNG, WebP or HEIC) up to 15 MB can be read.]",
+      "[1 attachment came with this message and could not be kept. Only photos (JPEG, PNG, WebP, HEIC or AVIF) up to 15 MB can be read.]",
     );
     // The tool says so too, and deletes nothing.
     expect(await scope.run((tx) => tx.select().from(pictures))).toEqual([]);
