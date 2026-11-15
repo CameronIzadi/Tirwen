@@ -61,7 +61,8 @@ function migrationsAsOneText(): string {
         return text;
       }
       if (name < RENAME_MIGRATION) {
-        expect(text, name).not.toContain(RUN_ROLE);
+        // In any spelling: SQL does not care about the case of a role's name.
+        expect(text.toLowerCase(), name).not.toContain(RUN_ROLE);
         return text.replaceAll(OLD_RUN_ROLE, RUN_ROLE);
       }
       expect(text.toLowerCase(), name).not.toContain("metis");
