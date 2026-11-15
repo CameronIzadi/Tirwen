@@ -294,6 +294,12 @@ export const actions = pgTable(
     createdAt: createdAt(),
     updatedAt: ts("updated_at").notNull().defaultNow(),
     sentAt: ts("sent_at"),
+    /**
+     * Set when a provider took a text and later reported that it did not reach her. The
+     * action still went out, once, and its status stays "sent": this is a later fact about
+     * it, kept beside the record and not written over it. Only the owner role sets it.
+     */
+    undeliveredAt: ts("undelivered_at"),
   },
   (t) => [
     uniqueIndex("actions_idempotency_key").on(t.idempotencyKey),

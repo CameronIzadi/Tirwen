@@ -1073,6 +1073,9 @@ describe("the decision refuses what it cannot read", () => {
     herPhone: "+15550100123",
     now,
     earlier: "none" as const,
+    textUndelivered: false,
+    sheWroteLater: false,
+    listTaken: false,
   };
   // The cases are values a correct caller never passes. They are typed loosely on purpose.
   const decide = (change: Record<string, unknown>) =>
@@ -1292,6 +1295,9 @@ describe("what the confirming round on the decision found", () => {
     herPhone: "+15550100123",
     now,
     earlier: "none" as const,
+    textUndelivered: false,
+    sheWroteLater: false,
+    listTaken: false,
   };
   const decide = (change: Record<string, unknown>) =>
     decideBooking({ ...good, ...change } as unknown as Parameters<typeof decideBooking>[0]);
@@ -1425,6 +1431,9 @@ describe("what the final review of the reader found", () => {
         herPhone: "+15550100123",
         now,
         earlier: "none",
+        textUndelivered: false,
+        sheWroteLater: false,
+        listTaken: false,
       });
       expect(verdict.decision).toBe("needs_approval");
     }
@@ -1539,6 +1548,9 @@ describe("what the review of the merged code found", () => {
       herPhone: "+15550100123",
       now,
       earlier: "none",
+      textUndelivered: false,
+      sheWroteLater: false,
+      listTaken: false,
     });
     expect(verdict.decision).toBe("needs_approval");
   });
@@ -1598,6 +1610,9 @@ describe("direct booking policy", () => {
     herPhone: "+15550100123",
     now,
     earlier: "none" as const,
+    textUndelivered: false,
+    sheWroteLater: false,
+    listTaken: false,
   };
 
   it("allows a booking she picked in her own words, and hands back a grant", () => {
@@ -1727,6 +1742,40 @@ describe("direct booking policy", () => {
     const verdict = decideBooking({ ...base, earlier: "already_booked" });
     expect(verdict.decision).toBe("deny");
     expect(verdict.reason).toBe("she already has this time booked");
+  });
+
+  it("refuses a pick once she has written again, before anything else about the booking", () => {
+    const verdict = decideBooking({ ...base, sheWroteLater: true });
+    expect(verdict.decision).toBe("deny");
+    expect(verdict.reason).toContain("she has sent a newer message since this one");
+    // Not knowing counts as yes.
+    expect(decideBooking({ ...base, sheWroteLater: undefined as never }).decision).toBe("deny");
+  });
+
+  it("refuses a time while another time from the same list is being booked or has been", () => {
+    const verdict = decideBooking({ ...base, listTaken: true });
+    expect(verdict.decision).toBe("deny");
+    expect(verdict.reason).toContain(
+      "a time from that list is being booked, has been, or may have",
+    );
+    // It is said before the tap an unconfirmed booking allows, so no dead page is offered.
+    expect(decideBooking({ ...base, listTaken: true, earlier: "unknown_recently" }).decision).toBe(
+      "deny",
+    );
+    expect(decideBooking({ ...base, listTaken: undefined as never }).decision).toBe("deny");
+  });
+
+  it("asks for her tap when the text that showed the times was reported as not delivered", () => {
+    const verdict = decideBooking({ ...base, textUndelivered: true });
+    expect(verdict.decision).toBe("needs_approval");
+    expect(verdict.reason).toContain("reported as not delivered");
+    expect(decideBooking({ ...base, textUndelivered: undefined as never }).decision).toBe(
+      "needs_approval",
+    );
+    // It does not rescue a pick that would be refused anyway.
+    expect(decideBooking({ ...base, textUndelivered: true, herAnswer: "ok" }).decision).not.toBe(
+      "allow",
+    );
   });
 
   it("refuses a second booking while one at the business is going through", () => {

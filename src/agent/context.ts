@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, or } from "drizzle-orm";
 import { offerForModel, whenText } from "../booking/wording.js";
 import type { Clock } from "../core/clock.js";
 import { untoldBookingResults } from "../db/queries.js";
@@ -112,9 +112,16 @@ export async function buildContext(
       .where(
         and(
           eq(actions.kind, "message.send"),
-          inArray(actions.status, ["unknown", "failed"]),
-          // Counted from when it failed, not from when it was written.
-          gt(actions.updatedAt, new Date(now.getTime() - DAY_MS)),
+          or(
+            and(
+              inArray(actions.status, ["unknown", "failed"]),
+              // Counted from when it failed, not from when it was written.
+              gt(actions.updatedAt, new Date(now.getTime() - DAY_MS)),
+            ),
+            // A text the provider took and then reported as not delivered did not go
+            // through either.
+            gt(actions.undeliveredAt, new Date(now.getTime() - DAY_MS)),
+          ),
         ),
       )
       .orderBy(desc(actions.updatedAt))

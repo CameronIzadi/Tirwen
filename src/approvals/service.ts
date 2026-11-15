@@ -3,7 +3,7 @@ import { BookingPayload, CallPayload } from "../actions/payloads.js";
 import type { Clock } from "../core/clock.js";
 import { actionDigest, newToken, sha256Hex } from "../core/ids.js";
 import type { Db, Tx } from "../db/client.js";
-import { endApprovals, lockCustomer } from "../db/queries.js";
+import { endApprovals, listIsTaken, lockCustomer } from "../db/queries.js";
 import { actions, approvals, businesses, offers } from "../db/schema.js";
 import { customerScope, systemRun } from "../db/scope.js";
 import type { Vault } from "../secrets/vault.js";
@@ -226,6 +226,10 @@ export class Approvals {
             .where(eq(offers.id, payload.offerId))
             .limit(1);
           if (!offer || offer.retiredAt || offer.expiresAt <= now) {
+            throw new Refused("no_longer_waiting");
+          }
+          // Nor while another time from the same list is being booked, or may have been.
+          if (await listIsTaken(tx, payload.offerId)) {
             throw new Refused("no_longer_waiting");
           }
         }

@@ -13,10 +13,11 @@ import {
   actions,
   appointments,
   connectedBusinesses,
+  customers,
   messages,
   offers,
 } from "../src/db/schema.js";
-import { type Scope, systemRun } from "../src/db/scope.js";
+import { customerScope, type Scope, systemRun } from "../src/db/scope.js";
 import { Vault } from "../src/secrets/vault.js";
 import { freshDatabase, harness, newPhone, refusal, replyOnce } from "./helpers.js";
 
@@ -892,5 +893,50 @@ describe("the rights in force in a migrated database", () => {
         enabled: "O",
       },
     ]);
+  });
+});
+
+describe("a text reported as not delivered", () => {
+  it("can be marked so by the owner and never by a run", async () => {
+    const database = await freshDatabase();
+    try {
+      const [customer] = await systemRun(database.db, (tx) =>
+        tx.insert(customers).values({}).returning({ id: customers.id }),
+      );
+      const scope = customerScope(database.db, customer?.id ?? "");
+      const [text] = await scope.run((tx) =>
+        tx
+          .insert(actions)
+          .values({
+            customerId: scope.customerId,
+            kind: "message.send",
+            idempotencyKey: "undelivered-test",
+            payload: { body: "hello" },
+            status: "sent",
+            policyReason: "a text, for the test",
+          })
+          .returning({ id: actions.id }),
+      );
+      const said = await refusal(
+        scope.run((tx) =>
+          tx
+            .update(actions)
+            .set({ undeliveredAt: new Date() })
+            .where(eq(actions.id, text?.id ?? "")),
+        ),
+      );
+      expect(said).toContain("permission denied");
+      const [marked] = await systemRun(database.db, (tx) =>
+        tx
+          .update(actions)
+          .set({ undeliveredAt: new Date() })
+          .where(eq(actions.id, text?.id ?? ""))
+          .returning({ status: actions.status, undeliveredAt: actions.undeliveredAt }),
+      );
+      expect(marked?.status).toBe("sent");
+      expect(marked?.undeliveredAt).not.toBeNull();
+    } finally {
+      await database.close();
+    }
   });
 });

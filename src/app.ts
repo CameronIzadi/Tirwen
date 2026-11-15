@@ -208,6 +208,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
         ? { messaging: linq ? undefined : fakes.messaging, voice: fakes.voice }
         : undefined,
     linq: linq ? { webhookSecret: linq.webhookSecret, ourNumber: linq.fromNumber } : undefined,
+    onDeliveryFailed: (providerRef) => outbox.markUndelivered("linq", providerRef),
     now: () => clock.now(),
     inngestHandler,
   });

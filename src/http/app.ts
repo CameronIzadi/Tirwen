@@ -20,6 +20,11 @@ export interface HttpDeps {
   dev?: { messaging?: FakeMessaging | undefined; voice: FakeVoice } | undefined;
   /** Present only when Linq is connected: what its webhook route checks deliveries against. */
   linq?: { webhookSecret: string; ourNumber: string } | undefined;
+  /**
+   * Told when the texting provider reports, in a delivery that passed its signature check,
+   * that a text it had taken did not reach her. Given the provider's id for that text.
+   */
+  onDeliveryFailed?: ((providerRef: string) => Promise<unknown>) | undefined;
   /** The app's clock. Defaults to the system's. */
   now?: (() => Date) | undefined;
   /** Present only when Inngest is in use: its handler for /api/inngest. */
@@ -138,10 +143,13 @@ export function createHttpApp(deps: HttpDeps): Hono {
         if (read.kind === "ignored") {
           if (read.failed) {
             // Linq accepted a text and then could not deliver it. The action stays recorded
-            // as sent, so this line is the only trace until something acts on it.
+            // as sent, because it did go out. That it did not arrive is recorded beside
+            // it, so that nothing goes on resting on a text she never got. If this throws,
+            // onError answers 500 and Linq sends the report again.
             console.warn(
               `linq: message.failed for message ${read.failed.messageId}, code ${read.failed.code}`,
             );
+            await deps.onDeliveryFailed?.(read.failed.messageId);
           }
           // Acknowledged, so that Linq does not send it again.
           return c.json({ status: "ignored" });

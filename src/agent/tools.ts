@@ -23,7 +23,13 @@ import {
 import type { Clock } from "../core/clock.js";
 import { idempotencyKey } from "../core/ids.js";
 import type { Tx } from "../db/client.js";
-import { customerPhone, lockCustomer, untoldBookingResults } from "../db/queries.js";
+import {
+  customerPhone,
+  listIsTaken,
+  lockCustomer,
+  sheWroteAfter,
+  untoldBookingResults,
+} from "../db/queries.js";
 import {
   type ActionStatus,
   actions,
@@ -94,6 +100,13 @@ export interface ToolContext {
    * but not by saying one of these again.
    */
   resultsSent?: Map<string, string>;
+  /**
+   * Set when a booking result that code sent again at the start of this run could not be
+   * confirmed. The run may still answer her, but starts no call, payment or booking: it
+   * is the same guard as after any text that could not be confirmed, without the ban on
+   * replying.
+   */
+  resultUnconfirmed?: boolean;
   /** Tool failures, kept for the run's record. The model is told only that the tool failed. */
   toolErrors: string[];
 }
@@ -212,17 +225,28 @@ async function dispatchText(ctx: ToolContext, action: ActionRow): Promise<TextSt
 
 /** Records a text to the customer and sends it. A re-run of the event finds the first record. */
 async function sendToCustomer(ctx: ToolContext, key: string, body: string): Promise<TextStatus> {
-  const { action } = await ctx.scope.run(async (tx) => {
+  const { action, carried } = await ctx.scope.run(async (tx) => {
     // A reply that carries, word for word, a booking result she has not been told is
     // recorded as a text about that booking. Once it is sent she counts as told, and code
     // does not send her the same result again.
     // One reply can carry several, and counts for every one of them.
-    const telling = (await untoldBookingResults(tx))
-      .filter((result) => body.includes(result.body))
-      .map((result) => result.bookingActionId);
-    return recordText(ctx, tx, key, body, telling.length > 0 ? { about: telling } : {});
+    const carried = (await untoldBookingResults(tx)).filter((result) => body.includes(result.body));
+    const telling = carried.map((result) => result.bookingActionId);
+    return {
+      ...(await recordText(ctx, tx, key, body, telling.length > 0 ? { about: telling } : {})),
+      carried,
+    };
   });
-  return dispatchText(ctx, action);
+  const status = await dispatchText(ctx, action);
+  if (status !== "failed") {
+    // She has these results now, or may have. The model does not get to say them a
+    // second time in this run.
+    for (const result of carried) {
+      ctx.resultsSent ??= new Map();
+      ctx.resultsSent.set(result.bookingActionId, result.body);
+    }
+  }
+  return status;
 }
 
 async function loadBusiness(tx: Tx, businessId: string): Promise<BusinessRow | undefined> {
@@ -577,7 +601,7 @@ async function propose(
     // Texting is how she is told how a call or payment went. Once a text to her could not
     // be confirmed, this run starts no more of them: it could not tell her the outcome,
     // and each failure would send her another notice.
-    if (ctx.textUnconfirmed) {
+    if (ctx.textUnconfirmed || ctx.resultUnconfirmed) {
       return {
         kind: "denied",
         reason: "a text to her could not be confirmed, so nothing more is started for this event",
@@ -678,7 +702,9 @@ async function carryOut(ctx: ToolContext, proposal: Proposal): Promise<ToolOutpu
   // it has already replied in this run.
   if (action.kind === "booking.make" && result.status !== "skipped" && result.notice === "failed") {
     const again = await ctx.outbox.tellBookingResult(ctx.scope, action.id, `again:${ctx.eventId}`);
-    result.notice = again === "skipped" ? "failed" : again;
+    // An earlier try at this event that could not be confirmed is still not confirmed.
+    result.notice =
+      again === "skipped" ? "failed" : again === "unconfirmed_before" ? "unknown" : again;
   }
   switch (result.status) {
     case "sent":
@@ -745,21 +771,40 @@ const replyToCustomer = tool({
     if (ctx.textsTried >= MAX_TEXTS_PER_RUN) {
       return { ok: false, error: "this run has already sent her enough texts. Stop here." };
     }
-    // A booking result that code sent at the start of this run is not said again in it,
-    // even when nobody could confirm that it arrived. She would get it twice.
-    if ([...(ctx.resultsSent?.values() ?? [])].some((body) => args.text.includes(body))) {
-      return {
-        ok: false,
-        error:
-          "code has already sent her that booking result in this run. Do not repeat it. Answer her message without it.",
-      };
+    // A booking result that she was sent earlier in this run is not said again in it, even
+    // when nobody could confirm that it arrived. She would get it twice. The stored words
+    // are taken out and the rest of the reply goes: what it says about her new message
+    // must not be lost with them.
+    const repeated = [...(ctx.resultsSent?.values() ?? [])]
+      .filter((body) => args.text.includes(body))
+      .sort((a, b) => b.length - a.length);
+    let text = args.text;
+    for (const body of repeated) {
+      text = text.split(body).join(" ");
     }
+    if (repeated.length > 0) {
+      text = text.replace(/[ \t]+/g, " ").trim();
+      if (!/[\p{L}\p{N}]/u.test(text)) {
+        return {
+          ok: false,
+          error:
+            "she has already been sent that booking result in this run. Do not repeat it. Answer her message without it.",
+        };
+      }
+    }
+    const leftOut =
+      repeated.length > 0
+        ? {
+            left_out:
+              "A booking result she was already sent in this run was left out of this reply.",
+          }
+        : {};
     // Tries are counted, not successes, so a provider that is failing is not hammered.
-    const status = await sendToCustomer(ctx, ctx.nextKey("reply"), args.text);
+    const status = await sendToCustomer(ctx, ctx.nextKey("reply"), text);
     switch (status) {
       case "sent":
       case "in_progress":
-        return { ok: true, status: "sent" };
+        return { ok: true, status: "sent", ...leftOut };
       case "already_sent":
         return {
           ok: true,
@@ -1340,6 +1385,15 @@ export async function tellBookingResults(ctx: ToolContext): Promise<void> {
     if (outcome === "skipped") {
       continue;
     }
+    if (outcome === "unconfirmed_before") {
+      // An earlier try at this same event sent it and could not confirm it. This try is
+      // in the same position as that one was: she may have it, so it is not said again,
+      // and nothing outside is started.
+      ctx.resultsSent ??= new Map();
+      ctx.resultsSent.set(result.bookingActionId, result.body);
+      ctx.resultUnconfirmed = true;
+      return;
+    }
     ctx.textsTried += 1;
     if (outcome !== "failed") {
       // It went out, or may have. The model is not asked to tell her this one, and a reply
@@ -1348,6 +1402,7 @@ export async function tellBookingResults(ctx: ToolContext): Promise<void> {
       ctx.resultsSent.set(result.bookingActionId, result.body);
     }
     if (outcome === "unknown") {
+      ctx.resultUnconfirmed = true;
       // No more of these are tried in this run. Her new message is a separate matter and
       // still gets its answer: an old result that could not be confirmed must not cost
       // her the reply to what she has just asked.
@@ -1470,6 +1525,9 @@ async function bookingSubject(
           herPhone: undefined,
           now,
           earlier: "none",
+          textUndelivered: false,
+          sheWroteLater: false,
+          listTaken: false,
         }),
       missing: "that offer is not one of hers",
       payload: () => ({}),
@@ -1481,10 +1539,12 @@ async function bookingSubject(
     .where(eq(offers.textActionId, offer.textActionId))
     .orderBy(asc(offers.optionNumber));
   const [text] = await tx
-    .select({ status: actions.status })
+    .select({ status: actions.status, undeliveredAt: actions.undeliveredAt })
     .from(actions)
     .where(eq(actions.id, offer.textActionId))
     .limit(1);
+  const sheWroteLater = await sheWroteAfter(tx, ctx.eventId);
+  const listTaken = await listIsTaken(tx, offer.id);
   // Her answer is the one message that started this run, and only if it came after the
   // options text. What she wrote before she saw the times cannot pick one of them, and
   // an older answer is not read again once she has written something newer.
@@ -1520,6 +1580,10 @@ async function bookingSubject(
         herPhone,
         now,
         earlier: earlier.alreadyBooked ? "already_booked" : state,
+        // A text that cannot be read counts as one that did not arrive.
+        textUndelivered: text?.undeliveredAt !== null,
+        sheWroteLater,
+        listTaken,
       }),
     // Every value is copied from the stored offer. The model named the offer and nothing else.
     payload: (repeat) => ({

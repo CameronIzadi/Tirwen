@@ -29,6 +29,13 @@
       "when": 1794689592095,
       "tag": "0003_booking_security",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1794700740968,
+      "tag": "0004_delivery_failure",
+      "breakpoints": true
     }
   ]
 }

@@ -1,12 +1,15 @@
-import { and, desc, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gt, gte, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import type { Tx } from "./client.js";
 import {
   actions,
+  appointments,
   approvals,
   type Channel,
   conversations,
   customerIdentities,
+  events,
   messages,
+  offers,
 } from "./schema.js";
 
 /** Ends every unused approval link for an action, so it can no longer be approved. */
@@ -121,15 +124,30 @@ export async function untoldBookingResults(
         sql<string>`jsonb_array_elements_text(case jsonb_typeof(${actions.payload}->'about') when 'array' then ${actions.payload}->'about' else jsonb_build_array(${actions.payload}->'about') end)`.as(
           "about",
         ),
-      status: sql<string>`${actions.status}`.as("text_status"),
+      // "Sent" here means sent and not later reported as undelivered.
+      status:
+        sql<string>`case when ${actions.status} = 'sent' and ${actions.undeliveredAt} is not null then 'undelivered' else ${actions.status} end`.as(
+          "text_status",
+        ),
       body: sql<string>`${actions.payload}->>'body'`.as("body"),
       // The words to send again are code's own: a reply of the model's that carried the
       // result is about the booking too, and is not what gets repeated.
-      byCode: sql<boolean>`coalesce((${actions.payload}->>'notice')::boolean, false)`.as("by_code"),
+      // Only the JSON value true counts. A cast of whatever is there would throw on a
+      // value that is not a boolean, and stop every lookup of hers.
+      byCode: sql<boolean>`coalesce(${actions.payload}->'notice' = 'true'::jsonb, false)`.as(
+        "by_code",
+      ),
       createdAt: sql<Date>`${actions.createdAt}`.as("text_created_at"),
     })
     .from(actions)
-    .where(and(eq(actions.kind, "message.send"), sql`${actions.payload}->'about' is not null`))
+    // A booking is named by a string, or by an array of them. Anything else, a JSON null
+    // included, names no booking.
+    .where(
+      and(
+        eq(actions.kind, "message.send"),
+        sql`jsonb_typeof(${actions.payload}->'about') in ('string', 'array')`,
+      ),
+    )
     .as("each");
   const rows = await tx
     .select({
@@ -143,10 +161,78 @@ export async function untoldBookingResults(
     .groupBy(each.about)
     // Told is "a text about it is recorded as sent". On its way is "one is written down or
     // being sent". Either way it is not sent again now.
-    .having(sql`not bool_or(${each.status} in ('sent', 'approved', 'sending'))`)
+    // And there must be words of code's to send: a booking only the model ever wrote
+    // about has none, and must not take a place among the fifty.
+    .having(
+      sql`not bool_or(${each.status} in ('sent', 'approved', 'sending')) and bool_or(${each.byCode})`,
+    )
     .orderBy(sql`min(${each.createdAt})`)
     .limit(UNTOLD_RETURNED);
   return rows.flatMap((row) =>
     row.body === null ? [] : [{ bookingActionId: row.about, body: row.body }],
   );
+}
+
+/**
+ * Whether another time from the same list is being booked, is booked, or may be: an
+ * appointment from one of that list's offers that is requested, booked or of unknown
+ * outcome. The times on one list are alternatives, so the first booking to reach this
+ * point holds the list, and it lets go only if it clearly fails. A booking writes its own
+ * appointment after it has asked, in the same step, so it never meets its own. Call inside
+ * her scope, under her lock.
+ */
+export async function listIsTaken(tx: Tx, offerId: string): Promise<boolean> {
+  const [offer] = await tx
+    .select({ textActionId: offers.textActionId })
+    .from(offers)
+    .where(eq(offers.id, offerId))
+    .limit(1);
+  if (!offer) {
+    return false;
+  }
+  const [holding] = await tx
+    .select({ actionId: appointments.actionId })
+    .from(appointments)
+    .innerJoin(offers, eq(appointments.offerId, offers.id))
+    .where(
+      and(
+        eq(offers.textActionId, offer.textActionId),
+        inArray(appointments.status, ["requested", "booked", "unknown"]),
+      ),
+    )
+    .limit(1);
+  return holding !== undefined;
+}
+
+/**
+ * Whether she has written again since the message this event carries. Asked of when each
+ * message ARRIVED, which the router writes down, and not of the order messages were stored
+ * in: a queue can run a later message first, and that is the very case this is for. Two
+ * messages that arrived in the same instant count as "later", to be on the safe side.
+ */
+export async function sheWroteAfter(tx: Tx, eventId: string): Promise<boolean> {
+  const [event] = await tx
+    .select({ receivedAt: events.receivedAt, customerId: events.customerId })
+    .from(events)
+    .where(eq(events.id, eventId))
+    .limit(1);
+  if (!event?.customerId) {
+    // An event that cannot be read, or is nobody's, settles nothing. The caller treats
+    // "cannot say" as "she did".
+    return true;
+  }
+  const [later] = await tx
+    .select({ id: events.id })
+    .from(events)
+    .where(
+      and(
+        // Hers only, whatever role is asking.
+        eq(events.customerId, event.customerId),
+        eq(events.type, "message.received"),
+        ne(events.id, eventId),
+        gte(events.receivedAt, event.receivedAt),
+      ),
+    )
+    .limit(1);
+  return later !== undefined;
 }

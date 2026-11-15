@@ -1670,3 +1670,42 @@ describe("the whole app on Linq", () => {
     expect(() => createMetis(production, { database })).toThrow(/needs a real voice provider/);
   });
 });
+
+describe("a text Linq took and then could not deliver", () => {
+  it("is marked as not delivered by its stored reference, and stays recorded as sent", async () => {
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { fn } = fakeFetch(() => acceptedResponse());
+      const app = linqApp(fn);
+      const payload = received(app.clock);
+      expect(await (await deliver(app, payload)).json()).toEqual({ status: "accepted" });
+      const [before] = await textActions(app.metis, sender(payload));
+      expect(before).toMatchObject({ status: "sent", undeliveredAt: null });
+
+      const report = {
+        webhook_version: "2026-02-03",
+        event_type: "message.failed",
+        event_id: "evt-failed-after-accept",
+        data: {
+          chat_id: "chat-1",
+          message_id: before?.providerRef,
+          code: 4005,
+          reason: "Message send failed",
+        },
+      };
+      // A report that is not signed changes nothing.
+      expect((await deliver(app, report, { secret: "not the secret" })).status).toBe(401);
+      expect((await textActions(app.metis, sender(payload)))[0]?.undeliveredAt).toBeNull();
+
+      const failed = await deliver(app, report);
+      expect(failed.status).toBe(200);
+      expect(await failed.json()).toEqual({ status: "ignored" });
+      const [after] = await textActions(app.metis, sender(payload));
+      // It did go out, and the record still says so. That it did not arrive is beside it.
+      expect(after?.status).toBe("sent");
+      expect(after?.undeliveredAt).not.toBeNull();
+    } finally {
+      warned.mockRestore();
+    }
+  });
+});

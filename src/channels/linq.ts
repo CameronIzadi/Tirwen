@@ -386,7 +386,7 @@ const MediaUrl = z.url();
 
 /** Why a message.failed is called out: see ignoredFailure. */
 export const LINQ_FAILED_REASON =
-  "message.failed: Linq could not deliver a text it had accepted, and nothing here acts on that yet";
+  "message.failed: Linq could not deliver a text it had accepted. The text is marked as not delivered";
 
 /**
  * Turns a verified, parsed webhook payload into the router's message.received event. Call

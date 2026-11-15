@@ -989,6 +989,12 @@ export function decideBooking(input: {
   herPhone: string | undefined;
   now: Date;
   earlier: EarlierBooking;
+  /** The provider took the options text and later reported that it did not reach her. */
+  textUndelivered: boolean;
+  /** She has sent another message since the one that started this run. */
+  sheWroteLater: boolean;
+  /** Another time from the same list is being booked, is booked, or may be. */
+  listTaken: boolean;
 }): Decision {
   if (!mayStartOutsideActions(input.trust)) {
     return deny("only her own message can start a booking");
@@ -1058,6 +1064,13 @@ export function decideBooking(input: {
   if (typeof input.herPhone !== "string" || !/^\+[1-9]\d{6,14}$/.test(input.herPhone)) {
     return deny("she has no verified phone number to give the business");
   }
+  // A pick does not outlive a later message of hers. A queue can run her messages out of
+  // order, and "1" must not book after "no, do not book anything" has already arrived.
+  if (input.sheWroteLater !== false) {
+    return deny(
+      "she has sent a newer message since this one, so this one can no longer pick a time. Her newest message decides",
+    );
+  }
   if (input.earlier === "already_booked") {
     return deny("she already has this time booked");
   }
@@ -1067,6 +1080,14 @@ export function decideBooking(input: {
   if (input.earlier === "unknown_this_event") {
     return deny(
       "an earlier booking at this business could not be confirmed. It is not tried again. She has been told",
+    );
+  }
+  // The times on one list are alternatives. While one of them is being booked, or is
+  // booked, or may be, the others are not booked too. This stands before the tap that
+  // an unconfirmed booking allows, so that no page is offered that could not be used.
+  if (input.listTaken !== false) {
+    return deny(
+      "a time from that list is being booked, has been, or may have been. Look for open times again if she wants another",
     );
   }
   if (input.earlier === "unknown_recently") {
@@ -1083,6 +1104,15 @@ export function decideBooking(input: {
     return {
       decision: "needs_approval",
       reason: "this time has a cancellation fee, so it needs her approval",
+    };
+  }
+  // A text the provider says it could not deliver may never have shown her these times.
+  // Her words cannot pick from a list she may not have seen. A page that names the time can.
+  if (input.textUndelivered !== false) {
+    return {
+      decision: "needs_approval",
+      reason:
+        "the text that showed her these times was reported as not delivered, so booking one needs her approval",
     };
   }
   // The offer must be on the list her answer is read against, once, and as the same time

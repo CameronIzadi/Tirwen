@@ -1,4 +1,4 @@
-import { and, eq, gt, gte, inArray, isNull, lt } from "drizzle-orm";
+import { and, eq, gt, gte, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { allowMessageToCustomer, type Grant, OFFER_LIFE_MS } from "../agent/policy.js";
 import { cleanClientName } from "../booking/clean.js";
 import type { BookingDesk } from "../booking/desk.js";
@@ -11,7 +11,9 @@ import type { Db, Tx } from "../db/client.js";
 import {
   customerPhone,
   ensureCustomerConversation,
+  listIsTaken,
   lockCustomer,
+  sheWroteAfter,
   untoldBookingResults,
 } from "../db/queries.js";
 import {
@@ -26,6 +28,7 @@ import {
   customerCards,
   messages,
   offers,
+  runs,
   sensitiveDetails,
 } from "../db/schema.js";
 import { customerScope, type Scope, systemRun } from "../db/scope.js";
@@ -298,6 +301,35 @@ export class Outbox {
   }
 
   /**
+   * Records that a text the provider had taken did not reach her, by the reference the
+   * provider gave when it took it. The action is not rewritten: it went out, once, and
+   * stays "sent". What changes is what may rest on it. Times that text showed can be
+   * booked only with her tap, and a booking result it carried counts as not told again,
+   * so the usual path sends it once more. Says whether a text of ours had that reference.
+   *
+   * A reference is one provider's own, so the text is found by both: only an action whose
+   * stored outgoing message carries this provider's name with this reference is marked.
+   */
+  async markUndelivered(provider: string, providerRef: string): Promise<boolean> {
+    const marked = await systemRun(this.deps.db, (tx) =>
+      tx
+        .update(actions)
+        .set({ undeliveredAt: this.deps.clock.now() })
+        .where(
+          and(
+            eq(actions.kind, "message.send"),
+            eq(actions.status, "sent"),
+            eq(actions.providerRef, providerRef),
+            isNull(actions.undeliveredAt),
+            sql`exists (select 1 from ${messages} where ${messages.customerId} = ${actions.customerId} and ${messages.direction} = 'out' and ${messages.externalId} = ${`${provider}:${providerRef}`})`,
+          ),
+        )
+        .returning({ id: actions.id }),
+    );
+    return marked.length > 0;
+  }
+
+  /**
    * Sends her the result of a booking again, in the words code stored for it, if no text
    * about that booking is recorded as sent. One recorded text per `occasion`, so the same
    * occasion never sends twice. She must not stay booked and untold because one text
@@ -307,7 +339,7 @@ export class Outbox {
     scope: Scope,
     bookingActionId: string,
     occasion: string,
-  ): Promise<NoticeOutcome> {
+  ): Promise<NoticeOutcome | "unconfirmed_before"> {
     const text = await scope.run(async (tx) => {
       await lockCustomer(tx, scope.customerId);
       const [untold] = await untoldBookingResults(tx, bookingActionId);
@@ -327,12 +359,17 @@ export class Outbox {
         status: "approved",
         grant: allowMessageToCustomer(`the result of booking ${bookingActionId}, sent again`),
       });
-      return created ? action : undefined;
+      return { action, created };
     });
     if (!text) {
       return "skipped";
     }
-    const result = await this.dispatch(scope, text.id);
+    if (!text.created) {
+      // An earlier try at this same occasion wrote it down. It is not sent again. If
+      // nobody could confirm that try, the caller needs to know: she may have it.
+      return text.action.status === "unknown" ? "unconfirmed_before" : "skipped";
+    }
+    const result = await this.dispatch(scope, text.action.id);
     return result.status;
   }
 
@@ -636,6 +673,32 @@ export class Outbox {
           .limit(1);
         if (!offer || offer.retiredAt || offer.expiresAt <= this.deps.clock.now()) {
           throw new DefiniteFailure("that time is no longer on offer");
+        }
+        // From here to the end of this step her transactions take turns, so the next
+        // three things are decided once: whether she has written again, whether the list
+        // is free, and, by writing the appointment down below, that it now is not.
+        await lockCustomer(tx, action.customerId);
+        // A booking approved by her words, and not by her tap, is not sent once she has
+        // written again: the message it rests on is no longer her last word.
+        const [tapped] = await tx
+          .select({ id: approvals.id })
+          .from(approvals)
+          .where(and(eq(approvals.actionId, action.id), isNotNull(approvals.usedAt)))
+          .limit(1);
+        if (!tapped && action.runId) {
+          const [run] = await tx
+            .select({ eventId: runs.eventId })
+            .from(runs)
+            .where(eq(runs.id, action.runId))
+            .limit(1);
+          if (run && (await sheWroteAfter(tx, run.eventId))) {
+            throw new DefiniteFailure("she wrote again before this could be sent");
+          }
+        }
+        // The times on one list are alternatives. This is where one of them takes the
+        // list: before the business is reached, not after it has answered.
+        if (await listIsTaken(tx, payload.offerId)) {
+          throw new DefiniteFailure("another time from the same list is being booked");
         }
         const [business] = await tx
           .select()
