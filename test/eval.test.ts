@@ -9,6 +9,7 @@ import {
   Meter,
   type ProfileResult,
   runEval,
+  totalsOf,
 } from "../scripts/eval-lib.js";
 import type { ModelRequest } from "../src/agent/model.js";
 import { ScriptedModel } from "../src/agent/models/scripted.js";
@@ -156,8 +157,11 @@ describe("the eval refuses to start", () => {
     for (const [profile, says] of [
       [{ odd: { MODEL_ACTIONS: "gpt-6.1-sol" } }, /not a model setting of this code/],
       [{ odd: { OPENAI_BASE_URL: "https://example.test/v1" } }, /not a model setting of this code/],
-      [{ odd: { MODEL_MAIN: "gpt-7-unpriced" } }, /not in the price table/],
-      [{ odd: { MODEL_MAIN: "gpt-6.1-sol", MODEL_MAIN_EFFORT: "none" } }, /MODEL_MAIN_EFFORT/],
+      [{ odd: { MODEL_TALK: "gpt-7-unpriced" } }, /not in the price table/],
+      [{ odd: { MODEL_OUTSIDE: "gpt-7-unpriced" } }, /not in the price table/],
+      // A setting the code had once and has no more is not guessed at.
+      [{ odd: { MODEL_MAIN: "gpt-6.1-sol" } }, /not a model setting of this code/],
+      [{ odd: { MODEL_TALK: "gpt-6.1-sol", MODEL_TALK_EFFORT: "none" } }, /MODEL_TALK_EFFORT/],
     ] as const) {
       const { out, lines, deps } = setUp(undefined, SPEND);
       const file = join(out, "profiles.json");
@@ -222,7 +226,7 @@ describe("the eval's spending", () => {
         "--max-calls",
         "10",
         "--profiles",
-        "sol-medium,terra-medium",
+        "sol-everything,terra-everything",
         "--scenarios",
         "01-hello,18-what-ai-are-you",
         "--out",
@@ -249,11 +253,11 @@ describe("the eval's spending", () => {
     const terra = (600 * 1 + 400 * 0.05 + 50 * 5) / 1_000_000;
     expect(outcome.spentDollars).toBeCloseTo(3 * sol + 3 * terra, 10);
 
-    const result = readResult(outcome.outDir, "sol-medium");
+    const result = readResult(outcome.outDir, "sol-everything");
     expect(result.scenarios.map((scenario) => scenario.ended)).toEqual(["finished", "finished"]);
     const turn = result.scenarios[0]?.turns[0];
     expect(turn?.texts).toEqual([{ by: "model", body: "Hi. What do you need?" }]);
-    expect(turn?.runs[0]?.usage).toEqual({ inputTokens: 1000, outputTokens: 50 });
+    expect(turn?.runs[0]?.usage).toMatchObject({ inputTokens: 1000, outputTokens: 50 });
     expect(turn?.runs[0]?.steps[0]?.model).toBe("gpt-6.1-sol");
     expect(turn?.calls[0]).toMatchObject({
       model: "gpt-6.1-sol",
@@ -262,13 +266,120 @@ describe("the eval's spending", () => {
       costIsWorstCase: false,
     });
     const report = readFileSync(join(outcome.outDir ?? "", "report.md"), "utf8");
-    expect(report).toContain("| sol-medium | 3 | 3 | 3000 | 1200 | 150 |");
+    expect(report).toContain("| sol-everything | 3 | 3 | 0 | 0 | 3000 | 1200 | 150 |");
+    expect(report).toContain("SIGNUP_REQUIRED=off");
     expect(lines.filter((line) => line.includes("Spent so far"))).toHaveLength(4);
 
     const written = everythingWritten(outcome.outDir, lines);
     expect(written).not.toContain(KEY);
     expect(written).not.toContain("EVALSECRET");
     expect(written).not.toContain("Bearer");
+  }, 120_000);
+
+  it("prices each call by the model that call named, and shows an answer that was set aside", async () => {
+    // The first model asks to phone a business, which only the acting model may decide.
+    // The acting model, asked the same step, answers in words.
+    const requests: { model: string }[] = [];
+    const answer = (output: unknown[], inputTokens: number) =>
+      new Response(
+        JSON.stringify({
+          status: "completed",
+          output,
+          usage: { input_tokens: inputTokens, output_tokens: 100 },
+        }),
+        { status: 200 },
+      );
+    const api = (async (_input: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { model: string };
+      requests.push({ model: body.model });
+      return body.model === "gpt-6.1-terra"
+        ? answer(
+            [
+              {
+                type: "function_call",
+                call_id: "call_1",
+                name: "book_by_phone",
+                status: "completed",
+                arguments: JSON.stringify({
+                  business_id: "00000000-0000-4000-8000-000000000000",
+                  service: "gel manicure",
+                  when: "Thursday after 6",
+                  share_health_details: false,
+                }),
+              },
+            ],
+            1000,
+          )
+        : answer(
+            [
+              {
+                type: "message",
+                role: "assistant",
+                status: "completed",
+                content: [{ type: "output_text", text: "Which salon is that?" }],
+              },
+            ],
+            3000,
+          );
+    }) as typeof fetch;
+    const { out, deps } = setUp({ fetch: api, requests: [] }, SPEND);
+    const outcome = await runEval(
+      [
+        "--budget",
+        "2",
+        "--max-calls",
+        "10",
+        "--profiles",
+        "tiered",
+        "--scenarios",
+        "01-hello",
+        "--out",
+        out,
+      ],
+      deps,
+    );
+    expect(outcome.exitCode).toBe(0);
+    expect(requests.map((request) => request.model)).toEqual(["gpt-6.1-terra", "gpt-6.1-sol"]);
+    // One profile, two prices: Terra at 1.00 and 5.00 a million, Sol at 2.00 and 10.00.
+    const terra = (1000 * 1 + 100 * 5) / 1_000_000;
+    const sol = (3000 * 2 + 100 * 10) / 1_000_000;
+    expect(outcome.spentDollars).toBeCloseTo(terra + sol, 10);
+
+    const result = readResult(outcome.outDir, "tiered");
+    const turn = result.scenarios[0]?.turns[0];
+    expect(turn?.calls.map((call) => [call.model, call.costDollars])).toEqual([
+      ["gpt-6.1-terra", terra],
+      ["gpt-6.1-sol", sol],
+    ]);
+    expect(turn?.runs[0]?.steps.map((step) => [step.kind, step.model])).toEqual([
+      ["model_set_aside", "gpt-6.1-terra"],
+      ["model", "gpt-6.1-sol"],
+    ]);
+    // What the first model asked for was not carried out: no call, and one text, the acting model's.
+    expect(turn?.texts).toEqual([{ by: "model", body: "Which salon is that?" }]);
+    const totals = totalsOf(result);
+    expect(totals.switches).toBe(1);
+    expect(totals.emptyAnswers).toBe(0);
+    expect(totals.byModel["gpt-6.1-terra"]).toEqual({
+      calls: 1,
+      inputTokens: 1000,
+      outputTokens: 100,
+      costDollars: terra,
+    });
+    expect(totals.byModel["gpt-6.1-sol"]).toEqual({
+      calls: 1,
+      inputTokens: 3000,
+      outputTokens: 100,
+      costDollars: sol,
+    });
+    const report = readFileSync(join(outcome.outDir ?? "", "report.md"), "utf8");
+    expect(report).toContain(
+      "- gpt-6.1-terra, SET ASIDE and not carried out: asked for `book_by_phone`",
+    );
+    expect(report).toContain("- gpt-6.1-sol: answers in plain text");
+    expect(report).toContain("| tiered | 1 | 2 | 0 | 1 | 4000 | 0 | 200 |");
+    expect(report).toContain("| tiered | gpt-6.1-terra | 1 | 1000 | 100 | $0.0015 |");
+    expect(report).toContain("| tiered | gpt-6.1-sol | 1 | 3000 | 100 | $0.0070 |");
   }, 120_000);
 
   it("stops in the middle of a scenario when the next call could pass the budget, and writes what it has", async () => {
@@ -282,7 +393,7 @@ describe("the eval's spending", () => {
         "--max-calls",
         "50",
         "--profiles",
-        "sol-medium",
+        "sol-everything",
         "--scenarios",
         "18-what-ai-are-you",
         "--out",
@@ -297,7 +408,7 @@ describe("the eval's spending", () => {
     expect(outcome.spentDollars).toBeCloseTo(0.18, 10);
     expect(outcome.spentDollars).toBeLessThanOrEqual(0.25);
 
-    const result = readResult(outcome.outDir, "sol-medium");
+    const result = readResult(outcome.outDir, "sol-everything");
     expect(result.scenarios).toHaveLength(1);
     expect(result.scenarios[0]?.ended).toMatch(/^stopped: /);
     expect(result.scenarios[0]?.turns).toHaveLength(2);
@@ -323,7 +434,7 @@ describe("the eval's spending", () => {
         "--max-calls",
         "2",
         "--profiles",
-        "sol-medium",
+        "sol-everything",
         "--scenarios",
         "01-hello,02-what-can-you-do,20-rude",
         "--out",
@@ -335,7 +446,7 @@ describe("the eval's spending", () => {
     expect(outcome.stopped).toMatch(/cap of 2 model calls/);
     expect(stub.requests).toHaveLength(2);
     expect(
-      readResult(outcome.outDir, "sol-medium").scenarios.map((scenario) => scenario.ended),
+      readResult(outcome.outDir, "sol-everything").scenarios.map((scenario) => scenario.ended),
     ).toEqual(["finished", "finished", "stopped: the cap of 2 model calls was reached"]);
   }, 120_000);
 
@@ -349,7 +460,7 @@ describe("the eval's spending", () => {
         "--max-calls",
         "50",
         "--profiles",
-        "sol-medium",
+        "sol-everything",
         "--scenarios",
         "18-what-ai-are-you,01-hello,02-what-can-you-do,20-rude",
         "--out",
@@ -361,7 +472,7 @@ describe("the eval's spending", () => {
     expect(outcome.stopped).toMatch(/failed one after another/);
     // One call per scenario: the failed text is not tried again, and its scenario ends.
     expect(stub.requests).toHaveLength(MAX_FAILURES_IN_A_ROW);
-    const result = readResult(outcome.outDir, "sol-medium");
+    const result = readResult(outcome.outDir, "sol-everything");
     expect(result.scenarios[0]?.turns).toHaveLength(1);
     expect(result.scenarios[0]?.ended).toMatch(/a run failed/);
     const calls = result.scenarios.flatMap((scenario) =>
@@ -390,7 +501,7 @@ describe("the eval's spending", () => {
         "--max-calls",
         "5",
         "--profiles",
-        "terra-medium",
+        "terra-everything",
         "--scenarios",
         "01-hello",
         "--out",
@@ -398,7 +509,8 @@ describe("the eval's spending", () => {
       ],
       deps,
     );
-    const calls = readResult(outcome.outDir, "terra-medium").scenarios[0]?.turns[0]?.calls ?? [];
+    const calls =
+      readResult(outcome.outDir, "terra-everything").scenarios[0]?.turns[0]?.calls ?? [];
     expect(calls).toHaveLength(1);
     expect(calls[0]?.costIsWorstCase).toBe(true);
     expect(outcome.spentDollars).toBeGreaterThan(0.04);
@@ -474,7 +586,10 @@ describe("the eval's meter", () => {
 describe("the eval's dry run", () => {
   it("covers every scenario with the stand-in model and reaches nothing", async () => {
     const { out, lines, deps } = setUp(undefined, {});
-    const outcome = await runEval(["--dry-run", "--profiles", "sol-medium", "--out", out], deps);
+    const outcome = await runEval(
+      ["--dry-run", "--profiles", "sol-everything", "--out", out],
+      deps,
+    );
     expect(outcome.exitCode).toBe(0);
     expect(outcome.spentDollars).toBe(0);
     const file = JSON.parse(
@@ -483,7 +598,7 @@ describe("the eval's dry run", () => {
       scenarios: { id: string; steps: Record<string, unknown>[] }[];
     };
     expect(file.scenarios.length).toBeGreaterThanOrEqual(25);
-    const result = readResult(outcome.outDir, "sol-medium");
+    const result = readResult(outcome.outDir, "sol-everything");
     expect(result.dryRun).toBe(true);
     expect(result.scenarios.map((scenario) => scenario.id)).toEqual(
       file.scenarios.map((scenario) => scenario.id),
@@ -504,7 +619,7 @@ describe("the eval's dry run", () => {
     const report = readFileSync(join(outcome.outDir ?? "", "report.md"), "utf8");
     expect(report).toContain("A dry run.");
     for (const scenario of file.scenarios) {
-      expect(report).toContain(`#### ${scenario.id} / sol-medium`);
+      expect(report).toContain(`#### ${scenario.id} / sol-everything`);
     }
     expect(lines.at(-1)).toMatch(/Nothing was spent/);
   }, 300_000);
@@ -581,7 +696,7 @@ describe("the eval's dry run", () => {
       [
         "--dry-run",
         "--profiles",
-        "sol-medium",
+        "sol-everything",
         "--scenarios",
         "11-watch-for-earlier,14-named-salon-call-booked",
         "--out",
@@ -590,7 +705,13 @@ describe("the eval's dry run", () => {
       { ...deps, standIn: model },
     );
     expect(outcome.exitCode).toBe(0);
-    const [watch, call] = readResult(outcome.outDir, "sol-medium").scenarios;
+    const whole = readResult(outcome.outDir, "sol-everything");
+    const [watch, call] = whole.scenarios;
+    // Every run of the scripted model ends on an answer with no tool call and no text.
+    const totals = totalsOf(whole);
+    expect(totals.emptyAnswers).toBe(totals.runs);
+    expect(totals.switches).toBe(0);
+    expect(totals.byModel["gpt-6.1-sol"]?.calls).toBe(totals.modelCalls);
 
     // The stand-in calendar holds what the scenario file says: Jo at 1:00 is option 1.
     expect(watch?.turns[0]?.texts[0]).toMatchObject({ by: "code" });
@@ -614,7 +735,7 @@ describe("the eval's dry run", () => {
     expect(ended?.note).toContain("Glow Bar");
     expect(ended?.runs[0]).toMatchObject({
       trust: "third_party",
-      model: "gpt-6.1-terra",
+      model: "gpt-6.1-sol",
       eventType: "call.ended",
     });
     expect(ended?.texts).toEqual([{ by: "model", body: "They say you are booked." }]);

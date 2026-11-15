@@ -5,7 +5,7 @@
 //
 // Usage:
 //   npm run eval -- --dry-run
-//   EVAL_ALLOW_SPEND=yes npm run eval -- --budget 3 --max-calls 400 --profiles sol-medium,terra-medium
+//   EVAL_ALLOW_SPEND=yes npm run eval -- --budget 4 --max-calls 600 --profiles sol-everything,terra-everything,tiered
 
 import { fileURLToPath } from "node:url";
 import { runEntryPoint } from "../src/config.js";

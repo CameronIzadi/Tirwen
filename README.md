@@ -423,16 +423,16 @@ On 14 November 2026 this was run with inngest-cli 1.53.0: both functions registe
 
 ## Comparing model settings (`npm run eval`)
 
-Nothing else here measures how a model handles a real conversation with Metis's tools. `npm run eval` does: it sends the made-up conversations in `scripts/eval-scenarios.json` through the whole app, once for each profile in `scripts/eval-profiles.json`, and writes down what happened so that a person can read the profiles side by side. A profile is a named set of the model settings (`MODEL_MAIN`, `MODEL_MAIN_EFFORT` and the rest). A profile that sets anything else, or a setting this code does not have, is refused.
+Nothing else here measures how a model handles a real conversation with Metis's tools. `npm run eval` does: it sends the made-up conversations in `scripts/eval-scenarios.json` through the whole app, once for each profile in `scripts/eval-profiles.json`, and writes down what happened so that a person can read the profiles side by side. A profile is a named set of the model settings (`MODEL_TALK`, `MODEL_ACT`, `MODEL_OUTSIDE`, their efforts and the rest). The three in the file are `sol-everything`, `terra-everything` and `tiered` (her text starts on Terra and Sol decides anything that acts), all at medium effort, with `MODEL_OUTSIDE` on Sol in each so that only her texts differ. A profile that sets anything else, or a setting this code does not have, is refused.
 
-Each scenario and profile gets an app of its own, built as the demo's is: an in-memory database and stand-in texting, voice, booking and place search. Only the model is real. The clock starts at the time the scenario file gives, so "Saturday" is the same day in every run, and the stand-in calendar and place list hold what that file says. Between her texts a scenario can end a phone call with a given report, open a time in the stand-in calendar, and move the clock on and run housekeeping. Nothing scores the answers: each scenario carries a note on what good looks like, for the reader.
+Each scenario and profile gets an app of its own, built as the demo's is: an in-memory database and stand-in texting, voice, booking and place search. Only the model is real. Sign-up is switched off for that app (`SIGNUP_REQUIRED=off`), as the test helpers do, so each scenario's customer is made by her first text. The report's header says so. The clock starts at the time the scenario file gives, so "Saturday" is the same day in every run, and the stand-in calendar and place list hold what that file says. Between her texts a scenario can end a phone call with a given report, open a time in the stand-in calendar, and move the clock on and run housekeeping. Nothing scores the answers: each scenario carries a note on what good looks like, for the reader.
 
 ```
 npm run eval -- --dry-run
-EVAL_ALLOW_SPEND=yes npm run eval -- --budget 3 --max-calls 400 --profiles sol-medium,terra-medium
+EVAL_ALLOW_SPEND=yes npm run eval -- --budget 4 --max-calls 600 --profiles sol-everything,terra-everything,tiered
 ```
 
-In PowerShell, set the flag for the one command with `$env:EVAL_ALLOW_SPEND = "yes"` and remove it afterwards with `Remove-Item Env:EVAL_ALLOW_SPEND`. Other options: `--scenarios` (ids, separated by commas), `--out`, `--profiles-file`, `--scenarios-file` and `--env-file`. Results go to a new folder for each run under `eval-results/` beside the repository, never inside it: one JSON file per profile with every text, tool call, tool result, token count and time, and `report.md` with the conversations and a table of totals.
+In PowerShell, set the flag for the one command with `$env:EVAL_ALLOW_SPEND = "yes"` and remove it afterwards with `Remove-Item Env:EVAL_ALLOW_SPEND`. Other options: `--scenarios` (ids, separated by commas), `--out`, `--profiles-file`, `--scenarios-file` and `--env-file`. Results go to a new folder for each run under `eval-results/` beside the repository, never inside it: one JSON file per profile with every text, tool call, tool result, token count and time, and `report.md` with the conversations and tables of totals. The report names the model behind each answer, marks an answer that was set aside as not carried out, and counts the switches, the calls that only ended a run, and the tokens and cost of each model.
 
 **What it costs.** A dry run costs nothing: the model is the scripted stand-in, so it shows that the tool works and says nothing about the scenarios. A real run is the one thing in this repository that spends money, and it is guarded:
 
@@ -442,7 +442,7 @@ In PowerShell, set the flag for the one command with `$env:EVAL_ALLOW_SPEND = "y
 - A failed run of an event is not tried again: that scenario ends for that profile.
 - When it stops it writes what it has, says why, and ends with exit code 3.
 
-A request to the model is about 22,000 characters with the tools' descriptions, roughly 5,500 input tokens, before any history. The dry run's stand-in made 192 calls over the 27 scenarios and two profiles. A real model will make a different number, and nobody has run this for real yet, so there is no measured cost.
+A request to the model is about 22,000 characters with the tools' descriptions, roughly 5,500 input tokens, before any history. The dry run's stand-in made 289 calls over the 27 scenarios and three profiles. A real model makes a different number. The one real run so far, on 15 November 2026 with the two profiles of that day (one model for all of her texts, before the model tiers), made 238 calls and cost $1.01. The three profiles here have not been run for real.
 
 **What the results hold.** Made-up conversations and the model's answers to them. Nothing of a customer's: no customer's database is opened, and the texts, names and phone numbers are invented. A real run does send those made-up conversations, and the app's instructions and tool descriptions, to OpenAI.
 

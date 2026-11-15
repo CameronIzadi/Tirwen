@@ -1,10 +1,26 @@
 {
-  "sol-medium": {
-    "MODEL_MAIN": "gpt-6.1-sol",
-    "MODEL_MAIN_EFFORT": "medium"
+  "sol-everything": {
+    "MODEL_TALK": "gpt-6.1-sol",
+    "MODEL_TALK_EFFORT": "medium",
+    "MODEL_ACT": "gpt-6.1-sol",
+    "MODEL_ACT_EFFORT": "medium",
+    "MODEL_OUTSIDE": "gpt-6.1-sol",
+    "MODEL_OUTSIDE_EFFORT": "medium"
   },
-  "terra-medium": {
-    "MODEL_MAIN": "gpt-6.1-terra",
-    "MODEL_MAIN_EFFORT": "medium"
+  "terra-everything": {
+    "MODEL_TALK": "gpt-6.1-terra",
+    "MODEL_TALK_EFFORT": "medium",
+    "MODEL_ACT": "gpt-6.1-terra",
+    "MODEL_ACT_EFFORT": "medium",
+    "MODEL_OUTSIDE": "gpt-6.1-sol",
+    "MODEL_OUTSIDE_EFFORT": "medium"
+  },
+  "tiered": {
+    "MODEL_TALK": "gpt-6.1-terra",
+    "MODEL_TALK_EFFORT": "medium",
+    "MODEL_ACT": "gpt-6.1-sol",
+    "MODEL_ACT_EFFORT": "medium",
+    "MODEL_OUTSIDE": "gpt-6.1-sol",
+    "MODEL_OUTSIDE_EFFORT": "medium"
   }
 }

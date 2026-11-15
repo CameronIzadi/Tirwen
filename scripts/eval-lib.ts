@@ -21,7 +21,7 @@ import {
   SettingsError,
 } from "../src/config.js";
 import type { Clock } from "../src/core/clock.js";
-import { actions, events, runSteps, runs } from "../src/db/schema.js";
+import { actions, events, type RunUsage, runSteps, runs } from "../src/db/schema.js";
 
 /**
  * List prices in dollars per million tokens, as the lead gave them on 2026-11-15. A model
@@ -371,10 +371,13 @@ export function readProfiles(json: unknown, wanted: readonly string[] | undefine
 export function profileConfig(profile: Profile, apiKey: string | undefined): Config {
   const config = loadConfig({
     METIS_ENV: "development",
+    // One customer per scenario, made by her first text, as the test helpers do it. With
+    // sign-up required, the app's default, that first text would be turned away.
+    SIGNUP_REQUIRED: "off",
     ...profile.settings,
     ...(apiKey === undefined ? {} : { OPENAI_API_KEY: apiKey }),
   } as NodeJS.ProcessEnv);
-  for (const model of [config.MODEL_MAIN, config.MODEL_ROUTINE]) {
+  for (const model of [config.MODEL_TALK, config.MODEL_ACT, config.MODEL_OUTSIDE]) {
     if (!Object.hasOwn(PRICES, model)) {
       throw new EvalRefused(
         `profile ${profile.name} names a model that is not in the price table. It holds: ${Object.keys(PRICES).join(", ")}`,
@@ -504,7 +507,11 @@ class EvalClock implements Clock {
 }
 
 export interface StepRecord {
-  kind: "model" | "tool_result";
+  /**
+   * "model_set_aside" is an answer of the first model that asked for a tool that acts.
+   * None of it was carried out: the step was asked again of the acting model.
+   */
+  kind: "model" | "model_set_aside" | "tool_result";
   /** The model that gave this answer. Null on a tool result. */
   model: string | null;
   text?: string | null;
@@ -519,7 +526,7 @@ export interface RunRecord {
   trust: string;
   outcome: string | null;
   modelCalls: number;
-  usage: Record<string, number> | null;
+  usage: RunUsage | null;
   steps: StepRecord[];
 }
 
@@ -786,14 +793,14 @@ export async function runScenario(input: {
           const kept: StepRecord[] = [];
           for (const row of steps) {
             const content = row.content as Record<string, unknown>;
-            if (row.kind === "model") {
+            if (row.kind === "model" || row.kind === "model_set_aside") {
               // The request that got this answer names the model that really gave it. The
               // run's own record names one model for the whole run, which a setup that
               // changes model part-way would not fit.
               const call = calls[answered];
               answered += 1;
               kept.push({
-                kind: "model",
+                kind: row.kind,
                 model:
                   typeof content.model === "string" ? content.model : (call?.model ?? run.model),
                 text: typeof content.text === "string" ? content.text : null,
@@ -818,7 +825,7 @@ export async function runScenario(input: {
             model: run.model,
             trust: run.trust,
             outcome: run.outcome,
-            modelCalls: kept.filter((step) => step.kind === "model").length,
+            modelCalls: kept.filter((step) => step.kind !== "tool_result").length,
             usage: run.usage,
             steps: kept,
           });
@@ -891,6 +898,19 @@ export interface Totals {
   worstCaseCalls: number;
   medianRunMs: number | null;
   slowestRunMs: number | null;
+  /** Answers of the first model that were set aside, each for one move to the acting model. */
+  switches: number;
+  /** Model calls whose answer held no tool call and no text: calls that only ended a run. */
+  emptyAnswers: number;
+  /**
+   * For each model that answered: tokens as the app stored them under usage.byModel, and
+   * calls and cost from the meter, which prices each request by the model it named. A dry
+   * run has no meter, so its calls are counted from the steps and cost nothing.
+   */
+  byModel: Record<
+    string,
+    { calls: number; inputTokens: number; outputTokens: number; costDollars: number }
+  >;
 }
 
 export function totalsOf(result: ProfileResult): Totals {
@@ -908,7 +928,36 @@ export function totalsOf(result: ProfileResult): Totals {
       : times.length % 2 === 1
         ? (times[middle] ?? 0)
         : Math.round(((times[middle - 1] ?? 0) + (times[middle] ?? 0)) / 2);
+  const steps = allRuns.flatMap((run) => run.steps);
+  const byModel: Totals["byModel"] = Object.create(null) as Totals["byModel"];
+  const of = (model: string) => {
+    byModel[model] ??= { calls: 0, inputTokens: 0, outputTokens: 0, costDollars: 0 };
+    return byModel[model];
+  };
+  for (const run of allRuns) {
+    for (const [model, counts] of Object.entries(run.usage?.byModel ?? {})) {
+      of(model).inputTokens += counts.inputTokens;
+      of(model).outputTokens += counts.outputTokens;
+    }
+  }
+  if (result.dryRun) {
+    for (const step of steps) {
+      if (step.kind !== "tool_result" && step.model) {
+        of(step.model).calls += 1;
+      }
+    }
+  } else {
+    for (const call of calls) {
+      of(call.model).calls += 1;
+      of(call.model).costDollars += call.costDollars;
+    }
+  }
   return {
+    switches: steps.filter((step) => step.kind === "model_set_aside").length,
+    emptyAnswers: steps.filter(
+      (step) => step.kind === "model" && (step.toolCalls ?? []).length === 0 && !step.text?.trim(),
+    ).length,
+    byModel,
     runs: allRuns.length,
     // A call that failed left no step behind, so in a real run the meter's count is the
     // true one. A dry run has no meter.
@@ -963,7 +1012,7 @@ function stepWords(step: Step): string {
 export function renderReport(results: readonly ProfileResult[], heading: string[]): string {
   const lines: string[] = ["# Eval report", "", ...heading, ""];
   lines.push(
-    "These are made-up conversations sent through the app with stand-in texting, voice, booking and place search. Nothing here is a customer's.",
+    "These are made-up conversations sent through the app with stand-in texting, voice, booking and place search. Nothing here is a customer's. Sign-up is switched off for the eval's app (SIGNUP_REQUIRED=off, where the app's default is on), so that each scenario's customer is made by her first text.",
     "",
     "## Profiles",
     "",
@@ -977,18 +1026,34 @@ export function renderReport(results: readonly ProfileResult[], heading: string[
   }
   lines.push("", "## Totals", "");
   lines.push(
-    "| Profile | Runs | Model calls | Input tokens | Cached input | Output tokens | Cost at list | Median run | Slowest run |",
-    "|---|---|---|---|---|---|---|---|---|",
+    "| Profile | Runs | Model calls | Calls that only ended a run | Switches | Input tokens | Cached input | Output tokens | Cost at list | Median run | Slowest run |",
+    "|---|---|---|---|---|---|---|---|---|---|---|",
   );
   for (const result of results) {
     const totals = totalsOf(result);
     lines.push(
-      `| ${result.profile} | ${totals.runs} | ${totals.modelCalls} | ${totals.inputTokens} | ${totals.cachedInputTokens ?? "n/a"} | ${totals.outputTokens} | ${dollars(totals.costDollars)}${totals.worstCaseCalls > 0 ? ` (${totals.worstCaseCalls} calls counted at their worst case)` : ""} | ${seconds(totals.medianRunMs)} | ${seconds(totals.slowestRunMs)} |`,
+      `| ${result.profile} | ${totals.runs} | ${totals.modelCalls} | ${totals.emptyAnswers} | ${totals.switches} | ${totals.inputTokens} | ${totals.cachedInputTokens ?? "n/a"} | ${totals.outputTokens} | ${dollars(totals.costDollars)}${totals.worstCaseCalls > 0 ? ` (${totals.worstCaseCalls} calls counted at their worst case)` : ""} | ${seconds(totals.medianRunMs)} | ${seconds(totals.slowestRunMs)} |`,
     );
   }
   lines.push(
     "",
-    "Run times are real time for one step of a conversation, from sending it in until its runs finished, for steps that asked the model. Token counts are the ones the app stored on each run. Cached input is from the API's own answers.",
+    "Run times are real time for one step of a conversation, from sending it in until its runs finished, for steps that asked the model. Token counts are the ones the app stored on each run. Cached input is from the API's own answers. A call that only ended a run is one whose answer held no tool call and no text. A switch is an answer of the first model that asked for a tool that acts: it was set aside, not carried out, and the step was asked again of the acting model.",
+    "",
+    "### By model",
+    "",
+    "| Profile | Model | Model calls | Input tokens | Output tokens | Cost at list |",
+    "|---|---|---|---|---|---|",
+  );
+  for (const result of results) {
+    for (const [model, counts] of Object.entries(totalsOf(result).byModel)) {
+      lines.push(
+        `| ${result.profile} | ${model} | ${counts.calls} | ${counts.inputTokens} | ${counts.outputTokens} | ${result.dryRun ? "n/a" : dollars(counts.costDollars)} |`,
+      );
+    }
+  }
+  lines.push(
+    "",
+    "Tokens by model are the app's own counts (usage.byModel on each run). Calls and cost by model are the meter's, which prices each request by the model that request named.",
     "",
     "## Conversations",
   );
@@ -1025,13 +1090,28 @@ export function renderReport(results: readonly ProfileResult[], heading: string[
         const before = lines.length;
         for (const run of turn.runs) {
           for (const step of run.steps) {
-            if (step.kind === "model") {
-              for (const call of step.toolCalls ?? []) {
-                if (call.name !== "reply_to_customer") {
-                  lines.push(
-                    `- ${step.model}: calls ${code(call.name)} ${code(clip(call.arguments, 500))}`,
-                  );
-                }
+            if (step.kind === "model_set_aside") {
+              const asked = (step.toolCalls ?? [])
+                .map((call) => `${code(call.name)} ${code(clip(call.arguments, 500))}`)
+                .join(", ");
+              lines.push(
+                `- ${step.model}, SET ASIDE and not carried out: asked for ${asked || "nothing"}${step.text ? `, and wrote ${code(clip(step.text, 300))}` : ""}. The step was asked again of the acting model.`,
+              );
+            } else if (step.kind === "model") {
+              const asked = step.toolCalls ?? [];
+              for (const call of asked) {
+                lines.push(
+                  call.name === "reply_to_customer"
+                    ? `- ${step.model}: writes a reply`
+                    : `- ${step.model}: calls ${code(call.name)} ${code(clip(call.arguments, 500))}`,
+                );
+              }
+              if (asked.length === 0) {
+                lines.push(
+                  step.text?.trim()
+                    ? `- ${step.model}: answers in plain text`
+                    : `- ${step.model}: ends the run (no tool call, no text)`,
+                );
               }
             } else if (step.toolName !== "reply_to_customer") {
               lines.push(
