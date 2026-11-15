@@ -653,6 +653,29 @@ describe("model effort and output cap", () => {
     }
   });
 
+  it("refuses a model name with a control character, a space or anything outside visible ASCII", () => {
+    // A NUL got through start and then failed the first text: the database cannot hold
+    // it in runs.model. The others would fail at the provider, or hide in a log.
+    const bad = [
+      `bad${String.fromCharCode(0)}model`,
+      "gpt-6.1-sol\n",
+      "gpt-6.1\tsol",
+      "gpt 6.1 sol",
+      `gpt${String.fromCharCode(0x7f)}`,
+      `gpt-${String.fromCharCode(0xe9)}`,
+      `gpt-${String.fromCharCode(0xd83d)}`,
+    ];
+    for (const name of ["MODEL_TALK", "MODEL_ACT", "MODEL_OUTSIDE"]) {
+      for (const value of bad) {
+        const said = whatItSays(() => loadConfig(env({ [name]: value })));
+        expect(said).toContain(`these settings are not valid: ${name}`);
+      }
+      expect(loadConfig(env({ [name]: "org/some_model:v2.1-preview" }))[name as "MODEL_TALK"]).toBe(
+        "org/some_model:v2.1-preview",
+      );
+    }
+  });
+
   it("refuses an empty model name", () => {
     for (const name of ["MODEL_TALK", "MODEL_ACT", "MODEL_OUTSIDE"]) {
       expect(whatItSays(() => loadConfig(env({ [name]: "" })))).toContain(
@@ -716,11 +739,11 @@ describe("the .env file", () => {
   it("fills in what the environment does not have", () => {
     const path = settingsFile(
       "present.env",
-      ["# a comment", "PORT=4100", 'MODEL_TALK="quoted value"', "", "QUEUE=inline"].join("\n"),
+      ["# a comment", "PORT=4100", 'PGLITE_DATA_DIR="quoted value"', "", "QUEUE=inline"].join("\n"),
     );
     const target = env({});
     expect(loadEnvFile(path, target)).toBe("loaded");
-    expect(target).toEqual({ PORT: "4100", MODEL_TALK: "quoted value", QUEUE: "inline" });
+    expect(target).toEqual({ PORT: "4100", PGLITE_DATA_DIR: "quoted value", QUEUE: "inline" });
     expect(loadConfig(target).PORT).toBe(4100);
   });
 

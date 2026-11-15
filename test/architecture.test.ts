@@ -5,7 +5,15 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { mustBeActing, toolMarks } from "../src/agent/tools.js";
+import { z } from "zod";
+import {
+  executeTool,
+  mustBeActing,
+  propose,
+  type ToolContext,
+  type ToolDef,
+  toolMarks,
+} from "../src/agent/tools.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 
@@ -159,6 +167,56 @@ describe("boundaries in the code", () => {
     expect(declared.filter((tool) => tool.proposes).length).toBeGreaterThanOrEqual(5);
     expect(declared.find((tool) => tool.name === "book_offer")?.proposes).toBe(true);
     expect(declared.find((tool) => tool.name === "find_open_times")?.proposes).toBe(false);
+  });
+
+  it("refuses an unmarked tool whose handler reaches propose through a helper", async () => {
+    // The scope stands in for the database: `propose` opens its deciding transaction
+    // through it, so a call to it means the guard let the tool through.
+    let opened = 0;
+    const ctx = {
+      trust: "customer",
+      toolErrors: [] as string[],
+      clock: { now: () => new Date() },
+      scope: {
+        customerId: "none",
+        run: async () => {
+          opened += 1;
+          throw new Error("reached the deciding transaction");
+        },
+      },
+    } as unknown as ToolContext;
+    const helper = (inner: ToolContext) =>
+      propose(inner, {
+        kind: "call.place",
+        key: "test",
+        load: async () => {
+          throw new Error("loaded a subject");
+        },
+      });
+    const through = (acts: boolean): ToolDef<Record<string, never>> => ({
+      name: acts ? "marked_helper_tool" : "unmarked_helper_tool",
+      description: "test",
+      args: z.strictObject({}),
+      trust: ["customer"],
+      ...(acts ? { acts: true as const } : {}),
+      run: async (inner) => ({ proposal: await helper(inner) }),
+    });
+    const registry = [through(true), through(false)];
+
+    // A marked tool first, on the same context: the mark must not carry over to the next call.
+    expect(await executeTool(ctx, "marked_helper_tool", "{}", registry)).toEqual({
+      ok: false,
+      error: "the tool failed. Do not try it again in this run.",
+    });
+    expect(opened).toBe(1);
+    expect(ctx.toolErrors.at(-1)).toContain("reached the deciding transaction");
+
+    expect(await executeTool(ctx, "unmarked_helper_tool", "{}", registry)).toEqual({
+      ok: false,
+      error: "the tool failed. Do not try it again in this run.",
+    });
+    expect(opened).toBe(1);
+    expect(ctx.toolErrors.at(-1)).toContain("not marked as acting");
   });
 
   it("refuses to propose an action from a tool that is not marked as acting", () => {

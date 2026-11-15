@@ -697,7 +697,7 @@ const NOTHING_BEFORE: EarlierActions = { state: "none", waiting: [], askedThisEv
  * down. Transactions for one customer take turns, so two requests that arrive together
  * cannot both find nothing and both go ahead.
  */
-async function propose(
+export async function propose(
   ctx: ToolContext,
   input: {
     kind: "call.place" | "payment.make" | "booking.make" | "booking.cancel";
@@ -2023,8 +2023,11 @@ export async function executeTool(
   ctx: ToolContext,
   name: string,
   rawArguments: string,
+  // Only a test passes this, to put a tool of its own through the same checks.
+  // biome-ignore lint/suspicious/noExplicitAny: the registry holds tools with different argument types.
+  tools: readonly ToolDef<any>[] = ALL_TOOLS,
 ): Promise<ToolOutput> {
-  const def = ALL_TOOLS.find((candidate) => candidate.name === name);
+  const def = tools.find((candidate) => candidate.name === name);
   if (!def?.trust.includes(ctx.trust)) {
     return { ok: false, error: `the tool "${name}" is not available in this run` };
   }

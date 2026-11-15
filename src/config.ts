@@ -58,6 +58,13 @@ const RETIRED_MODEL_SETTINGS: Readonly<Record<string, string>> = {
  */
 const headerSafeKey = () => z.string().regex(/^[!-~]+$/);
 
+/**
+ * A model's name is stored on every run, sent to the provider and shown in errors about
+ * efforts. A NUL in one passed start and then failed the first text, because the database
+ * cannot hold it. So a name is visible ASCII with no spaces, like a key.
+ */
+const modelName = () => z.string().regex(/^[!-~]+$/);
+
 const Env = z.object({
   METIS_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().int().positive().default(3000),
@@ -75,7 +82,7 @@ const Env = z.object({
    * The model a run started by her own text begins on: talking, searching, listing and
    * remembering. The cheaper model, because most of her texts need nothing more.
    */
-  MODEL_TALK: z.string().min(1).default("gpt-6.1-terra"),
+  MODEL_TALK: modelName().default("gpt-6.1-terra"),
   MODEL_TALK_EFFORT: z.enum(REASONING_EFFORTS).default("medium"),
   /**
    * The model that decides anything that acts: a booking, a cancellation, a call, a
@@ -83,7 +90,7 @@ const Env = z.object({
    * runModel in src/agent/runner.ts). Set to the same model as MODEL_TALK, a run never
    * moves, and MODEL_ACT_EFFORT is then not used.
    */
-  MODEL_ACT: z.string().min(1).default("gpt-6.1-sol"),
+  MODEL_ACT: modelName().default("gpt-6.1-sol"),
   MODEL_ACT_EFFORT: z.enum(REASONING_EFFORTS).default("medium"),
   /**
    * The model that reads a business's words: today, a call's report. The stronger model on
@@ -91,7 +98,7 @@ const Env = z.object({
    * from an outside agent, without authorisation, in 13.75% of samples, against 1.25% for
    * gpt-6.1-sol, and a call report is exactly such a message.
    */
-  MODEL_OUTSIDE: z.string().min(1).default("gpt-6.1-sol"),
+  MODEL_OUTSIDE: modelName().default("gpt-6.1-sol"),
   MODEL_OUTSIDE_EFFORT: z.enum(REASONING_EFFORTS).default("medium"),
   /**
    * The most tokens one model call may produce. OpenAI counts the model's reasoning tokens

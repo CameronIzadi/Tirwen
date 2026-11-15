@@ -13,6 +13,7 @@ import {
   messages,
   type RunUsage,
   runs,
+  type TokenCounts,
   type Trust,
 } from "../db/schema.js";
 import { ClaimLost, customerScope, type Scope, systemRun } from "../db/scope.js";
@@ -461,7 +462,13 @@ export class Runner {
 
     const transcript: ModelMessage[] = [...context.messages];
     const toolsUsed: string[] = [];
-    const usage: Required<RunUsage> = { inputTokens: 0, outputTokens: 0, byModel: {} };
+    const usage: Required<RunUsage> = {
+      inputTokens: 0,
+      outputTokens: 0,
+      // An object with no prototype, so that every model name is an ordinary key. On a
+      // plain object, writing to "__proto__" changes the prototype and stores nothing.
+      byModel: Object.create(null) as Record<string, TokenCounts>,
+    };
     // Which model answers the next step. It changes at most once, to the acting model.
     let answering: { model: string; effort?: ReasoningEffort | undefined } = {
       model: input.model,
@@ -480,10 +487,7 @@ export class Runner {
         inputTokens: response.usage?.inputTokens ?? 0,
         outputTokens: response.usage?.outputTokens ?? 0,
       };
-      // Object.hasOwn, so that a model named "constructor" is not found on the prototype.
-      const sofar = Object.hasOwn(usage.byModel, answering.model)
-        ? usage.byModel[answering.model]
-        : undefined;
+      const sofar = usage.byModel[answering.model];
       usage.byModel[answering.model] = {
         inputTokens: (sofar?.inputTokens ?? 0) + spent.inputTokens,
         outputTokens: (sofar?.outputTokens ?? 0) + spent.outputTokens,

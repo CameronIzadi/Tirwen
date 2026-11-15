@@ -659,6 +659,7 @@ const SOL = "gpt-6.1-sol";
 const TWO_MODELS = { MODEL_TALK: TERRA, MODEL_ACT: SOL };
 const ASK_HALO =
   "Can you get me a gel mani at Halo Nails this week? Their number is +1 555 010 0199";
+const EARLIER_NOTE = "written by the step before the move";
 const TERRA_TOKENS = { inputTokens: 10, outputTokens: 1 };
 const SOL_TOKENS = { inputTokens: 100, outputTokens: 7 };
 
@@ -687,6 +688,9 @@ function terraThenSol(
       return {
         toolCalls: [
           call("add_business", { name: "Halo Nails", kind: "salon", phone: "+15550100199" }),
+          // A note adds a row every time it is carried out, so a repeat of this earlier
+          // step would show as a second row.
+          call("remember_observation", { content: EARLIER_NOTE }),
         ],
         usage: TERRA_TOKENS,
       };
@@ -706,10 +710,10 @@ function terraThenSol(
 /** Sol places the call, tells her, and ends. */
 function solBooks(request: ModelRequest): ModelResponse {
   const outputs = toolOutputs(request);
-  if (outputs.length === 1) {
+  if (outputs.length === 2) {
     return { toolCalls: [bookHalo(request)] };
   }
-  if (outputs.length === 2) {
+  if (outputs.length === 3) {
     return { toolCalls: [call("reply_to_customer", { text: "On it. Calling Halo Nails now." })] };
   }
   return { toolCalls: [] };
@@ -788,7 +792,9 @@ describe("which model answers", () => {
     expect(everythingTheModelSaw(h.model)).not.toContain("TERRA");
     expect(h.voice.calls).toHaveLength(1);
     const stored = await runsAndSteps(h, phone);
-    expect(stored.observations).toEqual([]);
+    // The one note is the earlier step's, written once: carrying that step out again at
+    // the move would leave two.
+    expect(stored.observations.map((row) => row.content)).toEqual([EARLIER_NOTE]);
 
     // The step before the move was carried out once and is not repeated.
     expect(stored.businesses).toHaveLength(1);
@@ -799,7 +805,9 @@ describe("which model answers", () => {
     expect(run?.model).toBe(SOL);
     // Four steps: the one asked twice counts once.
     expect(run?.steps).toBe(4);
-    expect(run?.outcome).toBe("add_business, book_by_phone, reply_to_customer");
+    expect(run?.outcome).toBe(
+      "add_business, remember_observation, book_by_phone, reply_to_customer",
+    );
     expect(run?.usage).toEqual({
       inputTokens: 320,
       outputTokens: 23,
@@ -820,6 +828,7 @@ describe("which model answers", () => {
       ["context", null],
       ["model", TERRA],
       ["tool_result", "add_business"],
+      ["tool_result", "remember_observation"],
       ["model_set_aside", TERRA],
       ["model", SOL],
       ["tool_result", "book_by_phone"],
@@ -833,7 +842,7 @@ describe("which model answers", () => {
       ((setAside?.content.toolCalls ?? []) as { name: string }[]).map((one) => one.name),
     ).toEqual(["reply_to_customer", "remember_observation", "book_by_phone"]);
     // No result follows it: the next step is the acting model's answer.
-    expect(steps.filter((step) => step.kind === "tool_result")).toHaveLength(3);
+    expect(steps.filter((step) => step.kind === "tool_result")).toHaveLength(4);
   });
 
   it("keeps who answered on a set-aside answer that was too long to store", async () => {
@@ -858,7 +867,7 @@ describe("which model answers", () => {
     const h = harness(database, {
       settings: TWO_MODELS,
       script: terraThenSol((request) =>
-        toolOutputs(request).length === 1
+        toolOutputs(request).length === 2
           ? { toolCalls: [call("reply_to_customer", { text: "Which day suits you?" })] }
           : { toolCalls: [] },
       ),
@@ -879,10 +888,10 @@ describe("which model answers", () => {
       settings: TWO_MODELS,
       script: terraThenSol((request) => {
         const outputs = toolOutputs(request);
-        if (outputs.length === 1) {
+        if (outputs.length === 2) {
           return { toolCalls: [call("remember_observation", { content: "Sol looked first" })] };
         }
-        return outputs.length === 2 ? { toolCalls: [bookHalo(request)] } : { toolCalls: [] };
+        return outputs.length === 3 ? { toolCalls: [bookHalo(request)] } : { toolCalls: [] };
       }),
     });
     const phone = newPhone();
@@ -1003,6 +1012,32 @@ describe("which model answers", () => {
     expect(stored.runs.map((run) => run.model)).toEqual([SOL, "outside-model"]);
     expect(stored.runs[1]?.trust).toBe("third_party");
     expect(stored.steps.filter((step) => step.kind === "model_set_aside")).toHaveLength(1);
+  });
+
+  it("counts tokens under a model whose name is a property every object has", async () => {
+    for (const name of ["__proto__", "constructor", "toString"]) {
+      const h = harness(database, {
+        settings: { MODEL_TALK: name, MODEL_ACT: SOL },
+        script: [
+          {
+            toolCalls: [call("reply_to_customer", { text: "Hello." })],
+            usage: { inputTokens: 10, outputTokens: 3 },
+          },
+          { toolCalls: [], usage: { inputTokens: 5, outputTokens: 1 } },
+        ],
+      });
+      const phone = newPhone();
+      await h.text(phone, "Hello.");
+      const stored = await runsAndSteps(h, phone);
+      const usage = stored.runs[0]?.usage;
+      expect(usage?.inputTokens).toBe(15);
+      expect(usage?.outputTokens).toBe(4);
+      // Read back from the database as an entry of its own, not as the object's prototype.
+      expect(Object.entries(usage?.byModel ?? {})).toEqual([
+        [name, { inputTokens: 15, outputTokens: 4 }],
+      ]);
+      expect(stored.runs[0]?.model).toBe(name);
+    }
   });
 
   it("treats a failure of the acting model as a failed try of the event, with nothing sent", async () => {
