@@ -1,6 +1,6 @@
 # Architecture
 
-This note explains how one event travels through Metis, what each part is responsible for, and what is still a stand-in. It describes the code as it stands on 14 November 2026, after the provider work and direct booking were added. `docs/booking.md` is the contract direct booking was built to.
+This note explains how one event travels through Metis, what each part is responsible for, and what is still a stand-in. It describes the code as it stands on 15 November 2026, after the provider work, direct booking and her bookings were added. `docs/booking.md` holds the contracts direct booking and her bookings were built to.
 
 ## One event, start to finish
 
@@ -67,6 +67,25 @@ A booking is an action in the same record. `propose` and `carryOut` in `src/agen
 
 `connected_businesses` is the one table that is not a customer's. It has no customer id and is the same for every run. The run role may read it and nothing else: it has no right to write, and row security is on with a policy for reading alone, so a write is refused twice over. `test/architecture.test.ts` keeps a short list of shared tables and fails if a write is ever granted on one. `Directory` (`src/booking/directory.ts`) writes it as the owner role and is not reachable from a tool. Platform credentials are sealed by the vault when a business is connected and opened by the desk at the moment of each request.
 
+## Her bookings
+
+Added on 15 November 2026. The second half of `docs/booking.md` is the contract, and the code is in `src/her-bookings/`.
+
+**Her list** is read from three places (`loadHerList` in `src/her-bookings/list.ts`): `appointments` that are booked or not confirmed and still ahead, her own entries that are confirmed and still ahead, and calls that ended as booked in the last 30 days and have no entry of hers standing in for them. A phone booking has no time, because its time exists only in the call's report, which is outside content. `her_bookings` hands a run the list, and with `send_to_her` code writes the text (`src/her-bookings/wording.ts`) and sends it as one of the run's three texts.
+
+**Her own entries** (`own_entries`). A tool writes the entry as `pending` and, in the same transaction, the text that reads it back, with the entry's id in the text's payload. The outbox's step that stores the sent message and marks the text sent also calls `applyEntryReadBack`, which is the only place an entry becomes `confirmed`, `replaced` or `removed`. A text that fails or cannot be confirmed leaves her list as it was. A correction is a new row that names the one it replaces. The run role may update an entry's status and the three columns that record its progress, and nothing else.
+
+**A cancellation** is an action of kind `booking.cancel`. `cancel_booking` goes through the same `propose` and `carryOut` as a call and a booking. `decideCancel` refuses unless the appointment stands (hers, booked, ahead, with the platform's reference, and no other cancellation of it going out or unknown), sends a fee to her tap, and otherwise allows it only when `readHerCancel` picks the same appointment from the message that started the run. The outbox's `cancelBooking` checks the appointment again under her lock, refuses a cancellation approved by her words once she has written again, and asks the platform through `BookingDesk.cancel`. The step that marks the action sent marks the appointment `cancelled` and records the result text. An unknown outcome marks the appointment `cancel_unknown`, and a clear failure leaves it booked. The result text carries the action's id, so it is counted, remembered and sent again by the same code as a booking's result.
+
+**A move.** `find_open_times` with `moving_appointment_id` writes the options text with a first line that names the booking being moved, and stores that booking's id on the text's action (`options.moves`). `bookingSubject` finds it there when she picks, wraps the decision in `decideMove`, and copies the old appointment into the booking's payload (`moves`). `makeBooking` refuses unless the old booking still stands, and in the step that marks the new appointment booked it records the release, a `booking.cancel` action with `forMove`, approved by `allowReleaseForMove`, in place of the "Booked." text. `dispatch` sends the release straight after, and `sweepApproved` does if a crash comes in between. Whatever becomes of the release, the text it writes is the one text about the move, and it carries the booking action's id.
+
+| How a move ends                                            | What she holds                                                 | What she is told                                                                                                    |
+| ---------------------------------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| The new time is refused, fails or cannot be confirmed      | The old time, and after an unknown outcome perhaps the new one | The booking's own notice, with a sentence that her present booking has not been cancelled                           |
+| The new time is booked and the old one released            | The new time                                                   | "Moved.", with the new time and the old one named as cancelled                                                      |
+| The new time is booked and the release fails               | Both                                                           | That the new time is booked, that the old one could not be cancelled, and to cancel it with the business            |
+| The new time is booked and the release cannot be confirmed | The new time, and perhaps the old one                          | That the new time is booked, that the old one's cancellation could not be confirmed, and to check with the business |
+
 ## What happened before
 
 Before a call or a payment is recorded, `earlierActions` (`src/agent/tools.ts`) looks at what already exists for the same place. Two entries in her list count as one place if they share a number or a name. An earlier call also counts if it went to this business's number, whatever name or number is on file for it today.
@@ -93,11 +112,11 @@ All of this, the policy decision and the write happen in one transaction (`propo
 
 ## Trust levels
 
-| Started by                                  | Trust         | Tools offered                                              |
-| ------------------------------------------- | ------------- | ---------------------------------------------------------- |
-| Her own text                                | `customer`    | All of them                                                |
-| A call result, later an email or a web page | `third_party` | `reply_to_customer`, `remember_observation`, `create_task` |
-| A timer                                     | `system`      | The same three                                             |
+| Started by                                  | Trust         | Tools offered                                                              |
+| ------------------------------------------- | ------------- | -------------------------------------------------------------------------- |
+| Her own text                                | `customer`    | All of them                                                                |
+| A call result, later an email or a web page | `third_party` | `reply_to_customer`, `remember_observation`, `create_task`, `her_bookings` |
+| A timer                                     | `system`      | The same four                                                              |
 
 A run that reads someone else's words can tell her about them and take notes. It cannot call, book or pay, whatever those words say. This is enforced twice: the tools are not offered, and `executeTool` refuses a tool the run was not offered.
 
@@ -114,19 +133,20 @@ Every link between two tables is paired with the customer id, so a row cannot po
 
 Housekeeping (`Metis.housekeeping` in `src/app.ts`) runs every minute and calls the three recoveries below.
 
-| If the process dies                                               | What is left                                                      | What recovers it                                                                                                                                                |
-| ----------------------------------------------------------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| After storing an event, before queueing it                        | An event in `received`                                            | `Router.requeueStale` queues it again after 5 minutes                                                                                                           |
-| During a run                                                      | An event in `processing`                                          | The same, once the run's hold has not been renewed for 10 minutes. Every action keeps its key, so the second run finds the first record and sends nothing twice |
-| When a run fails                                                  | An event in `failed`                                              | The queue's retry, or `requeueStale`. After three attempts the event is dropped and she gets a fixed text, written down in the same transaction that drops it   |
-| After claiming an action, before the provider answered            | An action in `sending`                                            | `Outbox.sweepStuck` marks it `unknown` after 10 minutes and tells her. It is not sent again                                                                     |
-| After the provider answered, before the result was saved          | An action in `sending` that did go out                            | The same sweep. She is told it could not be confirmed, which is true                                                                                            |
-| After marking an outcome                                          | The notice to her, written in the same transaction, in `approved` | `Outbox.sweepApproved` sends it                                                                                                                                 |
-| After making an approval link, before its text was sent           | The text, written in the same transaction, in `approved`          | `sweepApproved` sends it                                                                                                                                        |
-| After her tap, before the release was queued                      | An action in `approved`                                           | A second tap, or `sweepApproved` after 2 minutes                                                                                                                |
-| For hours, with an approved action never sent                     | An action in `approved` for more than 6 hours                     | `Outbox.dispatch` refuses it whoever tries: a late queue, a retry or housekeeping. It is marked `failed` and she is told                                        |
-| After an approval text was written, when its send is then refused | The text in `failed`                                              | The same step ends that text's link, wherever the send was tried, and withdraws the request unless she holds another live link for it                           |
-| After a call was placed, before its row was updated               | A call row written before the call, in `queued`                   | The result is matched by our call id whenever it arrives                                                                                                        |
+| If the process dies                                                      | What is left                                                                        | What recovers it                                                                                                                                                |
+| ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| After storing an event, before queueing it                               | An event in `received`                                                              | `Router.requeueStale` queues it again after 5 minutes                                                                                                           |
+| During a run                                                             | An event in `processing`                                                            | The same, once the run's hold has not been renewed for 10 minutes. Every action keeps its key, so the second run finds the first record and sends nothing twice |
+| When a run fails                                                         | An event in `failed`                                                                | The queue's retry, or `requeueStale`. After three attempts the event is dropped and she gets a fixed text, written down in the same transaction that drops it   |
+| After claiming an action, before the provider answered                   | An action in `sending`                                                              | `Outbox.sweepStuck` marks it `unknown` after 10 minutes and tells her. It is not sent again                                                                     |
+| After the provider answered, before the result was saved                 | An action in `sending` that did go out                                              | The same sweep. She is told it could not be confirmed, which is true                                                                                            |
+| After marking an outcome                                                 | The notice to her, written in the same transaction, in `approved`                   | `Outbox.sweepApproved` sends it                                                                                                                                 |
+| After making an approval link, before its text was sent                  | The text, written in the same transaction, in `approved`                            | `sweepApproved` sends it                                                                                                                                        |
+| After her tap, before the release was queued                             | An action in `approved`                                                             | A second tap, or `sweepApproved` after 2 minutes                                                                                                                |
+| For hours, with an approved action never sent                            | An action in `approved` for more than 6 hours                                       | `Outbox.dispatch` refuses it whoever tries: a late queue, a retry or housekeeping. It is marked `failed` and she is told                                        |
+| After an approval text was written, when its send is then refused        | The text in `failed`                                                                | The same step ends that text's link, wherever the send was tried, and withdraws the request unless she holds another live link for it                           |
+| After the new time of a move was booked, before the old one was released | The release, written in the same transaction as the booking's result, in `approved` | `sweepApproved` sends it, and the one text about the move follows                                                                                               |
+| After a call was placed, before its row was updated                      | A call row written before the call, in `queued`                                     | The result is matched by our call id whenever it arrives                                                                                                        |
 
 ## What is a stand-in
 
@@ -221,5 +241,11 @@ It was run on the local dev server on 14 November 2026. What that showed:
 - **One of her own businesses is taken for a connected one when exactly one connected business has the same name.**
 - **A look asks at most ten connected businesses, in name order.** There is no notion of where she is yet.
 - **Her name goes to the business cleaned the way a platform's names are,** and cut to 80 characters.
+- **An entry of her own counts once its read-back is recorded as sent.** She is not asked to say yes first. The time is the model's reading of her words, and the read-back is where a wrong one is caught.
+- **A phone booking's line quotes the call's report,** cleaned and marked as the business's, and stays for 30 days.
+- **A short fixed set of whole messages cancels without a tap.** The reader compares her whole message with messages code wrote out for each booking. Everything else costs her a tap.
+- **A cancellation whose outcome is unknown is not tried again,** even with her tap. A call or a booking in that state may be repeated with a tap. A second cancellation of a booking that is already gone would be refused by the platform and reported to her as a failure.
+- **A move is a booking and then a cancellation.** She can hold both times for a moment, and for good if the release fails. The other order could leave her with neither.
+- **The lines of her list are not numbered,** because nothing reads a number against them.
 - **Her first text creates her account**, with the number treated as verified because the provider delivered from it.
 - **A message's id is stored with its provider's name,** so two providers that hand out the same id do not collide.
