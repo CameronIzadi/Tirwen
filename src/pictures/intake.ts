@@ -108,7 +108,7 @@ export class PictureIntake {
 
   /**
    * Finishes what `take` began, once the router has said whether the text was taken.
-   * Not taken (a repeat, a sender who was turned away, a failure): the pictures are
+   * Not taken (a repeat, or a sender who was turned away): the pictures are
    * deleted, in the same request. Taken: the texting provider is asked to delete its own
    * copies, which changes nothing here if it fails. Never throws.
    */

@@ -1105,6 +1105,7 @@ describe("tools offered by kind of run", () => {
       "find_places",
       "find_products",
       "her_bookings",
+      "make_pictures",
       "propose_payment",
       "remember_observation",
       "remove_own_entry",

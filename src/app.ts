@@ -15,13 +15,17 @@ import type { Adapters } from "./channels/types.js";
 import { type Config, SettingsError } from "./config.js";
 import { type Clock, systemClock } from "./core/clock.js";
 import { createDatabase, type Database, type Db } from "./db/client.js";
+import { customerScope } from "./db/scope.js";
 import { Router } from "./events/router.js";
 import { createHttpApp } from "./http/app.js";
+import { BackgroundWork } from "./pictures/background.js";
 import { DiskBlobs, MemoryBlobs, SealedBlobs } from "./pictures/blobs.js";
 import { R2Blobs } from "./pictures/blobs-r2.js";
 import { PictureIntake } from "./pictures/intake.js";
 import { PictureKeeper } from "./pictures/keeper.js";
-import type { BlobStore } from "./pictures/types.js";
+import { FakeImageMaker } from "./pictures/maker-fake.js";
+import { OpenAIImageMaker } from "./pictures/maker-openai.js";
+import type { BlobStore, ImageMaker } from "./pictures/types.js";
 import { PlaceDesk } from "./places/desk.js";
 import { FakePlaces } from "./places/fake.js";
 import { GooglePlaces } from "./places/google.js";
@@ -62,6 +66,10 @@ export interface Overrides {
   blobs?: BlobStore;
   /** Builds the picture intake although Linq is not connected. For tests. */
   pictureIntake?: boolean;
+  /** Who makes pictures, in place of the one the settings name. */
+  imageMaker?: ImageMaker;
+  /** "manual" holds the making of pictures until the test calls pictureWork.drain(). */
+  pictureWorkMode?: "immediate" | "manual";
 }
 
 export interface Metis {
@@ -91,6 +99,10 @@ export interface Metis {
   blobs: BlobStore | undefined;
   /** Takes the photos of an incoming text. Undefined unless Linq is connected or a test asked. */
   pictureIntake: PictureIntake | undefined;
+  /** The stand-in image maker, when PICTURE_MAKER names it. Never in production. */
+  fakeImageMaker: FakeImageMaker | undefined;
+  /** The pictures being made after the runs that asked for them have ended. */
+  pictureWork: BackgroundWork;
   /**
    * Recovers what a crash left half done: actions stuck mid-send, actions approved but
    * never sent, and events that never finished. Safe to run at any time, and often.
@@ -278,7 +290,41 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
         })
       : undefined;
 
-  const outbox = new Outbox({ db, adapters, booking, vault, clock, ...(blobs ? { blobs } : {}) });
+  // Who makes pictures for her (docs/pictures.md). The setting decides, and nothing else:
+  // a server that holds an OpenAI key for the language model still makes no paid picture
+  // unless PICTURE_MAKER says "openai". loadConfig refuses "openai" without the key and
+  // the stand-in in production.
+  const fakeImageMaker =
+    !overrides.imageMaker && config.PICTURE_MAKER === "stand-in" ? new FakeImageMaker() : undefined;
+  const imageMaker: ImageMaker | undefined =
+    overrides.imageMaker ??
+    fakeImageMaker ??
+    (config.PICTURE_MAKER === "openai" && config.OPENAI_API_KEY
+      ? new OpenAIImageMaker({
+          apiKey: config.OPENAI_API_KEY,
+          baseUrl: config.OPENAI_BASE_URL,
+          model: config.PICTURE_MODEL,
+          timeoutMs: config.PICTURE_MAKE_TIMEOUT_SECONDS * 1000,
+          ...(overrides.fetch ? { fetch: overrides.fetch } : {}),
+        })
+      : undefined);
+  if (imageMaker && !imageMaker.sizes.includes(config.PICTURE_SIZE)) {
+    throw new SettingsError("PICTURE_SIZE is not a size the image maker takes");
+  }
+  const pictureWork = new BackgroundWork(overrides.pictureWorkMode ?? "immediate");
+
+  const outbox = new Outbox({
+    db,
+    adapters,
+    booking,
+    vault,
+    clock,
+    ...(blobs ? { blobs } : {}),
+    imageMaker,
+    pictureKeepDays: config.PICTURE_KEEP_DAYS,
+    pictureMakeTimeoutMs: config.PICTURE_MAKE_TIMEOUT_SECONDS * 1000,
+    picturesAtOnce: config.PICTURES_AT_ONCE,
+  });
   const approvals = new Approvals({
     db,
     clock,
@@ -301,6 +347,21 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     timerSettings,
     pictures,
     picturesShown: { max: config.PICTURES_SHOWN_MAX, hours: config.PICTURES_SHOWN_HOURS },
+    // Only where there is a maker and somewhere to keep what it makes.
+    pictureMaking:
+      imageMaker && blobs
+        ? {
+            perRequestMax: config.PICTURES_PER_REQUEST_MAX,
+            perDayMax: config.PICTURES_PER_DAY_MAX,
+            perMonthMax: config.PICTURES_PER_MONTH_MAX,
+            size: config.PICTURE_SIZE,
+            quality: config.PICTURE_QUALITY,
+            // A scope with no event behind it, as housekeeping's is: the run that asked
+            // has ended by the time most of this work is done.
+            start: (customerId, actionId) =>
+              pictureWork.start(() => outbox.dispatch(customerScope(db, customerId), actionId)),
+          }
+        : undefined,
     clock,
   });
 
@@ -408,6 +469,8 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     pictures,
     blobs,
     pictureIntake,
+    fakeImageMaker,
+    pictureWork,
     housekeeping,
     timerSweep,
     migrate: () => database.migrate(),

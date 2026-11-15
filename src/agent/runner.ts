@@ -11,6 +11,7 @@ import { ClaimLost, customerScope, type Scope, systemRun } from "../db/scope.js"
 import { MAX_ATTEMPTS, STALE_CLAIM_MINUTES } from "../events/router.js";
 import { ApprovalGranted, CallEnded, MessageReceived, TimerFired } from "../events/types.js";
 import type { MessageMedia, PictureKeeper } from "../pictures/keeper.js";
+import type { PictureMakeSettings } from "../pictures/types.js";
 import type { PlaceDesk } from "../places/desk.js";
 import type { ProductDesk } from "../products/desk.js";
 import { safeErrorText } from "../secrets/redact.js";
@@ -52,6 +53,13 @@ export interface RunnerDeps {
   pictures?: PictureKeeper | undefined;
   /** How many of her recent pictures a run of her own is shown, and from how far back. */
   picturesShown?: { max: number; hours: number } | undefined;
+  /**
+   * The limits on making pictures, and the way to start making a recorded request in the
+   * background. Left out, no image maker is wired and the tool says so.
+   */
+  pictureMaking?:
+    | (PictureMakeSettings & { start(customerId: string, actionId: string): void })
+    | undefined;
   clock: Clock;
   /** The most model turns one event may take. */
   maxSteps?: number;
@@ -419,6 +427,7 @@ export class Runner {
     const trace = new Trace(scope, run.id, clock, started.keepTrace);
 
     const tools = toolsFor(input.trust);
+    const making = this.deps.pictureMaking;
     const toolContext: ToolContext = {
       scope,
       trust: input.trust,
@@ -442,6 +451,10 @@ export class Runner {
       toolErrors: [],
       timerSettings: this.deps.timerSettings,
       pictureKeeper: this.deps.pictures,
+      // Whose pictures are started is fixed here, by code. The tool names only the action.
+      pictureMaking: making
+        ? { ...making, start: (actionId) => making.start(scope.customerId, actionId) }
+        : undefined,
     };
     // A booking result she was never told goes out first, in its stored words, before the
     // model is asked anything. The context is built after it, so it shows what is true now.

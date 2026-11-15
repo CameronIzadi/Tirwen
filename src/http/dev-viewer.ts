@@ -36,7 +36,7 @@ const LABEL_TOOLS: [RunLabel, readonly string[]][] = [
       "call_place",
     ],
   ],
-  ["shopping", ["propose_payment", "find_products", "show_products"]],
+  ["shopping", ["propose_payment", "find_products", "show_products", "make_pictures"]],
   [
     "tracking",
     [

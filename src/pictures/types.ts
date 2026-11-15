@@ -99,3 +99,24 @@ export interface ImageMaker {
    */
   make(request: MakeRequest, idempotencyKey: string): Promise<MadePicture>;
 }
+
+/** The settings a request for pictures is held to and made with. */
+export interface PictureMakeSettings {
+  /** The most pictures one request may ask for. */
+  perRequestMax: number;
+  /** The most pictures planned for her in any 24 hours, and in any 30 days. */
+  perDayMax: number;
+  perMonthMax: number;
+  /** What every picture of a request is asked for in. */
+  size: string;
+  quality: "low" | "medium" | "high";
+}
+
+/** What the tool that asks for pictures is given. It exists only where a maker is wired. */
+export interface PictureMaking extends PictureMakeSettings {
+  /**
+   * Starts the making of one recorded request, in the background, and returns at once.
+   * It takes the action's id and nothing else: whose it is was fixed by code.
+   */
+  start(actionId: string): void;
+}

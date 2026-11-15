@@ -65,6 +65,7 @@ import { herBookingTools } from "../her-bookings/tools.js";
 import { cancelSummary, moveOptionsText, moveSummary } from "../her-bookings/wording.js";
 import type { PictureKeeper } from "../pictures/keeper.js";
 import { pictureTools } from "../pictures/tools.js";
+import type { PictureMaking } from "../pictures/types.js";
 import type { PlaceDesk } from "../places/desk.js";
 import { placeTools } from "../places/tools.js";
 import type { ProductDesk } from "../products/desk.js";
@@ -150,6 +151,8 @@ export interface ToolContext {
   timerSettings?: TimerSettings | undefined;
   /** Keeps and deletes her pictures. Left out where pictures are not kept. */
   pictureKeeper?: PictureKeeper | undefined;
+  /** The limits on making pictures and the way to start the work. Left out, no maker is wired. */
+  pictureMaking?: PictureMaking | undefined;
 }
 
 /** The most replies one run may try to send the customer. Interrupt rarely. */
@@ -2002,7 +2005,8 @@ const ALL_TOOLS: ToolDef<any>[] = [
   }),
   // Showing her things to buy lives in src/products/. Its tools reach nobody but her.
   ...productTools({ recordText, dispatchText, mayText }),
-  // Deleting her kept pictures lives in src/pictures/. It reaches nobody outside.
+  // Her kept pictures live in src/pictures/: deleting them, and asking for new ones to be
+  // made. Policy decides the second in `decidePictures`, and the outbox records and makes.
   ...pictureTools({ tool, HER_WORDS_ONLY, recordText, dispatchText, mayText }),
 ];
 

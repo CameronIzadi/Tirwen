@@ -3,7 +3,9 @@ import {
   type BusinessFacts,
   decideCall,
   decidePayment,
+  decidePictures,
   groundInHerWords,
+  type PictureRequestFacts,
 } from "../src/agent/policy.js";
 
 const now = new Date("2026-11-13T15:00:00.000Z");
@@ -194,5 +196,80 @@ describe("payment policy", () => {
       decidePayment({ ...base, agreements: [standing], earlierPayment: "unknown_recently" })
         .decision,
     ).toBe("needs_approval");
+  });
+});
+
+describe("picture policy", () => {
+  const asked: PictureRequestFacts = {
+    trust: "customer",
+    asked: 7,
+    perRequestMax: 7,
+    perDayMax: 14,
+    perMonthMax: 60,
+    plannedLastDay: 0,
+    plannedLastMonth: 0,
+    earlierUnsettled: false,
+  };
+
+  it("allows a request her own message made, inside her limits, with no tap", () => {
+    const verdict = decidePictures(asked);
+    expect(verdict.decision).toBe("allow");
+    // Exactly at each limit is still inside it.
+    expect(decidePictures({ ...asked, plannedLastDay: 7, plannedLastMonth: 53 }).decision).toBe(
+      "allow",
+    );
+  });
+
+  it("denies a run that her own message did not start", () => {
+    for (const trust of ["third_party", "system"] as const) {
+      expect(decidePictures({ ...asked, trust })).toEqual({
+        decision: "deny",
+        reason: "only her own message can ask for pictures to be made",
+      });
+    }
+  });
+
+  it("denies more pictures than one request may hold, and a request for none", () => {
+    expect(decidePictures({ ...asked, asked: 8 })).toMatchObject({
+      decision: "deny",
+      reason: expect.stringContaining("at most 7 pictures can be made in one request"),
+    });
+    for (const none of [0, -1, 1.5, Number.NaN]) {
+      expect(decidePictures({ ...asked, asked: none }).decision, String(none)).toBe("deny");
+    }
+  });
+
+  it("denies a request that would take her past the limit for 24 hours or for 30 days", () => {
+    expect(decidePictures({ ...asked, plannedLastDay: 8 })).toMatchObject({
+      decision: "deny",
+      reason: expect.stringContaining("14 pictures in 24 hours"),
+    });
+    expect(decidePictures({ ...asked, asked: 1, plannedLastDay: 14 }).decision).toBe("deny");
+    expect(decidePictures({ ...asked, plannedLastMonth: 54 })).toMatchObject({
+      decision: "deny",
+      reason: expect.stringContaining("60 pictures in 30 days"),
+    });
+    expect(decidePictures({ ...asked, asked: 1, plannedLastMonth: 60 }).decision).toBe("deny");
+  });
+
+  it("denies a request while an earlier one has not settled", () => {
+    expect(decidePictures({ ...asked, earlierUnsettled: true })).toMatchObject({
+      decision: "deny",
+      reason: expect.stringContaining("an earlier request for pictures is still being made"),
+    });
+  });
+
+  it("never asks for her tap: a request is allowed or denied", () => {
+    const cases: PictureRequestFacts[] = [
+      asked,
+      { ...asked, asked: 8 },
+      { ...asked, plannedLastDay: 14 },
+      { ...asked, plannedLastMonth: 60 },
+      { ...asked, earlierUnsettled: true },
+      { ...asked, trust: "system" },
+    ];
+    for (const facts of cases) {
+      expect(decidePictures(facts).decision).not.toBe("needs_approval");
+    }
   });
 });

@@ -184,6 +184,10 @@ export function harness(
     placeReadTimeoutMs?: number;
     /** Product catalogues to wire in, in place of the one stand-in. `metis.fakeCatalogue` is then undefined. */
     productProviders?: readonly ProductProvider[];
+    /** Settings on top of the two every test has. */
+    env?: Record<string, string>;
+    /** "manual" holds the making of pictures until the test calls metis.pictureWork.drain(). */
+    pictureWorkMode?: "immediate" | "manual";
   } = {},
 ): Harness {
   const clock = new ManualClock();
@@ -191,8 +195,10 @@ export function harness(
   const config = loadConfig({
     METIS_ENV: "test",
     PUBLIC_BASE_URL: "https://metis.test",
+    ...options.env,
   } as NodeJS.ProcessEnv);
   const metis = createMetis(config, {
+    ...(options.pictureWorkMode ? { pictureWorkMode: options.pictureWorkMode } : {}),
     database,
     model,
     clock,

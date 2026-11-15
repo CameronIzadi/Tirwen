@@ -422,7 +422,7 @@ describe("a text with a photo, through the signed Linq webhook", () => {
     expect(await scope.run((tx) => tx.select().from(pictures))).toHaveLength(1);
   });
 
-  it("leaves no blob behind when the router drops the text or fails", async () => {
+  it("leaves no blob behind when the router drops the text, and leaves the pictures in place when it throws", async () => {
     const app = linqApp(async () => new Response(await jpeg(), { status: 200 }));
     const taken: unknown[] = [];
     const dropped = vi.spyOn(app.metis.router, "ingestExternal").mockImplementation(async (raw) => {
@@ -446,7 +446,14 @@ describe("a text with a photo, through the signed Linq webhook", () => {
     });
     const second = await deliver(app, received(app, [mediaPart()]));
     expect(second.status).toBe(500);
-    expect(app.raw.count("incoming") + app.raw.count("kept")).toBe(0);
+    // The router may have stored the event before it threw, and Linq delivers again: the
+    // stored event must not name pictures that are gone. So they stay, in the incoming
+    // area only, until a run claims them or the hourly sweep clears them.
+    expect(app.raw.count("incoming")).toBe(1);
+    expect(app.raw.count("kept")).toBe(0);
+    app.clock.advanceMinutes(61);
+    expect((await app.metis.housekeeping()).pictures.incoming).toBe(1);
+    expect(app.raw.count("incoming")).toBe(0);
   });
 
   it("holds the count of attachments to what an event may carry", async () => {

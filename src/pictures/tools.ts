@@ -1,14 +1,25 @@
-// The tool for her kept pictures: delete_my_pictures. docs/pictures.md, "How she deletes
-// her photos".
+// The tools for her kept pictures: delete_my_pictures (docs/pictures.md, "How she deletes
+// her photos") and make_pictures ("Making pictures").
+//
+// make_pictures takes labels, descriptions and the ids of her own stored pictures. It
+// takes no address, no bytes, no size and no quality, and it reaches no maker: it records
+// one action with one row a picture, and the outbox makes them in the background.
 //
 // It is built by a factory that src/agent/tools.ts hands its helpers to, so this folder
 // imports only types from there and the two files do not load each other.
 
+import { randomUUID } from "node:crypto";
+import { and, eq, gt, inArray, isNotNull, ne, or } from "drizzle-orm";
 import { z } from "zod";
 import type { ActionRow } from "../actions/outbox.js";
-import type { TextStatus, ToolContext, ToolDef } from "../agent/tools.js";
+import type { PictureMakePayload } from "../actions/payloads.js";
+import { decidePictures } from "../agent/policy.js";
+import type { TextStatus, ToolContext, ToolDef, ToolOutput } from "../agent/tools.js";
+import { cleanLabel } from "../booking/clean.js";
 import type { Tx } from "../db/client.js";
-import type { Trust } from "../db/schema.js";
+import { lockCustomer } from "../db/queries.js";
+import { actions, pictureMakes, pictures, type Trust } from "../db/schema.js";
+import { threadHasOurText } from "../products/store.js";
 
 /** The parts of src/agent/tools.ts this tool is built from. */
 export interface PictureToolKit {
@@ -37,6 +48,69 @@ export function picturesDeletedText(count: number): string {
   }
   const what = count === 1 ? "the 1 picture" : `the ${count} pictures`;
   return `I have deleted ${what} I was keeping for you. Copies may still be in this message thread on your phone.`;
+}
+
+const DAY_MS = 86_400_000;
+/** The longest label a picture may have, after cleaning. */
+const LABEL_MAX = 40;
+
+/** What the model is told when a request was recorded, or is still being made. */
+const BEING_MADE_NOTE =
+  "The pictures are being made in the background, and code will text them to her when they are ready. Tell her in one short reply that they are on the way and will take a few minutes. Never say they are done, and do not call make_pictures again for them.";
+
+/** What the model is told about a request that an earlier try at this event recorded. */
+function describeRequest(action: ActionRow): ToolOutput {
+  if (action.status === "approved" || action.status === "sending") {
+    return { ok: true, status: "being_made", note: BEING_MADE_NOTE };
+  }
+  return {
+    ok: true,
+    status: "settled",
+    note: "That request has already settled, and code has texted her how it went. Do not ask again in this run.",
+  };
+}
+
+/**
+ * How many pictures were planned for her since a time, as her limits count them: every
+ * row except one that failed before the maker was ever asked.
+ */
+async function plannedSince(tx: Tx, since: Date): Promise<number> {
+  const rows = await tx
+    .select({ id: pictureMakes.id })
+    .from(pictureMakes)
+    .where(
+      and(
+        gt(pictureMakes.createdAt, since),
+        or(ne(pictureMakes.status, "failed"), isNotNull(pictureMakes.askedAt)),
+      ),
+    );
+  return rows.length;
+}
+
+/**
+ * The first id that is not a picture she sent herself and still kept, or undefined when
+ * all are. Row security shows only her own rows, so another customer's id finds nothing.
+ */
+async function firstUnusable(
+  tx: Tx,
+  ids: readonly string[],
+  now: Date,
+): Promise<string | undefined> {
+  const rows = await tx
+    .select({
+      id: pictures.id,
+      source: pictures.source,
+      deletedAt: pictures.deletedAt,
+      expiresAt: pictures.expiresAt,
+    })
+    .from(pictures)
+    .where(inArray(pictures.id, [...ids]));
+  return ids.find((id) => {
+    const row = rows.find((candidate) => candidate.id === id);
+    return (
+      row?.source !== "hers" || row.deletedAt !== null || !(row.expiresAt.getTime() > now.getTime())
+    );
+  });
 }
 
 // biome-ignore lint/suspicious/noExplicitAny: the registry holds tools with different argument types.
@@ -106,5 +180,155 @@ export function pictureTools(kit: PictureToolKit): ToolDef<any>[] {
       }
     },
   });
-  return [deleteMyPictures];
+  const makePictures = kit.tool({
+    name: "make_pictures",
+    description:
+      "Ask for pictures of her to be made from photos she sent, such as her outfits for the week. Give one entry a picture: a short label such as the day, a description of the outfit and the scene, and the picture_id of each photo of hers to work from, her own photo first and then the clothes. Use only pictures she sent. Code makes the pictures in the background and texts them to her itself, so tell her they are on the way and never that they are done. It cannot come before your first text in her thread: if it says so, reply to her in words first and then call it again.",
+    // Labels, descriptions and ids of her stored pictures. There is no field for an
+    // address, for bytes, or for a size or quality: those are code's.
+    args: z.strictObject({
+      pictures: z
+        .array(
+          z.strictObject({
+            label: z.string().trim().min(1).max(LABEL_MAX),
+            description: z.string().trim().min(1).max(600),
+            uses: z.array(z.uuid()).min(1).max(4),
+          }),
+        )
+        .min(1)
+        .max(10),
+    }),
+    trust: kit.HER_WORDS_ONLY,
+    async run(ctx, args) {
+      const making = ctx.pictureMaking;
+      if (!making) {
+        return {
+          ok: false,
+          error: "making pictures is not connected. Tell her you cannot make pictures yet.",
+        };
+      }
+      // Every call takes the next key, whether or not it is then refused, so that a second
+      // try at this event gives each call the key its first try had.
+      const key = ctx.nextKey("pictures");
+      const now = ctx.clock.now();
+      const wanted = args.pictures.map((entry, index) => ({
+        id: randomUUID(),
+        position: index + 1,
+        label: cleanLabel(entry.label, LABEL_MAX) || `Picture ${index + 1}`,
+        description: entry.description,
+        uses: [...new Set(entry.uses)],
+      }));
+      const outcome = await ctx.scope.run(
+        async (tx): Promise<{ action: ActionRow; created: boolean } | { refused: ToolOutput }> => {
+          await lockCustomer(tx, ctx.scope.customerId);
+          // A second try at this event: the request is on record, and nothing is added.
+          const earlier = await ctx.outbox.findByKey(tx, key);
+          if (earlier) {
+            return { action: earlier, created: false };
+          }
+          // The text that carries the pictures must never be the first of her thread.
+          if (!(await threadHasOurText(tx, ctx.conversationId))) {
+            return {
+              refused: {
+                ok: false,
+                status: "reply_first",
+                error:
+                  "pictures cannot be the first thing she gets from Metis. Reply to her in words first with reply_to_customer, then call make_pictures again.",
+              },
+            };
+          }
+          const unusable = await firstUnusable(
+            tx,
+            wanted.flatMap((entry) => entry.uses),
+            now,
+          );
+          if (unusable) {
+            return {
+              refused: {
+                ok: false,
+                error: `the picture ${unusable} is not a photo she sent that is still kept, so nothing was made. Use only a picture_id listed under "her_pictures" with "from": "her".`,
+              },
+            };
+          }
+          const unsettled = await tx
+            .select({ id: actions.id })
+            .from(actions)
+            .where(
+              and(
+                eq(actions.kind, "picture.make"),
+                inArray(actions.status, ["approved", "sending"]),
+              ),
+            )
+            .limit(1);
+          const verdict = decidePictures({
+            trust: ctx.trust,
+            asked: wanted.length,
+            perRequestMax: making.perRequestMax,
+            perDayMax: making.perDayMax,
+            perMonthMax: making.perMonthMax,
+            plannedLastDay: await plannedSince(tx, new Date(now.getTime() - DAY_MS)),
+            plannedLastMonth: await plannedSince(tx, new Date(now.getTime() - 30 * DAY_MS)),
+            earlierUnsettled: unsettled.length > 0,
+          });
+          if (verdict.decision !== "allow") {
+            return { refused: { ok: false, error: verdict.reason } };
+          }
+          const payload: PictureMakePayload = {
+            conversationId: ctx.conversationId,
+            makeIds: wanted.map((entry) => entry.id),
+            size: making.size,
+            quality: making.quality,
+          };
+          // One action for the request and one row a picture, in the same step.
+          const recorded = await ctx.outbox.record(tx, {
+            customerId: ctx.scope.customerId,
+            runId: ctx.runId,
+            kind: "picture.make",
+            idempotencyKey: key,
+            payload,
+            status: "approved",
+            grant: verdict.grant,
+          });
+          if (recorded.created) {
+            await tx.insert(pictureMakes).values(
+              wanted.map((entry) => ({
+                id: entry.id,
+                customerId: ctx.scope.customerId,
+                actionId: recorded.action.id,
+                position: entry.position,
+                label: entry.label,
+                description: entry.description,
+                uses: entry.uses,
+                status: "planned" as const,
+                createdAt: now,
+              })),
+            );
+          }
+          return recorded;
+        },
+      );
+      if ("refused" in outcome) {
+        return outcome.refused;
+      }
+      const { action, created } = outcome;
+      if (action.kind !== "picture.make") {
+        return { ok: false, error: "the tool failed. Do not try it again in this run." };
+      }
+      if (action.status === "approved") {
+        // Not awaited: a picture can take minutes. Starting it twice is safe, because an
+        // action is claimed once.
+        making.start(action.id);
+      }
+      if (!created) {
+        return describeRequest(action);
+      }
+      return {
+        ok: true,
+        status: "being_made",
+        pictures: wanted.length,
+        note: BEING_MADE_NOTE,
+      };
+    },
+  });
+  return [deleteMyPictures, makePictures];
 }

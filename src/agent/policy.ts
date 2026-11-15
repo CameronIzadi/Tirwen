@@ -1654,3 +1654,54 @@ export function decidePlaceCall(input: {
   }
   return allow("she picked this place from a list code showed her");
 }
+
+/** What code counted, under her lock, before a request for pictures is recorded. */
+export interface PictureRequestFacts {
+  trust: Trust;
+  /** How many pictures this request asks for. */
+  asked: number;
+  /** The limits, from the settings. */
+  perRequestMax: number;
+  perDayMax: number;
+  perMonthMax: number;
+  /** Pictures already planned for her in the last 24 hours and the last 30 days. */
+  plannedLastDay: number;
+  plannedLastMonth: number;
+  /** True while an earlier request of hers has not settled. */
+  earlierUnsettled: boolean;
+}
+
+/**
+ * A request to make pictures for her. This is the only place a grant for a picture.make
+ * action is made. Her message is the request: no tap is asked. The limits are counted in
+ * pictures planned, so one whose outcome nobody knows counts as made.
+ */
+export function decidePictures(input: PictureRequestFacts): Decision {
+  if (!mayStartOutsideActions(input.trust)) {
+    return deny("only her own message can ask for pictures to be made");
+  }
+  if (!Number.isSafeInteger(input.asked) || input.asked < 1) {
+    return deny("no picture was asked for");
+  }
+  if (input.asked > input.perRequestMax) {
+    return deny(
+      `at most ${input.perRequestMax} pictures can be made in one request. Nothing was made. Ask for fewer`,
+    );
+  }
+  if (input.earlierUnsettled) {
+    return deny(
+      "an earlier request for pictures is still being made. Tell her those are on the way, and do not ask again until they have reached her",
+    );
+  }
+  if (input.plannedLastDay + input.asked > input.perDayMax) {
+    return deny(
+      `that would take her past the limit of ${input.perDayMax} pictures in 24 hours. Nothing was made. Tell her plainly that she has reached the limit for today`,
+    );
+  }
+  if (input.plannedLastMonth + input.asked > input.perMonthMax) {
+    return deny(
+      `that would take her past the limit of ${input.perMonthMax} pictures in 30 days. Nothing was made. Tell her plainly that she has reached the limit for this month`,
+    );
+  }
+  return allow("her own message asked for these pictures, within her limits");
+}

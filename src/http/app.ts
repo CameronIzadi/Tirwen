@@ -191,14 +191,14 @@ export function createHttpApp(deps: HttpDeps): Hono {
           ...(taken && taken.pictures.length > 0 ? { pictures: taken.pictures } : {}),
           ...(notKept > 0 ? { attachmentsNotKept: notKept } : {}),
         };
-        const result = await deps.router.ingestExternal(event).catch(async (error: unknown) => {
-          // Not stored as far as this request knows, so the pictures are not left behind.
-          if (taken) {
-            await deps.pictures?.settle(taken, false);
-          }
-          throw error;
-        });
+        // If the router throws, the pictures stay where they are. It may have stored the
+        // event before it threw, and Linq will deliver again: a stored event must not name
+        // pictures that are gone. If no run claims them, the hourly sweep of the incoming
+        // area clears them.
+        const result = await deps.router.ingestExternal(event);
         if (taken) {
+          // Only a text the router did not take (a repeat, a sender it turned away) has
+          // its pictures deleted here.
           await deps.pictures?.settle(taken, result.status === "accepted");
         }
         console.info(

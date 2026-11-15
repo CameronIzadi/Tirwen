@@ -1,4 +1,5 @@
-import { and, eq, gt, gte, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
+import { createHash, randomUUID } from "node:crypto";
+import { and, asc, eq, gt, gte, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import {
   allowMessageToCustomer,
   allowReleaseForMove,
@@ -34,12 +35,13 @@ import {
   customerCards,
   messages,
   offers,
+  pictureMakes,
   pictures,
   products,
   runs,
   sensitiveDetails,
 } from "../db/schema.js";
-import { customerScope, type Scope, systemRun } from "../db/scope.js";
+import { ClaimLost, customerScope, type Scope, systemRun } from "../db/scope.js";
 import { applyEntryReadBack } from "../her-bookings/entries.js";
 import {
   cancellationsOf,
@@ -54,12 +56,21 @@ import {
   moveHalfDoneText,
   oldTimeKeptSentence,
 } from "../her-bookings/wording.js";
-import type { BlobStore } from "../pictures/types.js";
+import { checkMadePicture } from "../pictures/check.js";
+import { MAKE_ERRORS, picturesMadeText } from "../pictures/make-wording.js";
+import { picturePrompt } from "../pictures/prompt.js";
+import { type BlobStore, type ImageMaker, MakerRefused } from "../pictures/types.js";
 import { markPlacesShown, pickCoversCall, placesStillStand } from "../places/store.js";
 import { markProductsShown, threadHasOurText } from "../products/store.js";
 import { safeErrorText } from "../secrets/redact.js";
 import { insertSecrets, type Vault } from "../secrets/vault.js";
-import { BookingPayload, CallPayload, CancelPayload, MessagePayload } from "./payloads.js";
+import {
+  BookingPayload,
+  CallPayload,
+  CancelPayload,
+  MessagePayload,
+  PictureMakePayload,
+} from "./payloads.js";
 
 export type ActionRow = typeof actions.$inferSelect;
 
@@ -97,6 +108,14 @@ export interface OutboxDeps {
    * out, a text that names a made picture is not sent.
    */
   blobs?: BlobStore;
+  /** Who makes pictures for her. Left out, a request for pictures fails before anyone is asked. */
+  imageMaker?: ImageMaker | undefined;
+  /** How many days a made picture is kept. */
+  pictureKeepDays?: number;
+  /** How long the maker may take over one picture. After it, that picture's outcome is unknown. */
+  pictureMakeTimeoutMs?: number;
+  /** How many pictures of one request are asked of the maker at the same moment. */
+  picturesAtOnce?: number;
 }
 
 /**
@@ -165,6 +184,15 @@ const STALE_APPROVED_MS = 6 * 60 * 60_000;
 const STALE_REASON = "it waited too long to be sent";
 /** How long a provider may take to answer one request. */
 const PROVIDER_TIMEOUT_MS = 60_000;
+/**
+ * How long a whole request for pictures may take, from its start. It is under the ten
+ * minutes after which sweepStuck calls an action stuck, so a request that is still being
+ * made is never taken for one a crash left behind.
+ */
+const PICTURES_DEADLINE_MS = 8 * 60_000;
+const DAY_MS = 86_400_000;
+
+type MakeRow = typeof pictureMakes.$inferSelect;
 
 /** The words about one booking, read from its stored payload. Undefined if it cannot be read. */
 function bookingWords(action: ActionRow): BookingPayload | undefined {
@@ -554,6 +582,22 @@ export class Outbox {
         }
       }
     }
+    if (action.kind === "picture.make") {
+      // The request ended without settling its own rows: it failed before anyone was
+      // asked, or a crash left it part-way. A picture that was being asked for may have
+      // been made, so its outcome is unknown. One never asked for was not. Nothing asks
+      // the maker again, and she gets the one text, with whatever was made before.
+      const now = this.deps.clock.now();
+      await tx
+        .update(pictureMakes)
+        .set({ status: "unknown", error: MAKE_ERRORS.interrupted, settledAt: now })
+        .where(and(eq(pictureMakes.actionId, action.id), eq(pictureMakes.status, "asking")));
+      await tx
+        .update(pictureMakes)
+        .set({ status: "failed", error: MAKE_ERRORS.neverAsked, settledAt: now })
+        .where(and(eq(pictureMakes.actionId, action.id), eq(pictureMakes.status, "planned")));
+      return this.writePicturesText(tx, action);
+    }
     return this.recordNotice(tx, action, outcome, refused);
   }
 
@@ -613,8 +657,371 @@ export class Outbox {
       case "booking.cancel":
         return this.cancelBooking(scope, action);
       case "picture.make":
-        throw new DefiniteFailure("making pictures is not connected yet");
+        return this.makePictures(scope, action);
     }
+  }
+
+  /**
+   * Makes the pictures of one request, each asked of the maker once. It has its own time
+   * limits and does not go through atProvider, whose one minute is far too short.
+   *
+   * Every row is marked "asking" before the maker is reached, and the database lets
+   * nothing lead back from there, so no picture is asked for twice, by this call or by any
+   * later one. When every row has settled the request counts as sent, even if no picture
+   * was made: the rows carry what happened, and the one text for her is built from them.
+   */
+  private async makePictures(scope: Scope, action: ActionRow): Promise<Sent> {
+    const startedAt = this.deps.clock.now().getTime();
+    const prepared = await beforeSending(async () => {
+      const payload = PictureMakePayload.parse(action.payload);
+      const maker = this.deps.imageMaker;
+      const blobs = this.deps.blobs;
+      if (!maker || !blobs) {
+        throw new DefiniteFailure("making pictures is not connected");
+      }
+      if (!maker.sizes.includes(payload.size)) {
+        throw new DefiniteFailure("the image maker does not take the size this request names");
+      }
+      const rows = await scope.run((tx) =>
+        tx
+          .select()
+          .from(pictureMakes)
+          .where(eq(pictureMakes.actionId, action.id))
+          .orderBy(asc(pictureMakes.position)),
+      );
+      if (rows.length === 0) {
+        throw new DefiniteFailure("the pictures of this request are not on record");
+      }
+      return { payload, maker, blobs, rows };
+    });
+    const { payload, maker, blobs } = prepared;
+    const deadline = startedAt + PICTURES_DEADLINE_MS;
+    // The provider is given this so that it can tell one end user from another. It says
+    // nothing about her: it is a hash of an id that means nothing outside this database.
+    const safetyId = createHash("sha256").update(action.customerId).digest("hex");
+
+    const waiting = prepared.rows.filter((row) => row.status === "planned");
+    let stopped: { error: unknown } | undefined;
+    const worker = async () => {
+      while (!stopped) {
+        const row = waiting.shift();
+        if (!row) {
+          return;
+        }
+        try {
+          await this.makeOne(scope, action, row, {
+            payload,
+            maker,
+            blobs,
+            deadline,
+            safetyId,
+          });
+        } catch (error) {
+          // The database failed, or another run took over. The pictures already being
+          // asked for are waited for, nothing new is started, and the request then ends
+          // as any failed send does: its rows are settled and she is told.
+          stopped ??= { error };
+        }
+      }
+    };
+    const atOnce = Math.max(1, Math.min(this.deps.picturesAtOnce ?? 3, 10));
+    await Promise.all(Array.from({ length: atOnce }, worker));
+    if (stopped) {
+      throw stopped.error instanceof ClaimLost
+        ? stopped.error
+        : new Error("a request for pictures could not be carried through");
+    }
+    return {
+      providerRef: maker.name,
+      finalize: (tx) => this.writePicturesText(tx, action),
+    };
+  }
+
+  /** Whether every id is a picture she sent herself and still kept. */
+  private async referencesStand(tx: Tx, ids: readonly string[], now: Date): Promise<boolean> {
+    if (ids.length === 0) {
+      return false;
+    }
+    const rows = await tx
+      .select({
+        id: pictures.id,
+        source: pictures.source,
+        deletedAt: pictures.deletedAt,
+        expiresAt: pictures.expiresAt,
+      })
+      .from(pictures)
+      .where(inArray(pictures.id, [...ids]));
+    return ids.every((id) => {
+      const row = rows.find((candidate) => candidate.id === id);
+      return (
+        row?.source === "hers" && row.deletedAt === null && row.expiresAt.getTime() > now.getTime()
+      );
+    });
+  }
+
+  /**
+   * Writes the outcome of one picture, from the state it must be in, and moves the
+   * action's own clock forward so that housekeeping sees a request that is still working.
+   * False when the row was no longer in that state: housekeeping settled it meanwhile.
+   */
+  private async settleMake(
+    tx: Tx,
+    action: ActionRow,
+    rowId: string,
+    from: "planned" | "asking",
+    to: { status: "made" | "failed" | "unknown"; error?: string; costMicros?: number },
+  ): Promise<boolean> {
+    const now = this.deps.clock.now();
+    const [settled] = await tx
+      .update(pictureMakes)
+      .set({
+        status: to.status,
+        settledAt: now,
+        ...(to.error === undefined ? {} : { error: to.error }),
+        ...(to.costMicros === undefined ? {} : { costMicros: to.costMicros }),
+      })
+      .where(and(eq(pictureMakes.id, rowId), eq(pictureMakes.status, from)))
+      .returning({ id: pictureMakes.id });
+    await tx
+      .update(actions)
+      .set({ updatedAt: now })
+      .where(and(eq(actions.id, action.id), eq(actions.status, "sending")));
+    return settled !== undefined;
+  }
+
+  /** One picture of a request: recorded as asked, asked for once, and its outcome written. */
+  private async makeOne(
+    scope: Scope,
+    action: ActionRow,
+    row: MakeRow,
+    with_: {
+      payload: PictureMakePayload;
+      maker: ImageMaker;
+      blobs: BlobStore;
+      deadline: number;
+      safetyId: string;
+    },
+  ): Promise<void> {
+    const { payload, maker, blobs, deadline, safetyId } = with_;
+    const settle = (
+      from: "planned" | "asking",
+      to: { status: "made" | "failed" | "unknown"; error?: string; costMicros?: number },
+    ) => scope.run((tx) => this.settleMake(tx, action, row.id, from, to));
+    const uses = Array.isArray(row.uses)
+      ? row.uses.filter((id): id is string => typeof id === "string")
+      : [];
+
+    // Recorded as asked BEFORE the maker is reached. From here the row can only go on to
+    // its outcome, so nothing can ask for this picture a second time.
+    const step = await scope.run(async (tx) => {
+      // Her transactions take turns from here, so the look at her photos and the mark on
+      // the row are one decision.
+      await lockCustomer(tx, action.customerId);
+      const now = this.deps.clock.now();
+      if (now.getTime() >= deadline) {
+        await this.settleMake(tx, action, row.id, "planned", {
+          status: "failed",
+          error: MAKE_ERRORS.tooLate,
+        });
+        return "not_asked" as const;
+      }
+      // Checked again now, whatever stood when she asked: she may have deleted a photo
+      // since, and a deleted photo is handed to nobody. Such a row was never asked for.
+      if (uses.length > maker.maxReferences || !(await this.referencesStand(tx, uses, now))) {
+        await this.settleMake(tx, action, row.id, "planned", {
+          status: "failed",
+          error: MAKE_ERRORS.referenceGone,
+        });
+        return "not_asked" as const;
+      }
+      const [asking] = await tx
+        .update(pictureMakes)
+        .set({ status: "asking", askedAt: now })
+        .where(and(eq(pictureMakes.id, row.id), eq(pictureMakes.status, "planned")))
+        .returning({ id: pictureMakes.id });
+      await tx
+        .update(actions)
+        .set({ updatedAt: now })
+        .where(and(eq(actions.id, action.id), eq(actions.status, "sending")));
+      return asking ? ("asking" as const) : ("not_asked" as const);
+    });
+    if (step !== "asking") {
+      return;
+    }
+
+    // Her photos, read outside any transaction: a slow store must not hold one open.
+    const references: { bytes: Uint8Array; mediaType: string }[] = [];
+    for (const id of uses) {
+      let bytes: Uint8Array | undefined;
+      try {
+        bytes = await blobs.get("kept", id);
+      } catch {
+        bytes = undefined;
+      }
+      if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
+        await settle("asking", { status: "failed", error: MAKE_ERRORS.referenceGone });
+        return;
+      }
+      // Every kept picture of hers was re-encoded by code as a JPEG before it was kept.
+      references.push({ bytes, mediaType: "image/jpeg" });
+    }
+    const left = Math.min(
+      this.deps.pictureMakeTimeoutMs ?? 180_000,
+      deadline - this.deps.clock.now().getTime(),
+    );
+    if (!(left > 0)) {
+      await settle("asking", { status: "failed", error: MAKE_ERRORS.tooLate });
+      return;
+    }
+
+    let made: Awaited<ReturnType<ImageMaker["make"]>>;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      // Once, and never again. The key names this one picture of this one request.
+      const asked = maker.make(
+        {
+          prompt: picturePrompt(row.description),
+          references,
+          size: payload.size,
+          quality: payload.quality,
+          safetyId,
+        },
+        `${action.idempotencyKey}:${row.position}`,
+      );
+      // If the limit passes first, the late answer has nobody waiting for it.
+      asked.catch(() => {});
+      made = await Promise.race([
+        asked,
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error("took too long")), left);
+          timer.unref?.();
+        }),
+      ]);
+    } catch (error) {
+      if (error instanceof ClaimLost) {
+        throw error;
+      }
+      if (error instanceof MakerRefused) {
+        // A clear no, with nothing made. The words stored are ours, never the maker's.
+        await settle("asking", {
+          status: "failed",
+          error: error.underItsRules ? MAKE_ERRORS.rules : MAKE_ERRORS.refused,
+        });
+        return;
+      }
+      // Anything else, a timeout included: nobody knows whether a picture was made and
+      // charged for. It is not asked for again by anything.
+      await settle("asking", { status: "unknown", error: MAKE_ERRORS.unknown });
+      return;
+    } finally {
+      clearTimeout(timer);
+    }
+
+    const cost =
+      Number.isSafeInteger(made?.costMicros) && made.costMicros >= 0 ? made.costMicros : undefined;
+    const paid = cost === undefined ? {} : { costMicros: cost };
+    let checked: Awaited<ReturnType<typeof checkMadePicture>>;
+    try {
+      checked = await checkMadePicture(made?.bytes);
+    } catch {
+      await settle("asking", { status: "failed", error: MAKE_ERRORS.notAPicture, ...paid });
+      return;
+    }
+    // Kept exactly as the maker returned it, under an id of our own.
+    const pictureId = randomUUID();
+    try {
+      await blobs.put("kept", pictureId, checked.bytes);
+    } catch {
+      await settle("asking", { status: "failed", error: MAKE_ERRORS.notKept, ...paid });
+      return;
+    }
+    const kept = await scope.run(async (tx) => {
+      const now = this.deps.clock.now();
+      if (!(await this.settleMake(tx, action, row.id, "asking", { status: "made", ...paid }))) {
+        return false;
+      }
+      await tx.insert(pictures).values({
+        id: pictureId,
+        customerId: action.customerId,
+        source: "made",
+        makeId: row.id,
+        mediaType: checked.mediaType,
+        bytes: checked.bytes.length,
+        width: checked.width,
+        height: checked.height,
+        expiresAt: new Date(now.getTime() + (this.deps.pictureKeepDays ?? 7) * DAY_MS),
+        createdAt: now,
+      });
+      return true;
+    });
+    if (!kept) {
+      // Housekeeping called this picture unknown while the maker was still working, and
+      // has told her so. A picture with no row is kept by nothing.
+      await blobs.delete("kept", pictureId).catch(() => {});
+    }
+  }
+
+  /**
+   * Writes down the one text that tells her how a request for pictures went, built from
+   * its rows as they stand. The key comes from the request, so whoever settles it (the
+   * send itself, a failure, or housekeeping after a crash) writes the same one text.
+   */
+  private async writePicturesText(tx: Tx, action: ActionRow): Promise<ActionRow> {
+    await lockCustomer(tx, action.customerId);
+    const rows = await tx
+      .select({
+        id: pictureMakes.id,
+        position: pictureMakes.position,
+        label: pictureMakes.label,
+        status: pictureMakes.status,
+        error: pictureMakes.error,
+      })
+      .from(pictureMakes)
+      .where(eq(pictureMakes.actionId, action.id))
+      .orderBy(asc(pictureMakes.position));
+    const now = this.deps.clock.now();
+    const kept =
+      rows.length > 0
+        ? await tx
+            .select({ id: pictures.id, makeId: pictures.makeId })
+            .from(pictures)
+            .where(
+              and(
+                inArray(
+                  pictures.makeId,
+                  rows.map((row) => row.id),
+                ),
+                isNull(pictures.deletedAt),
+                gt(pictures.expiresAt, now),
+              ),
+            )
+        : [];
+    const words = picturesMadeText(
+      rows.map((row) => ({
+        position: row.position,
+        label: row.label,
+        status: row.status,
+        error: row.error,
+        pictureId: kept.find((picture) => picture.makeId === row.id)?.id,
+      })),
+    );
+    const payload = PictureMakePayload.safeParse(action.payload);
+    const { action: text } = await this.record(tx, {
+      customerId: action.customerId,
+      runId: action.runId ?? undefined,
+      kind: "message.send",
+      idempotencyKey: idempotencyKey("pictures-made", action.id),
+      payload: {
+        conversationId: payload.success
+          ? payload.data.conversationId
+          : await ensureCustomerConversation(tx, action.customerId),
+        body: words.body,
+        ...(words.pictures.length > 0 ? { pictures: words.pictures } : { notice: true }),
+      },
+      status: "approved",
+      grant: allowMessageToCustomer(`the result of the request for pictures ${action.id}`),
+    });
+    return text;
   }
 
   private async sendMessage(scope: Scope, action: ActionRow): Promise<Sent> {

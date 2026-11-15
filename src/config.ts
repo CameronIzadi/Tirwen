@@ -45,6 +45,9 @@ const MODEL_EFFORT_PAIRS = [
  */
 const headerSafeKey = () => z.string().regex(/^[!-~]+$/);
 
+export const PICTURE_MAKERS = ["stand-in", "openai", "off"] as const;
+export type PictureMakerSetting = (typeof PICTURE_MAKERS)[number];
+
 const Env = z.object({
   METIS_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().int().positive().default(3000),
@@ -159,6 +162,34 @@ const Env = z.object({
     .string()
     .refine((value) => value.startsWith("https://") && URL.canParse(value))
     .optional(),
+  /**
+   * Who makes pictures for her: the stand-in, OpenAI's image model, or nobody. Left unset
+   * it is the stand-in outside production and nobody in production. Only the word
+   * "openai" makes a paid request: a server that holds OPENAI_API_KEY for the language
+   * model makes no paid picture unless this says so.
+   */
+  PICTURE_MAKER: z.enum(PICTURE_MAKERS).optional(),
+  /** The image model, when PICTURE_MAKER is openai. */
+  PICTURE_MODEL: z
+    .string()
+    .regex(/^[A-Za-z0-9._-]{1,80}$/)
+    .default("gpt-image-2.5-sunburst"),
+  PICTURE_QUALITY: z.enum(["low", "medium", "high"]).default("medium"),
+  /** Width and height of a made picture. The maker must list it among the sizes it takes. */
+  PICTURE_SIZE: z
+    .string()
+    .regex(/^[0-9]{3,4}x[0-9]{3,4}$/)
+    .default("1024x1536"),
+  /** The most pictures one request of hers may ask for. One text carries at most ten. */
+  PICTURES_PER_REQUEST_MAX: z.coerce.number().int().min(1).max(10).default(7),
+  /** The most pictures planned for her in any 24 hours. */
+  PICTURES_PER_DAY_MAX: z.coerce.number().int().min(1).max(1000).default(14),
+  /** The most pictures planned for her in any 30 days. */
+  PICTURES_PER_MONTH_MAX: z.coerce.number().int().min(1).max(10_000).default(60),
+  /** How many requests to the maker run at the same moment for one request of hers. */
+  PICTURES_AT_ONCE: z.coerce.number().int().min(1).max(10).default(3),
+  /** How long the maker may take over one picture before its outcome counts as unknown. */
+  PICTURE_MAKE_TIMEOUT_SECONDS: z.coerce.number().int().min(1).max(420).default(180),
 });
 
 const LINQ_TOGETHER = ["LINQ_API_KEY", "LINQ_WEBHOOK_SECRET", "LINQ_FROM_NUMBER"] as const;
@@ -169,7 +200,10 @@ const R2_TOGETHER = [
   "R2_BUCKET",
 ] as const;
 
-export type Config = z.infer<typeof Env>;
+/** The settings as the rest of the code sees them: PICTURE_MAKER is always decided. */
+export type Config = Omit<z.infer<typeof Env>, "PICTURE_MAKER"> & {
+  PICTURE_MAKER: PictureMakerSetting;
+};
 
 /**
  * A problem with the settings, in words written here that name settings and never hold a
@@ -280,7 +314,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     const names = [...new Set(parsed.error.issues.map((issue) => String(issue.path[0])))];
     throw new SettingsError(`these settings are not valid: ${names.join(", ")}`);
   }
-  const config = parsed.data;
+  const config: Config = {
+    ...parsed.data,
+    PICTURE_MAKER:
+      parsed.data.PICTURE_MAKER ?? (parsed.data.METIS_ENV === "production" ? "off" : "stand-in"),
+  };
+  if (config.PICTURE_MAKER === "openai" && !config.OPENAI_API_KEY) {
+    throw new SettingsError("PICTURE_MAKER=openai needs OPENAI_API_KEY");
+  }
+  if (config.PICTURE_MAKER === "stand-in" && config.METIS_ENV === "production") {
+    // The stand-in answers every request with the same test picture and charges nothing.
+    throw new SettingsError(
+      "PICTURE_MAKER=stand-in is not allowed in production. Use openai or off",
+    );
+  }
   for (const [modelSetting, effortSetting] of MODEL_EFFORT_PAIRS) {
     const model = config[modelSetting];
     // Object.hasOwn, so that a model named "constructor" is not found on the prototype.
