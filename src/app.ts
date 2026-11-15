@@ -21,6 +21,9 @@ import { PlaceDesk } from "./places/desk.js";
 import { FakePlaces } from "./places/fake.js";
 import { GooglePlaces } from "./places/google.js";
 import type { PlaceProvider } from "./places/types.js";
+import { ProductDesk } from "./products/desk.js";
+import { FakeCatalogue } from "./products/fake.js";
+import type { ProductProvider } from "./products/types.js";
 import { Vault } from "./secrets/vault.js";
 import { TimerHandlers } from "./timers/handlers.js";
 import { timerSettingsFrom } from "./timers/settings.js";
@@ -42,6 +45,8 @@ export interface Overrides {
   placeProviders?: readonly PlaceProvider[];
   /** How long a place search may take. For tests. */
   placeReadTimeoutMs?: number;
+  /** The product catalogues that are wired in, in place of the one stand-in. */
+  productProviders?: readonly ProductProvider[];
   clock?: Clock;
   vault?: Vault;
   /** "manual" holds events until the test calls queue.drain(). */
@@ -65,6 +70,8 @@ export interface Metis {
   fakeBooking: FakeBooking | undefined;
   /** The stand-in place search, when no real one is wired in. Never in production. */
   fakePlaces: FakePlaces | undefined;
+  /** The stand-in product catalogue, when no real one is wired in. Never in production. */
+  fakeCatalogue: FakeCatalogue | undefined;
   /** The in-process queue, when one is in use. */
   inlineQueue: InlineQueue | undefined;
   /** The stand-in providers, when no real ones are connected. */
@@ -191,6 +198,17 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
       : { readTimeoutMs: overrides.placeReadTimeoutMs }),
   });
 
+  // No product catalogue is connected. Outside production a stand-in answers with made-up
+  // products, so the flow can be seen working. Production gets no stand-in: with nothing
+  // wired in, a search says that product search is not connected.
+  const fakeCatalogue =
+    overrides.productProviders || config.METIS_ENV === "production"
+      ? undefined
+      : new FakeCatalogue();
+  const products = new ProductDesk({
+    providers: overrides.productProviders ?? (fakeCatalogue ? [fakeCatalogue] : []),
+  });
+
   const outbox = new Outbox({ db, adapters, booking, vault, clock });
   const approvals = new Approvals({
     db,
@@ -209,6 +227,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     approvals,
     booking,
     places,
+    products,
     timers: new TimerHandlers({ outbox, clock, more: watchHandlers({ outbox, clock, booking }) }),
     timerSettings,
     clock,
@@ -293,6 +312,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     directory,
     fakeBooking,
     fakePlaces,
+    fakeCatalogue,
     inlineQueue,
     fakes,
     housekeeping,

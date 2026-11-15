@@ -6,7 +6,14 @@
  * webhooks listen --forward-to`), were verified and stored, and one reply was sent and
  * arrived on the phone. That relay signs each event itself with a secret for the session,
  * so a delivery signed by Linq's own servers has not been checked. Not run: a production
- * webhook subscription, message.failed, a refused send, a picture, and a retry by Linq.
+ * webhook subscription, message.failed, a refused send, and a retry by Linq.
+ *
+ * NEVER RUN, written from the documentation alone: a picture by address, a picture handed
+ * over as bytes (the upload route: POST /v3/attachments, the PUT of the bytes to the
+ * address that answer gives, and the message part that names the attachment), and
+ * forgetMedia (DELETE /v3/attachments/{id}). What the upload address really looks like,
+ * whether the storage behind it takes the headers as Node sends them, and how soon after
+ * the PUT a message may name the attachment are all untried.
  *
  * The request, response and webhook shapes follow Linq's published Partner API v3
  * documentation and OpenAPI file, read on 2026-11-14 and compared again on 2026-11-15.
@@ -15,7 +22,12 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { MessageReceived } from "../events/types.js";
-import { DefiniteFailure, type MessagingAdapter, type OutboundMessage } from "./types.js";
+import {
+  DefiniteFailure,
+  type MessagingAdapter,
+  type OutboundMessage,
+  type SendResult,
+} from "./types.js";
 
 export const LINQ_DEFAULT_BASE_URL = "https://api.linqapp.com/api/partner";
 /** How far a webhook's timestamp may be from our clock, either way. */
@@ -119,6 +131,51 @@ export interface LinqMessagingOptions {
   fetch?: typeof fetch;
 }
 
+/** The kinds of picture that are handed to Linq as bytes. Every kept picture is one of the two. */
+const UPLOAD_TYPES: readonly string[] = ["image/jpeg", "image/png"];
+/** The largest picture handed over as bytes. Linq's own limit is 100 MB: ours is far lower. */
+const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+/** The most pictures one message hands over as bytes. */
+const MAX_UPLOADS = 10;
+/** A file name of ours: letters, digits, dots, dashes and underscores, so it can say nothing else. */
+const UPLOAD_FILENAME = /^[A-Za-z0-9._-]{1,100}$/;
+const MAX_UPLOAD_ADDRESS = 4000;
+const MAX_UPLOAD_HEADERS = 20;
+const HEADER_NAME = /^[A-Za-z0-9-]{1,64}$/;
+// A header value with a control character in it could start a second header.
+// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this looks for.
+const HEADER_VALUE = /^[^\u0000-\u001f\u007f]{0,2000}$/;
+/**
+ * Headers that are never sent with the bytes, whatever Linq's answer names. The upload
+ * address is signed and needs no credential of ours, and the host is the address's own.
+ */
+const REFUSED_UPLOAD_HEADERS: readonly string[] = [
+  "authorization",
+  "proxy-authorization",
+  "cookie",
+  "host",
+];
+/** How long the removal of an upload that will not be used may take. */
+const DROP_TIMEOUT_MS = 5_000;
+/** How long forgetMedia may take. */
+const FORGET_TIMEOUT_MS = 20_000;
+
+/**
+ * Linq's answer to POST /v3/attachments, with the fields this file uses. The download
+ * address in it is not read: nothing here needs it, and it is not ours to store.
+ */
+const UploadSlot = z.object({
+  attachment_id: z.string().regex(UUID),
+  upload_url: z.string().min(1).max(MAX_UPLOAD_ADDRESS),
+  http_method: z.literal("PUT"),
+  required_headers: z.record(z.string(), z.string()),
+});
+
+type UploadedPicture = Extract<
+  NonNullable<OutboundMessage["media"]>[number],
+  { bytes: Uint8Array }
+>;
+
 export class LinqMessaging implements MessagingAdapter {
   readonly name = "linq";
   /**
@@ -131,12 +188,14 @@ export class LinqMessaging implements MessagingAdapter {
    */
   readonly idempotent = true;
 
+  private readonly base: string;
   private readonly url: string;
   private readonly timeoutMs: number;
   private readonly fetch: typeof fetch;
 
   constructor(private readonly options: LinqMessagingOptions) {
-    this.url = `${(options.baseUrl ?? LINQ_DEFAULT_BASE_URL).replace(/\/+$/, "")}/v3/chats`;
+    this.base = (options.baseUrl ?? LINQ_DEFAULT_BASE_URL).replace(/\/+$/, "");
+    this.url = `${this.base}/v3/chats`;
     // The outbox gives every provider 60 seconds and then records "unknown". This stops the
     // request just inside that, so no request is still running after the verdict.
     this.timeoutMs = options.timeoutMs ?? 55_000;
@@ -144,14 +203,20 @@ export class LinqMessaging implements MessagingAdapter {
   }
 
   /**
-   * One request and never a second. A DefiniteFailure means Linq refused, or the message
-   * was never offered to it. Any other error means the outcome is unknown.
+   * One message request and never a second. A DefiniteFailure means Linq refused, or the
+   * message was never offered to it. Any other error means the outcome is unknown.
+   *
+   * A picture given as bytes is handed to Linq first, by its upload route: one request
+   * that asks for a place to put it and one that puts the bytes there. Neither is a send
+   * to her, so a failure in either is a DefiniteFailure, and what was already uploaded in
+   * this try is removed again as far as that can be done. All of it, the message request
+   * included, runs inside the one time limit.
    *
    * No error from here carries words that Linq or anything else on the way wrote: only
    * fixed wording, the HTTP status and Linq's numeric code. An answer can repeat what it
    * was sent, an approval link included.
    */
-  async send(message: OutboundMessage, idempotencyKey: string): Promise<{ providerRef: string }> {
+  async send(message: OutboundMessage, idempotencyKey: string): Promise<SendResult> {
     const media = message.media ?? [];
     // Each of these is found before anything is sent, so nothing went out.
     if (idempotencyKey.length === 0 || idempotencyKey.length > MAX_KEY_LENGTH) {
@@ -165,33 +230,37 @@ export class LinqMessaging implements MessagingAdapter {
     if (message.body.length > MAX_BODY_LENGTH) {
       throw new DefiniteFailure("not sent to Linq: the text is longer than 10,000 characters");
     }
-    if (media.length > MAX_MEDIA) {
+    const byAddress = media.flatMap((entry) => ("url" in entry ? [entry] : []));
+    const asBytes = media.flatMap((entry) => ("bytes" in entry ? [entry] : []));
+    if (byAddress.length > MAX_MEDIA) {
       throw new DefiniteFailure("not sent to Linq: more than 40 attachments");
     }
-    const byAddress = media.flatMap((entry) => ("url" in entry ? [entry] : []));
-    if (byAddress.length !== media.length) {
-      throw new DefiniteFailure("not sent to Linq: a picture given as bytes cannot be sent yet");
+    if (byAddress.length + asBytes.length !== media.length) {
+      throw new DefiniteFailure("not sent to Linq: a picture is neither an address nor bytes");
     }
     if (byAddress.some((entry) => !entry.url.startsWith("https://"))) {
       throw new DefiniteFailure("not sent to Linq: an attachment's address is not https");
     }
+    if (asBytes.length > MAX_UPLOADS) {
+      throw new DefiniteFailure("not sent to Linq: more than 10 pictures given as bytes");
+    }
+    for (const entry of asBytes) {
+      if (!UPLOAD_TYPES.includes(entry.mediaType)) {
+        throw new DefiniteFailure("not sent to Linq: a picture is neither a JPEG nor a PNG");
+      }
+      if (!(entry.bytes instanceof Uint8Array) || entry.bytes.length === 0) {
+        throw new DefiniteFailure("not sent to Linq: a picture has no bytes");
+      }
+      if (entry.bytes.length > MAX_UPLOAD_BYTES) {
+        throw new DefiniteFailure("not sent to Linq: a picture is larger than 15 MB");
+      }
+      if (!UPLOAD_FILENAME.test(entry.filename)) {
+        throw new DefiniteFailure("not sent to Linq: a picture's file name is not a plain one");
+      }
+    }
     if (!E164.test(message.to)) {
       throw new DefiniteFailure("not sent to Linq: the recipient's number is not E.164");
     }
-
-    // message.channel is not sent. Linq picks iMessage, then RCS, then SMS by itself, and its
-    // preferred_service field is deprecated.
-    const request = JSON.stringify({
-      from: this.options.fromNumber,
-      to: [message.to],
-      message: {
-        parts: [
-          { type: "text", value: message.body },
-          ...byAddress.map((entry) => ({ type: "media", url: entry.url })),
-        ],
-        idempotency_key: idempotencyKey,
-      },
-    });
 
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -202,89 +271,330 @@ export class LinqMessaging implements MessagingAdapter {
         reject(new Error("timed out"));
       }, this.timeoutMs);
     });
-    let status: number;
-    let text: string;
+    // It is raced against each request below. Between two requests nothing is listening,
+    // and a rejection nobody is listening to must not count as an unhandled one.
+    tooLong.catch(() => {});
+    // The attachments Linq has made a record of in this try, so they can be removed again.
+    const uploaded: string[] = [];
     try {
-      // The signal stays live until the body has been read, so the timeout covers both.
-      [status, text] = await Promise.race([
-        this.fetch(this.url, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${this.options.apiKey}`,
-            "Content-Type": "application/json",
-          },
-          body: request,
-          redirect: "error",
-          signal: abort.signal,
-        }).then(async (response) => [response.status, await response.text()] as const),
-        tooLong,
-      ]);
-    } catch {
-      // The transport's own error is not passed on: it is not ours to vouch for. The request
-      // may have reached Linq all the same.
+      const parts: Record<string, unknown>[] = [{ type: "text", value: message.body }];
+      const mediaRefs: { pictureId: string; ref: string }[] = [];
+      try {
+        // In the order given, so the pictures reach her in the order of the text's lines.
+        for (const entry of media) {
+          if ("url" in entry) {
+            parts.push({ type: "media", url: entry.url });
+            continue;
+          }
+          const attachmentId = await this.upload(entry, abort.signal, tooLong, uploaded);
+          parts.push({ type: "media", attachment_id: attachmentId });
+          mediaRefs.push({ pictureId: entry.pictureId, ref: attachmentId });
+        }
+      } catch (error) {
+        // Nothing has been offered to her yet, so this is a clear failure whatever went
+        // wrong. The transport's own words are not passed on.
+        await this.dropUploads(uploaded, tooLong);
+        if (error instanceof DefiniteFailure) {
+          throw error;
+        }
+        throw new DefiniteFailure(
+          abort.signal.aborted
+            ? "not sent to Linq: Linq did not take a picture in time"
+            : "not sent to Linq: handing a picture to Linq failed on the way",
+        );
+      }
+
+      // message.channel is not sent. Linq picks iMessage, then RCS, then SMS by itself, and
+      // its preferred_service field is deprecated.
+      const request = JSON.stringify({
+        from: this.options.fromNumber,
+        to: [message.to],
+        message: { parts, idempotency_key: idempotencyKey },
+      });
+
+      let status: number;
+      let text: string;
+      try {
+        // The signal stays live until the body has been read, so the timeout covers both.
+        [status, text] = await Promise.race([
+          this.fetch(this.url, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${this.options.apiKey}`,
+              "Content-Type": "application/json",
+            },
+            body: request,
+            redirect: "error",
+            signal: abort.signal,
+          }).then(async (response) => [response.status, await response.text()] as const),
+          tooLong,
+        ]);
+      } catch {
+        // The transport's own error is not passed on: it is not ours to vouch for. The
+        // request may have reached Linq all the same.
+        throw new Error(
+          abort.signal.aborted
+            ? "Linq did not answer in time, so it is not known whether the text went out"
+            : "the request to Linq failed on the way, so it is not known whether the text went out",
+        );
+      }
+
+      let body: unknown;
+      try {
+        body = JSON.parse(text);
+      } catch {
+        body = undefined;
+      }
+
+      if (status >= 200 && status < 300) {
+        const id = SentMessage.safeParse(body);
+        // Our own key, if it has a UUID's shape, could come back in the id's place.
+        if (
+          !id.success ||
+          id.data.chat.message.id.toLowerCase() === this.options.apiKey.toLowerCase()
+        ) {
+          throw new Error(
+            `Linq answered HTTP ${status} without a message id in the form of a UUID, so the text probably went out and cannot be matched`,
+          );
+        }
+        if (isRecord(body) && (body.success === false || (body.error ?? null) !== null)) {
+          throw new Error(
+            `Linq answered HTTP ${status} with a message id and an error together, so it is not known whether the text went out`,
+          );
+        }
+        // Accepted by Linq. Whether it was delivered arrives later, by webhook.
+        return mediaRefs.length > 0
+          ? { providerRef: id.data.chat.message.id, mediaRefs }
+          : { providerRef: id.data.chat.message.id };
+      }
+
+      const refusal = Refusal.safeParse(body);
+      // A refusal is believed only when everything about it agrees: Linq's whole error body,
+      // the same status inside it, and a code its docs give for that status.
+      if (
+        refusal.success &&
+        refusal.data.error.status === status &&
+        REFUSALS[status]?.includes(refusal.data.error.code)
+      ) {
+        // Nothing was queued, so the pictures handed over for this text will never be
+        // used. Nobody would know their names afterwards, so they are removed now.
+        await this.dropUploads(uploaded, tooLong);
+        throw new DefiniteFailure(
+          `Linq refused the text and nothing was queued: HTTP ${status}, Linq code ${refusal.data.error.code}`,
+        );
+      }
+      // Everything else leaves it open. 404 can be a reused key whose message was deleted,
+      // 409 a chat that a concurrent request is still creating, a 5xx a failure part-way,
+      // and a malformed or contradictory answer may not be Linq's at all.
+      const code = isRecord(body) && isRecord(body.error) ? body.error.code : undefined;
       throw new Error(
-        abort.signal.aborted
-          ? "Linq did not answer in time, so it is not known whether the text went out"
-          : "the request to Linq failed on the way, so it is not known whether the text went out",
+        `HTTP ${status} is not a clear refusal by Linq, so it is not known whether the text went out${
+          Number.isSafeInteger(code) ? ` (Linq code ${code})` : ""
+        }`,
       );
     } finally {
       clearTimeout(timer);
     }
+  }
 
+  /**
+   * Hands one picture to Linq and returns Linq's id for it. Two requests: one to Linq's
+   * API for a place to put the file, and one that puts the bytes at the address that
+   * answer gives. Linq's documentation says to treat that address's host as opaque, so
+   * it is held to https and to carrying no user name or password, and to nothing else.
+   * The second request carries the headers Linq's answer names and no credential of ours.
+   *
+   * A DefiniteFailure from here is in fixed wording. Any other error is the transport's
+   * or the time limit's, and the caller replaces it.
+   */
+  private async upload(
+    picture: UploadedPicture,
+    signal: AbortSignal,
+    tooLong: Promise<never>,
+    uploaded: string[],
+  ): Promise<string> {
+    const [status, text] = await Promise.race([
+      this.fetch(`${this.base}/v3/attachments`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${this.options.apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          filename: picture.filename,
+          content_type: picture.mediaType,
+          size_bytes: picture.bytes.length,
+        }),
+        redirect: "error",
+        signal,
+      }).then(async (response) => [response.status, await response.text()] as const),
+      tooLong,
+    ]);
     let body: unknown;
     try {
       body = JSON.parse(text);
     } catch {
       body = undefined;
     }
-
-    if (status >= 200 && status < 300) {
-      const id = SendResult.safeParse(body);
-      // Our own key, if it has a UUID's shape, could come back in the id's place.
-      if (
-        !id.success ||
-        id.data.chat.message.id.toLowerCase() === this.options.apiKey.toLowerCase()
-      ) {
-        throw new Error(
-          `Linq answered HTTP ${status} without a message id in the form of a UUID, so the text probably went out and cannot be matched`,
-        );
-      }
-      if (isRecord(body) && (body.success === false || (body.error ?? null) !== null)) {
-        throw new Error(
-          `Linq answered HTTP ${status} with a message id and an error together, so it is not known whether the text went out`,
-        );
-      }
-      // Accepted by Linq. Whether it was delivered arrives later, by webhook.
-      return { providerRef: id.data.chat.message.id };
-    }
-
-    const refusal = Refusal.safeParse(body);
-    // A refusal is believed only when everything about it agrees: Linq's whole error body,
-    // the same status inside it, and a code its docs give for that status.
-    if (
-      refusal.success &&
-      refusal.data.error.status === status &&
-      REFUSALS[status]?.includes(refusal.data.error.code)
-    ) {
+    if (status < 200 || status >= 300) {
+      // Linq's numeric code is given only when the whole answer is in Linq's own form.
+      const refusal = Refusal.safeParse(body);
       throw new DefiniteFailure(
-        `Linq refused the text and nothing was queued: HTTP ${status}, Linq code ${refusal.data.error.code}`,
+        `not sent to Linq: Linq did not take a picture: HTTP ${status}${
+          refusal.success && Number.isSafeInteger(refusal.data.error.code)
+            ? `, Linq code ${refusal.data.error.code}`
+            : ""
+        }`,
       );
     }
-    // Everything else leaves it open. 404 can be a reused key whose message was deleted, 409
-    // a chat that a concurrent request is still creating, a 5xx a failure part-way, and a
-    // malformed or contradictory answer may not be Linq's at all.
-    const code = isRecord(body) && isRecord(body.error) ? body.error.code : undefined;
-    throw new Error(
-      `HTTP ${status} is not a clear refusal by Linq, so it is not known whether the text went out${
-        Number.isSafeInteger(code) ? ` (Linq code ${code})` : ""
-      }`,
-    );
+    const slot = UploadSlot.safeParse(body);
+    if (
+      !slot.success ||
+      slot.data.attachment_id.toLowerCase() === this.options.apiKey.toLowerCase()
+    ) {
+      throw new DefiniteFailure(
+        `not sent to Linq: Linq answered HTTP ${status} without a usable place to put a picture`,
+      );
+    }
+    // From here Linq holds a record of this attachment, whether or not the bytes arrive.
+    uploaded.push(slot.data.attachment_id);
+
+    let address: URL | undefined;
+    try {
+      address = new URL(slot.data.upload_url);
+    } catch {
+      address = undefined;
+    }
+    if (
+      address === undefined ||
+      address.protocol !== "https:" ||
+      address.username !== "" ||
+      address.password !== ""
+    ) {
+      throw new DefiniteFailure(
+        "not sent to Linq: the place Linq gave to put a picture is not a plain https address",
+      );
+    }
+    const named = Object.entries(slot.data.required_headers);
+    if (
+      named.length > MAX_UPLOAD_HEADERS ||
+      named.some(
+        ([name, value]) =>
+          !HEADER_NAME.test(name) ||
+          !HEADER_VALUE.test(value) ||
+          REFUSED_UPLOAD_HEADERS.includes(name.toLowerCase()),
+      )
+    ) {
+      throw new DefiniteFailure(
+        "not sent to Linq: the headers Linq asked for with a picture are not ones that can be sent",
+      );
+    }
+
+    const putStatus = await Promise.race([
+      this.fetch(address.href, {
+        method: "PUT",
+        // Exactly the headers Linq's answer names: the address is signed with them. No
+        // Authorization header: our key is for Linq's API and for nowhere else.
+        headers: Object.fromEntries(named),
+        body: picture.bytes,
+        redirect: "error",
+        signal,
+      }).then(async (response) => {
+        // What the store answers is not read. It is not ours to keep.
+        await response.body?.cancel().catch(() => {});
+        return response.status;
+      }),
+      tooLong,
+    ]);
+    if (putStatus < 200 || putStatus >= 300) {
+      throw new DefiniteFailure(
+        `not sent to Linq: the place Linq gave did not take a picture's bytes: HTTP ${putStatus}`,
+      );
+    }
+    return slot.data.attachment_id;
+  }
+
+  /**
+   * Removes attachments that were handed to Linq for a text that is not going out. Best
+   * effort: every error is swallowed, because the failure that led here is the one to
+   * report. It waits no longer than the send's own time limit, and each removal gives up
+   * by itself after a few seconds.
+   */
+  private async dropUploads(ids: readonly string[], tooLong: Promise<never>): Promise<void> {
+    if (ids.length === 0) {
+      return;
+    }
+    const own = new AbortController();
+    const timer = setTimeout(() => own.abort(), DROP_TIMEOUT_MS);
+    timer.unref?.();
+    const work = Promise.allSettled(
+      ids.map(async (id) => {
+        const response = await this.fetch(`${this.base}/v3/attachments/${id}`, {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${this.options.apiKey}` },
+          redirect: "error",
+          signal: own.signal,
+        });
+        await response.body?.cancel().catch(() => {});
+      }),
+    ).finally(() => clearTimeout(timer));
+    await Promise.race([work, tooLong.catch(() => {})]);
+  }
+
+  /**
+   * Removes Linq's own copy of a picture, by the attachment id `send` returned for it or
+   * the id an incoming attachment came with. Linq answers 204 when it removed the file,
+   * and 404 for one that is not there, which counts as gone. Errors carry fixed wording
+   * and the HTTP status only.
+   */
+  async forgetMedia(ref: string): Promise<void> {
+    // Only a UUID is put into the address, so nothing else can be asked for through it.
+    if (typeof ref !== "string" || !UUID.test(ref)) {
+      throw new Error("not asked of Linq: the name of its copy of a picture is not a UUID");
+    }
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tooLong = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => {
+          abort.abort();
+          reject(new Error("timed out"));
+        },
+        Math.min(this.timeoutMs, FORGET_TIMEOUT_MS),
+      );
+    });
+    let status: number;
+    try {
+      status = await Promise.race([
+        this.fetch(`${this.base}/v3/attachments/${ref}`, {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${this.options.apiKey}` },
+          redirect: "error",
+          signal: abort.signal,
+        }).then(async (response) => {
+          await response.body?.cancel().catch(() => {});
+          return response.status;
+        }),
+        tooLong,
+      ]);
+    } catch {
+      throw new Error(
+        abort.signal.aborted
+          ? "Linq did not answer in time, so it is not known whether its copy of a picture was removed"
+          : "the request to Linq failed on the way, so it is not known whether its copy of a picture was removed",
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+    if (status !== 204 && status !== 404) {
+      throw new Error(`Linq did not remove its copy of a picture: HTTP ${status}`);
+    }
   }
 }
 
 // The id is stored as the action's reference and the message's external id. Only a UUID
 // is taken, so that nothing an answer echoes (a link, her text) can be stored through it.
-const SendResult = z.object({
+const SentMessage = z.object({
   chat: z.object({ message: z.object({ id: z.string().regex(UUID) }) }),
 });
 

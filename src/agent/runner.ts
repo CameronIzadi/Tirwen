@@ -11,6 +11,7 @@ import { ClaimLost, customerScope, type Scope, systemRun } from "../db/scope.js"
 import { MAX_ATTEMPTS, STALE_CLAIM_MINUTES } from "../events/router.js";
 import { ApprovalGranted, CallEnded, MessageReceived, TimerFired } from "../events/types.js";
 import type { PlaceDesk } from "../places/desk.js";
+import type { ProductDesk } from "../products/desk.js";
 import { safeErrorText } from "../secrets/redact.js";
 import type { TimerHandlers } from "../timers/handlers.js";
 import type { TimerSettings } from "../timers/settings.js";
@@ -40,6 +41,8 @@ export interface RunnerDeps {
   booking: BookingDesk;
   /** Searches for places. Tools reach a place-search provider only through it. */
   places: PlaceDesk;
+  /** Searches for products. Tools reach a product catalogue only through it. */
+  products?: ProductDesk;
   /** What a timer.fired event does: fixed wording from stored rows, with no model run. */
   timers: TimerHandlers;
   /** The limits on watches, handed to the tools that make one. */
@@ -408,6 +411,7 @@ export class Runner {
       approvals: this.deps.approvals,
       booking: this.deps.booking,
       places: this.deps.places,
+      products: this.deps.products,
       searchesTried: 0,
       herWords: input.herWords,
       nextKey: keyMaker(input.eventId),

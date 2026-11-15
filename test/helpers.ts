@@ -14,6 +14,7 @@ import { businesses, customerCards, customerIdentities, events } from "../src/db
 import { customerScope, type Scope, systemRun } from "../src/db/scope.js";
 import type { IngestResult } from "../src/events/router.js";
 import type { PlaceProvider } from "../src/places/types.js";
+import type { ProductProvider } from "../src/products/types.js";
 import { Vault } from "../src/secrets/vault.js";
 
 /**
@@ -181,6 +182,8 @@ export function harness(
     placeProviders?: readonly PlaceProvider[];
     /** How long a place search may take. */
     placeReadTimeoutMs?: number;
+    /** Product catalogues to wire in, in place of the one stand-in. `metis.fakeCatalogue` is then undefined. */
+    productProviders?: readonly ProductProvider[];
   } = {},
 ): Harness {
   const clock = new ManualClock();
@@ -203,6 +206,7 @@ export function harness(
     ...(options.placeReadTimeoutMs === undefined
       ? {}
       : { placeReadTimeoutMs: options.placeReadTimeoutMs }),
+    ...(options.productProviders ? { productProviders: options.productProviders } : {}),
   });
   if (!metis.fakes) {
     throw new Error("the test harness expects the stand-in providers");

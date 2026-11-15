@@ -65,6 +65,8 @@ import { herBookingTools } from "../her-bookings/tools.js";
 import { cancelSummary, moveOptionsText, moveSummary } from "../her-bookings/wording.js";
 import type { PlaceDesk } from "../places/desk.js";
 import { placeTools } from "../places/tools.js";
+import type { ProductDesk } from "../products/desk.js";
+import { productTools } from "../products/tools.js";
 import { safeErrorText } from "../secrets/redact.js";
 import { secretPlaceholder } from "../secrets/vault.js";
 import type { TimerSettings } from "../timers/settings.js";
@@ -117,6 +119,10 @@ export interface ToolContext {
   places: PlaceDesk;
   /** How many times this run has searched for places. Capped: each search costs money. */
   searchesTried?: number;
+  /** Searches for products. The only way a tool reaches a product catalogue. Left out, none is connected. */
+  products?: ProductDesk | undefined;
+  /** How many times this run has searched for products. Capped: each search costs money. */
+  productSearchesTried?: number;
   /**
    * The booking results code has sent her in this run, or may have: the booking's action
    * and the stored words. Kept apart from "no more texts": the run may still answer her,
@@ -217,6 +223,7 @@ function recordText(
     places?: { retires: string[]; retiresOffers: string[] };
     about?: string[];
     entry?: MessagePayload["entry"];
+    pictures?: MessagePayload["pictures"];
   } = {},
 ) {
   return ctx.outbox.record(tx, {
@@ -1989,6 +1996,8 @@ const ALL_TOOLS: ToolDef<any>[] = [
     earlierActions,
     startingMessage,
   }),
+  // Showing her things to buy lives in src/products/. Its tools reach nobody but her.
+  ...productTools({ recordText, dispatchText, mayText }),
 ];
 
 /** The tools a run of this kind is offered. A run never sees a tool it may not use. */

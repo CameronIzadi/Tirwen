@@ -4,6 +4,7 @@ import {
   DefiniteFailure,
   type MessagingAdapter,
   type OutboundMessage,
+  type SendResult,
   type VoiceAdapter,
 } from "./types.js";
 
@@ -19,8 +20,12 @@ export class FakeMessaging implements MessagingAdapter {
   attempts = 0;
   /** Runs while the "provider" is still handling the request, before it answers. For tests. */
   whileSending: ((message: OutboundMessage) => Promise<void>) | undefined;
+  /** Every copy of a picture it was asked to forget, by the name it gave that copy. */
+  readonly forgotten: string[] = [];
+  /** "fail" makes forgetMedia throw, as a provider that is down would. */
+  forgetMode: "ok" | "fail" = "ok";
 
-  async send(message: OutboundMessage, idempotencyKey: string): Promise<{ providerRef: string }> {
+  async send(message: OutboundMessage, idempotencyKey: string): Promise<SendResult> {
     this.attempts += 1;
     if (this.whileSending) {
       await this.whileSending(message);
@@ -33,7 +38,19 @@ export class FakeMessaging implements MessagingAdapter {
     }
     const providerRef = `msg_${randomUUID()}`;
     this.sent.push({ message, idempotencyKey, providerRef });
-    return { providerRef };
+    // A real provider keeps a copy of each picture it is handed as bytes, under a name of
+    // its own. A made-up name stands in for that here.
+    const mediaRefs = (message.media ?? []).flatMap((entry) =>
+      "bytes" in entry ? [{ pictureId: entry.pictureId, ref: randomUUID() }] : [],
+    );
+    return mediaRefs.length > 0 ? { providerRef, mediaRefs } : { providerRef };
+  }
+
+  async forgetMedia(ref: string): Promise<void> {
+    if (this.forgetMode === "fail") {
+      throw new Error("the provider did not remove its copy of the picture");
+    }
+    this.forgotten.push(ref);
   }
 
   /** The text of everything sent so far, oldest first. Pass a number to see one person's texts. */
