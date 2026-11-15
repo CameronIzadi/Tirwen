@@ -13,6 +13,7 @@ import type {
   BookingAdapter,
   BookingConnection,
   BookingRequest,
+  OfferedService,
   OpenTimesQuery,
 } from "../src/booking/types.js";
 import type { Database } from "../src/db/client.js";
@@ -94,6 +95,8 @@ class CountingBooking implements BookingAdapter {
   asked = 0;
   /** How often the list of services was asked for. */
   listed = 0;
+  /** Runs while open times are being asked for, before the answer comes back. */
+  whileAsked: (() => void) | undefined;
 
   constructor(private readonly inner: FakeBooking) {}
 
@@ -104,6 +107,7 @@ class CountingBooking implements BookingAdapter {
 
   openTimes(connection: BookingConnection, query: OpenTimesQuery) {
     this.asked += 1;
+    this.whileAsked?.();
     return this.inner.openTimes(connection, query);
   }
 
@@ -116,8 +120,12 @@ class CountingBooking implements BookingAdapter {
   }
 }
 
-/** What the scripted model does when one text of hers starts a run: one tool call. */
-type Step = (request: ModelRequest) => { name: string; args: Record<string, unknown> };
+interface StepCall {
+  name: string;
+  args: Record<string, unknown>;
+}
+/** What the scripted model does when one text of hers starts a run: one tool call, or several at once. */
+type Step = (request: ModelRequest) => StepCall | StepCall[];
 
 interface Rig {
   h: Harness;
@@ -143,7 +151,11 @@ afterEach(async () => {
 
 /** A harness with Luna Salon connected, offering haircuts at the given open times. */
 async function rig(
-  options: { slots?: FakeSlot[]; queueMode?: "immediate" | "manual" } = {},
+  options: {
+    slots?: FakeSlot[];
+    services?: OfferedService[];
+    queueMode?: "immediate" | "manual";
+  } = {},
 ): Promise<Rig> {
   const steps = new Map<string, Step>();
   const script: Script = (request) => {
@@ -151,8 +163,10 @@ async function rig(
     if (!step || toolOutputs(request).length > 0) {
       return { toolCalls: [] };
     }
-    const { name, args } = step(request);
-    return { toolCalls: [call(name, args)] };
+    const made = step(request);
+    return {
+      toolCalls: (Array.isArray(made) ? made : [made]).map(({ name, args }) => call(name, args)),
+    };
   };
   const fake = new FakeBooking();
   const counting = new CountingBooking(fake);
@@ -162,7 +176,9 @@ async function rig(
     ...(options.queueMode ? { queueMode: options.queueMode } : {}),
   });
   fake.addBusiness("luna-salon", {
-    services: [{ serviceId: "haircut", name: "Haircut", durationMinutes: 45, priceCents: 6500 }],
+    services: options.services ?? [
+      { serviceId: "haircut", name: "Haircut", durationMinutes: 45, priceCents: 6500 },
+    ],
     slots: options.slots ?? [],
   });
   const luna = await h.metis.directory.connect({
@@ -1275,5 +1291,185 @@ describe("the small decisions of a watch", () => {
       "Times have opened at Luna Salon:\n1. a\n2. b\nReply with a number to book one.",
     );
     expect(watchEndedText("Luna Salon")).toBe(ENDED);
+  });
+});
+
+describe("what a second model's review of watches found", () => {
+  const during = (to: string, from = FROM, service = "haircut"): StepCall => ({
+    name: "watch_open_times",
+    args: { place: "Luna", service, from, to },
+  });
+  const SUNDAY_END = "2026-11-16T00:00:00-05:00";
+  const TOO_MANY = { ok: false, error: "this run has already set up watches enough. Stop here." };
+
+  it("makes a second watch for another stretch of time, and reports a time that opens in it", async () => {
+    const { h, use, fake } = await rig({ slots: [DANA] });
+    const { phone } = await newCustomer(h);
+    await use(phone, WATCH, watchLuna);
+
+    const sunday = await use(phone, "And on Sunday too", () => during(SUNDAY_END, TO));
+    expect(sunday).toMatchObject({
+      ok: true,
+      status: "watching",
+      until: "2026-11-16T05:00:00.000Z",
+    });
+    expect(await allWatches(h)).toHaveLength(2);
+
+    fake.addSlot("luna-salon", { ...PRIYA, startsAt: new Date(SAT_11.getTime() + DAY) });
+    expect((await pass(h, 15)).raised).toBe(1);
+    expect(h.messaging.bodies(phone)).toEqual([
+      found("1. Luna Salon: Sun, Nov 15 at 11:00 AM with Priya. Haircut, $65."),
+    ]);
+  });
+
+  it("reports the new times that did not fit in one text at the watch's next poll, and none twice", async () => {
+    const { h, use, fake } = await rig({ slots: [DANA] });
+    const { phone } = await newCustomer(h);
+    await use(phone, WATCH, watchLuna);
+    for (const hour of [5, 4, 3, 2, 1]) {
+      fake.addSlot("luna-salon", { ...JO, startsAt: new Date(SAT_11.getTime() + hour * HOUR) });
+    }
+    const line = (option: number, time: string) =>
+      `${option}. Luna Salon: Sat, Nov 14 at ${time} with Jo. Haircut, $65.`;
+
+    expect(await pass(h, 15)).toEqual({ planned: 0, polled: 1, raised: 1 });
+    expect(h.messaging.bodies(phone)).toEqual([
+      found(line(1, "12:00 PM"), line(2, "1:00 PM"), line(3, "2:00 PM")),
+    ]);
+    // The other two are still new to the watch once it has rested.
+    expect(await pass(h, 120)).toEqual({ planned: 0, polled: 1, raised: 1 });
+    expect(h.messaging.bodies(phone).slice(1)).toEqual([
+      found(line(4, "3:00 PM"), line(5, "4:00 PM")),
+    ]);
+    expect(await pass(h, 120)).toEqual({ planned: 0, polled: 1, raised: 0 });
+    expect(h.messaging.bodies(phone)).toHaveLength(2);
+  });
+
+  it("tells her once about a time that two of her watches both found", async () => {
+    const { h, use, fake } = await rig({
+      services: [
+        { serviceId: "haircut", name: "Haircut", durationMinutes: 45, priceCents: 6500 },
+        { serviceId: "deluxe", name: "Deluxe Haircut", durationMinutes: 60, priceCents: 9500 },
+      ],
+    });
+    const { phone, scope } = await newCustomer(h);
+    // "haircut" takes both services. The second watch is for a longer stretch.
+    expect(await use(phone, WATCH, watchLuna)).toMatchObject({ ok: true, status: "watching" });
+    expect(
+      await use(phone, "And a deluxe one, all weekend", () =>
+        during(SUNDAY_END, FROM, "deluxe haircut"),
+      ),
+    ).toMatchObject({ ok: true, status: "watching" });
+    expect((await allWatches(h)).map((watch) => watch.serviceIds)).toEqual([
+      ["haircut", "deluxe"],
+      ["deluxe"],
+    ]);
+
+    fake.addSlot("luna-salon", { ...PRIYA, serviceId: "deluxe" });
+    expect(await pass(h, 15)).toEqual({ planned: 0, polled: 2, raised: 2 });
+    expect(h.messaging.bodies(phone)).toEqual([
+      found("1. Luna Salon: Sat, Nov 14 at 2:30 PM with Priya. Deluxe Haircut, $95."),
+    ]);
+    expect(await offersOf(scope)).toHaveLength(1);
+    expect((await allTimers(h)).map((timer) => timer.outcome).sort()).toEqual([
+      "sent",
+      "skipped: she already has these times",
+    ]);
+  });
+
+  it("sends nothing for a found time when she booked there before the run, and ends the watch", async () => {
+    const { h, use, fake } = await rig({ slots: [DANA], queueMode: "manual" });
+    const { phone, scope } = await newCustomer(h);
+    await setCard(scope, { name: "Maya" });
+    await use(phone, WATCH, watchLuna);
+    await use(phone, "Can you get me a haircut on Saturday?", lookForHaircuts);
+    fake.addSlot("luna-salon", PRIYA);
+    h.clock.advanceMinutes(15);
+    expect(await h.metis.timerSweep.pollWatches()).toBe(1);
+    expect(await h.metis.timerSweep.raise()).toBe(1);
+
+    // Her answer is handled first: the timer's job is held back until it has been.
+    const held = h.metis.inlineQueue?.pending.splice(0) ?? [];
+    expect(held).toHaveLength(1);
+    expect(await use(phone, "1", pick(1))).toMatchObject({ ok: true });
+    expect(fake.bookings.map((booking) => booking.request.staffId)).toEqual(["dana"]);
+    const texts = h.messaging.bodies(phone).length;
+    h.metis.inlineQueue?.pending.push(...held);
+    await h.metis.inlineQueue?.drain();
+
+    expect(h.messaging.bodies(phone)).toHaveLength(texts);
+    expect(h.messaging.bodies(phone).join("\n")).not.toContain("Priya");
+    expect((await allTimers(h)).find((timer) => timer.kind === "watch_found")).toMatchObject({
+      outcome: "skipped: she has booked there",
+    });
+    const [watch] = await allWatches(h);
+    expect(watch).toMatchObject({ endReason: "booked" });
+    expect(watch?.endedAt?.getTime()).toBe(h.clock.now().getTime());
+  });
+
+  it("lets one run set up two watches at most, and asks a business nothing about a watch she already has", async () => {
+    const { h, use, counting } = await rig({ slots: [DANA] });
+    const { phone } = await newCustomer(h);
+    const ends = [TO, SUNDAY_END, "2026-11-17T00:00:00-05:00", "2026-11-18T00:00:00-05:00"];
+
+    await use(phone, "Watch Luna every day through Tuesday", () => ends.map((to) => during(to)));
+    const last = h.model.requests.at(-1);
+    const told = last ? toolOutputs(last) : [];
+    expect(told).toMatchObject([
+      { ok: true, status: "watching" },
+      { ok: true, status: "watching" },
+      TOO_MANY,
+      TOO_MANY,
+    ]);
+    expect(counting.listed).toBe(2);
+    expect(counting.asked).toBe(2);
+    expect(await allWatches(h)).toHaveLength(2);
+
+    // Asked in a later run for a watch she has: its open times are not read again.
+    const again = await use(phone, "You are watching Saturday, yes?", watchLuna);
+    expect(again).toMatchObject({ ok: true, status: "already_watching", open_now: 1 });
+    expect(counting.asked).toBe(2);
+    expect(await allWatches(h)).toHaveLength(2);
+  });
+
+  it("sends nothing when the time passes while the business is asked again", async () => {
+    const { h, use, fake, counting } = await rig({ queueMode: "manual" });
+    const { phone, scope } = await newCustomer(h);
+    await use(phone, "Watch Luna for the next hour", () =>
+      during(new Date(START.getTime() + HOUR).toISOString(), START.toISOString()),
+    );
+    // It will start two seconds after the poll that finds it.
+    fake.addSlot("luna-salon", {
+      ...PRIYA,
+      startsAt: new Date(h.clock.now().getTime() + 15 * MINUTE + 2000),
+    });
+    h.clock.advanceMinutes(15);
+    expect(await h.metis.timerSweep.pollWatches()).toBe(1);
+    expect(await h.metis.timerSweep.raise()).toBe(1);
+
+    // The calendar takes three seconds to answer.
+    counting.whileAsked = () => h.clock.advanceMinutes(3 / 60);
+    await h.metis.inlineQueue?.drain();
+    expect(h.messaging.bodies(phone)).toEqual([]);
+    expect(await offersOf(scope)).toEqual([]);
+    expect((await allTimers(h))[0]).toMatchObject({ outcome: "skipped: the times had gone" });
+  });
+
+  it("shows one line for two times that would read the same in every word", async () => {
+    const { h, use, fake } = await rig({
+      services: [
+        { serviceId: "haircut", name: "Haircut", durationMinutes: 45, priceCents: 6500 },
+        { serviceId: "haircut-b", name: "Haircut", durationMinutes: 45, priceCents: 6500 },
+      ],
+    });
+    const { phone, scope } = await newCustomer(h);
+    await use(phone, WATCH, watchLuna);
+    expect((await allWatches(h))[0]?.serviceIds).toEqual(["haircut", "haircut-b"]);
+
+    fake.addSlot("luna-salon", PRIYA);
+    fake.addSlot("luna-salon", { ...PRIYA, serviceId: "haircut-b" });
+    expect((await pass(h, 15)).raised).toBe(1);
+    expect(h.messaging.bodies(phone)).toEqual([found(`1. ${PRIYA_LINE}`)]);
+    expect(await offersOf(scope)).toMatchObject([{ serviceId: "haircut", staffId: "priya" }]);
   });
 });

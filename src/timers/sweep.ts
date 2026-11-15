@@ -35,6 +35,7 @@ import type { IngestResult } from "../events/router.js";
 import type { InboundEvent } from "../events/types.js";
 import { mustWait, TIMER_LIMITS, type TimerSettings } from "./settings.js";
 import { bookable, FULL_ANSWER, newKeys, slotKey } from "./watch.js";
+import { bookedSince } from "./watch-queries.js";
 
 const DAY_MS = 86_400_000;
 
@@ -300,20 +301,7 @@ export class TimerSweep {
       // She booked there, for one of these services, after she asked. She has what she
       // was waiting for.
       const booked = await systemRun(this.deps.db, async (tx) => {
-        const [hers] = await tx
-          .select({ id: appointments.id })
-          .from(appointments)
-          .where(
-            and(
-              eq(appointments.customerId, watch.customerId),
-              eq(appointments.connectedBusinessId, watch.connectedBusinessId),
-              eq(appointments.status, "booked"),
-              inArray(appointments.serviceId, watch.serviceIds),
-              gt(appointments.createdAt, watch.createdAt),
-            ),
-          )
-          .limit(1);
-        if (!hers) {
+        if (!(await bookedSince(tx, watch))) {
           return false;
         }
         await this.endWatch(tx, watch.id, "booked", now);
@@ -388,12 +376,15 @@ export class TimerSweep {
         continue;
       }
       const fresh = newKeys(current, watch.snapshot);
+      // New times beyond the ones one text holds stay out of the snapshot, so they are
+      // still new at the next poll and are told then, if they are still open.
+      const heldOver = new Set(fresh.slice(TIMER_LIMITS.watchTimesPerText));
       // One step: the new snapshot and, when something is new, the one timer that tells her.
       await systemRun(this.deps.db, async (tx) => {
         const saved = await tx
           .update(watches)
           .set({
-            snapshot: current,
+            snapshot: current.filter((key) => !heldOver.has(key)),
             lastPolledAt: now,
             ...(fresh.length > 0
               ? {

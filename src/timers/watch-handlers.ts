@@ -2,20 +2,22 @@
 // stored as an offer and shown in a numbered text code wrote, exactly as a look she asked
 // for is (rule 10). No model is asked. See docs/timers.md.
 
-import { eq } from "drizzle-orm";
+import { and, eq, gt, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
 import type { Outbox } from "../actions/outbox.js";
 import { cleanLabel } from "../booking/clean.js";
 import type { BookingDesk } from "../booking/desk.js";
 import { type ListEntry, writeOptionsList } from "../booking/lists.js";
 import type { OpenSlot } from "../booking/types.js";
+import { lengthMinutes, whenText } from "../booking/wording.js";
 import type { Clock } from "../core/clock.js";
 import { idempotencyKey } from "../core/ids.js";
 import { ensureCustomerConversation, lockCustomer } from "../db/queries.js";
-import { connectedBusinesses, type TimerKind, watches } from "../db/schema.js";
+import { connectedBusinesses, offers, type TimerKind, watches } from "../db/schema.js";
 import { dispatchTimerText, type KindHandler, sendTimerText } from "./handlers.js";
 import { TIMER_LIMITS } from "./settings.js";
 import { bookable, keyService, keyStart, slotKey } from "./watch.js";
+import { bookedSince } from "./watch-queries.js";
 import { watchEndedText, watchFoundText } from "./wording.js";
 
 export interface WatchHandlersDeps {
@@ -89,9 +91,8 @@ export function watchHandlers(deps: WatchHandlersDeps): Partial<Record<TimerKind
     }
     // Asked outside any transaction: a slow calendar must not hold one open. An error is
     // left to throw, so that the event fails and is tried again.
-    const now = deps.clock.now();
     const wanted = new Set(data.data.keys);
-    const still: OpenSlot[] = [];
+    const open: OpenSlot[] = [];
     for (const [serviceId, stretch] of stretches) {
       const slots = await deps.booking.openTimes(business, {
         serviceId,
@@ -100,13 +101,17 @@ export function watchHandlers(deps: WatchHandlersDeps): Partial<Record<TimerKind
       });
       for (const slot of slots) {
         const itsKey = slotKey(slot);
-        if (wanted.has(itsKey) && bookable(slot) && slot.startsAt.getTime() > now.getTime()) {
+        if (wanted.has(itsKey) && bookable(slot)) {
           // A platform that lists one time twice still gives her one line for it.
           wanted.delete(itsKey);
-          still.push(slot);
+          open.push(slot);
         }
       }
     }
+    // The clock is read after the business has answered, not before: a time can start
+    // while a slow calendar is being asked, and it is then no longer one to show her.
+    const now = deps.clock.now();
+    const still = open.filter((slot) => slot.startsAt.getTime() > now.getTime());
     if (still.length === 0) {
       return "skipped: the times had gone";
     }
@@ -117,7 +122,27 @@ export function watchHandlers(deps: WatchHandlersDeps): Partial<Record<TimerKind
         a.staffId.localeCompare(b.staffId, "en") ||
         a.serviceId.localeCompare(b.serviceId, "en"),
     );
-    const entries: ListEntry[] = still.map((slot) => ({
+    // Two times that would read the same to her in every word are never both shown, as in
+    // find_open_times: a business can list one service twice. The first is kept.
+    const reads = new Set<string>();
+    const distinct = still.filter((slot) => {
+      const words = [
+        business.id,
+        slot.staffName,
+        slot.serviceName,
+        whenText(slot.startsAt, business.timezone),
+        slot.priceCents,
+        slot.terms.depositCents,
+        slot.terms.cancellationFeeCents,
+        lengthMinutes(slot),
+      ].join("|");
+      if (reads.has(words)) {
+        return false;
+      }
+      reads.add(words);
+      return true;
+    });
+    const entries: ListEntry[] = distinct.map((slot) => ({
       connectedBusinessId: business.id,
       businessName,
       businessAlsoCalled: business.alsoCalled ? cleanLabel(business.alsoCalled) || null : null,
@@ -132,19 +157,56 @@ export function watchHandlers(deps: WatchHandlersDeps): Partial<Record<TimerKind
       if (!again || again.endedAt !== null) {
         return "ended" as const;
       }
+      // She may have booked there while this timer waited its turn. She has what she was
+      // waiting for, so the watch ends here, as it would at its next poll.
+      if (await bookedSince(tx, again)) {
+        await tx
+          .update(watches)
+          .set({ endedAt: now, endReason: "booked" })
+          .where(and(eq(watches.id, again.id), isNull(watches.endedAt)));
+        return "booked" as const;
+      }
+      // A time that is already on a list she is holding is not told to her again: two of
+      // her watches can find the same time.
+      const holding = await tx
+        .select({
+          serviceId: offers.serviceId,
+          staffId: offers.staffId,
+          startsAt: offers.startsAt,
+        })
+        .from(offers)
+        .where(
+          and(
+            eq(offers.connectedBusinessId, business.id),
+            isNotNull(offers.shownSeq),
+            isNull(offers.retiredAt),
+            gt(offers.expiresAt, now),
+          ),
+        );
+      const held = new Set(holding.map(slotKey));
+      const unseen = entries.filter((entry) => !held.has(slotKey(entry.slot)));
+      if (unseen.length === 0) {
+        return "held" as const;
+      }
       return writeOptionsList(tx, {
         outbox: deps.outbox,
         customerId: scope.customerId,
         conversationId: await ensureCustomerConversation(tx, scope.customerId),
         key,
         now,
-        entries,
+        entries: unseen,
         text: watchFoundText(businessName),
         reason: `times a watch found, from timer ${timer.id}`,
       });
     });
     if (written === "ended") {
       return "skipped: the watch has ended";
+    }
+    if (written === "booked") {
+      return "skipped: she has booked there";
+    }
+    if (written === "held") {
+      return "skipped: she already has these times";
     }
     if (written === "another_list_on_its_way") {
       // A newer list could overtake the one that is going out, and she would get the older

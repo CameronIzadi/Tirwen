@@ -9,6 +9,7 @@ import { cleanLabel } from "../booking/clean.js";
 import type { ConnectedBusinessRow } from "../booking/desk.js";
 import { matchesService } from "../booking/search.js";
 import type { OfferedService } from "../booking/types.js";
+import type { Tx } from "../db/client.js";
 import { lockCustomer } from "../db/queries.js";
 import { connectedBusinesses, offers, upkeepItems, watches } from "../db/schema.js";
 import { safeErrorText } from "../secrets/redact.js";
@@ -74,6 +75,116 @@ function isTarget(value: WatchTarget | ToolOutput): value is WatchTarget {
   return "business" in value && "serviceIds" in value;
 }
 
+/** The most calls of watch_open_times in one run that may reach a business's calendar. */
+const MAX_CALLS_THAT_READ = 2;
+/** How many calls in each run have reached a calendar. Kept here: the context has no field for it. */
+const callsThatRead = new WeakMap<ToolContext, number>();
+
+const SET_UP_ENOUGH: ToolOutput = {
+  ok: false,
+  error: "this run has already set up watches enough. Stop here.",
+};
+
+/**
+ * Asked just before each calendar read of one call. The call is counted at its first read,
+ * and the answer is no when the run has used up its calls that read.
+ */
+function readGate(ctx: ToolContext): () => boolean {
+  let counted = false;
+  return () => {
+    if (counted) {
+      return true;
+    }
+    const soFar = callsThatRead.get(ctx) ?? 0;
+    if (soFar >= MAX_CALLS_THAT_READ) {
+      return false;
+    }
+    callsThatRead.set(ctx, soFar + 1);
+    counted = true;
+    return true;
+  };
+}
+
+type WatchSheHas =
+  | { watch: WatchRow; status: "watching" | "already_watching" }
+  | { tooMany: number };
+
+/**
+ * The watch that answers this request without a new one: the one this same event already
+ * made, or a live one that covers what is asked. Failing those, whether she is at her cap.
+ * Undefined means a new watch may be made.
+ */
+async function watchSheHas(
+  tx: Tx,
+  ctx: ToolContext,
+  asked: { businessId: string; serviceIds: readonly string[]; from: Date; to: Date },
+  now: Date,
+  maxLive: number,
+): Promise<WatchSheHas | undefined> {
+  const hers = await tx
+    .select()
+    .from(watches)
+    .where(
+      or(
+        eq(watches.createdByEventId, ctx.eventId),
+        and(isNull(watches.endedAt), gt(watches.windowTo, now)),
+      ),
+    )
+    .orderBy(asc(watches.createdAt))
+    .limit(200);
+  // A re-run of this event must not make a second watch. The end of the stretch tells
+  // two watches of one event apart: the start is moved up to now, so it can differ
+  // between two tries.
+  const mine = hers.find(
+    (watch) =>
+      watch.createdByEventId === ctx.eventId &&
+      watch.connectedBusinessId === asked.businessId &&
+      sameServices(watch.serviceIds, asked.serviceIds) &&
+      watch.windowTo.getTime() === asked.to.getTime(),
+  );
+  if (mine) {
+    return { watch: mine, status: "watching" };
+  }
+  const live = hers.filter((watch) => isLive(watch, now));
+  // She already has one only if it covers everything asked for: the whole stretch and
+  // every service. A watch for another day is a new watch.
+  const standing = live.find(
+    (watch) =>
+      watch.connectedBusinessId === asked.businessId &&
+      watch.windowFrom.getTime() <= asked.from.getTime() &&
+      watch.windowTo.getTime() >= asked.to.getTime() &&
+      asked.serviceIds.every((serviceId) => watch.serviceIds.includes(serviceId)),
+  );
+  if (standing) {
+    return { watch: standing, status: "already_watching" };
+  }
+  return live.length >= maxLive ? { tooMany: live.length } : undefined;
+}
+
+/** What the model is told about the watch, or about the cap. */
+function watchAnswer(made: WatchSheHas, openNow: number): ToolOutput {
+  if ("tooMany" in made) {
+    return {
+      ok: false,
+      error: `she already has ${made.tooMany} watches running, which is the most allowed. One must be stopped with stop_watch before another is set.`,
+    };
+  }
+  return {
+    ok: true,
+    status: made.status,
+    watch_id: made.watch.id,
+    place: made.watch.businessName,
+    until: made.watch.windowTo.toISOString(),
+    open_now: openNow,
+    note: [
+      "Code will text her the numbered times if a new one opens. Tell her you are watching, and until when.",
+      ...(openNow > 0
+        ? ["The times that are open now will not be reported as new. find_open_times shows them."]
+        : []),
+    ].join(" "),
+  };
+}
+
 /**
  * What a watch is for: one connected business and the platform's own ids for the services.
  * Both come from stored rows and the platform's answer. The model's words only choose
@@ -82,6 +193,7 @@ function isTarget(value: WatchTarget | ToolOutput): value is WatchTarget {
 async function whatToWatch(
   ctx: ToolContext,
   args: z.infer<typeof watchArgs>,
+  mayRead: () => boolean,
 ): Promise<WatchTarget | ToolOutput> {
   if (args.offer_id !== undefined) {
     const offerId = args.offer_id;
@@ -130,6 +242,9 @@ async function whatToWatch(
       ok: false,
       error: "more than one connected business has that name, so it is not clear which to watch",
     };
+  }
+  if (!mayRead()) {
+    return SET_UP_ENOUGH;
   }
   // Asked outside any transaction: a slow calendar must not hold one open.
   let services: OfferedService[];
@@ -182,7 +297,8 @@ const watchOpenTimes: ToolDef<z.infer<typeof watchArgs>> = {
       };
     }
 
-    const target = await whatToWatch(ctx, args);
+    const mayRead = readGate(ctx);
+    const target = await whatToWatch(ctx, args, mayRead);
     if (!isTarget(target)) {
       return target;
     }
@@ -193,6 +309,19 @@ const watchOpenTimes: ToolDef<z.infer<typeof watchArgs>> = {
         ok: false,
         error: "that business cannot take bookings from Metis just now, so it cannot be watched",
       };
+    }
+
+    // Asked first with no calendar read at all: a request that makes no new watch must
+    // not cost the business a look. The same checks are made again below, under her lock.
+    const asked = { businessId: business.id, serviceIds, from, to };
+    const early = await ctx.scope.run((tx) =>
+      watchSheHas(tx, ctx, asked, now, settings.watchMaxLive),
+    );
+    if (early) {
+      return watchAnswer(early, "watch" in early ? early.watch.snapshot.length : 0);
+    }
+    if (!mayRead()) {
+      return SET_UP_ENOUGH;
     }
 
     // The first snapshot. Times that are open at this moment are not news, so the watch
@@ -217,31 +346,9 @@ const watchOpenTimes: ToolDef<z.infer<typeof watchArgs>> = {
 
     const made = await ctx.scope.run(async (tx) => {
       await lockCustomer(tx, ctx.scope.customerId);
-      const hers = await tx
-        .select()
-        .from(watches)
-        .where(
-          or(
-            eq(watches.createdByEventId, ctx.eventId),
-            and(isNull(watches.endedAt), gt(watches.windowTo, now)),
-          ),
-        )
-        .orderBy(asc(watches.createdAt))
-        .limit(200);
-      const forThis = (watch: WatchRow) =>
-        watch.connectedBusinessId === business.id && sameServices(watch.serviceIds, serviceIds);
-      // A re-run of this event must not make a second watch.
-      const mine = hers.find((watch) => watch.createdByEventId === ctx.eventId && forThis(watch));
-      if (mine) {
-        return { watch: mine, status: "watching" as const };
-      }
-      const live = hers.filter((watch) => isLive(watch, now));
-      const standing = live.find(forThis);
-      if (standing) {
-        return { watch: standing, status: "already_watching" as const };
-      }
-      if (live.length >= settings.watchMaxLive) {
-        return { tooMany: live.length };
+      const has = await watchSheHas(tx, ctx, asked, now, settings.watchMaxLive);
+      if (has) {
+        return has;
       }
       const [watch] = await tx
         .insert(watches)
@@ -263,27 +370,10 @@ const watchOpenTimes: ToolDef<z.infer<typeof watchArgs>> = {
       }
       return { watch, status: "watching" as const };
     });
-    if ("tooMany" in made) {
-      return {
-        ok: false,
-        error: `she already has ${made.tooMany} watches running, which is the most allowed. One must be stopped with stop_watch before another is set.`,
-      };
-    }
-    const openNow = made.status === "watching" ? made.watch.snapshot.length : snapshot.length;
-    return {
-      ok: true,
-      status: made.status,
-      watch_id: made.watch.id,
-      place: made.watch.businessName,
-      until: made.watch.windowTo.toISOString(),
-      open_now: openNow,
-      note: [
-        "Code will text her the numbered times if a new one opens. Tell her you are watching, and until when.",
-        ...(openNow > 0
-          ? ["The times that are open now will not be reported as new. find_open_times shows them."]
-          : []),
-      ].join(" "),
-    };
+    return watchAnswer(
+      made,
+      "watch" in made && made.status === "watching" ? made.watch.snapshot.length : snapshot.length,
+    );
   },
 };
 
