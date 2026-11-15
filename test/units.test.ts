@@ -622,6 +622,55 @@ describe("removing what must not be stored", () => {
         JSON.stringify(withRef),
       ).not.toMatch(/\d{4}/);
     }
+    // A reference joined by one of the newer separators in front of a card of fifteen,
+    // sixteen or nineteen digits: the reference stays and the whole card goes. And a second
+    // card of fifteen digits with a seven-digit number after it: no card digit stays.
+    const newer = [
+      "\u2010",
+      "\u2011",
+      "\u2012",
+      "\u2013",
+      "\u2014",
+      "\u2015",
+      "\u00a0-\u00a0",
+      " \u2013 ",
+    ];
+    const behindNewer: { prefixes: string[]; length: number; layout: number[] }[] = [
+      { prefixes: ["34", "37"], length: 15, layout: [4, 4, 4, 3] },
+      { prefixes: ["34", "37"], length: 15, layout: [4, 6, 5] },
+      { prefixes: ["4", "51", "6011"], length: 16, layout: fours },
+      { prefixes: ["4", "6011"], length: 19, layout: [4, 4, 4, 4, 3] },
+    ];
+    for (let n = 0; n < 480; n += 1) {
+      const kind = behindNewer[n % behindNewer.length] as (typeof behindNewer)[0];
+      const card = makeCard(from(kind.prefixes), kind.length);
+      const joint = newer[n % newer.length] as string;
+      let ref = 4000 + pick(1000);
+      // Half the references would pair with the card's first twelve digits if they could.
+      if (n % 2 === 0 && kind.layout[1] === 4) {
+        for (
+          let tries = 0;
+          tries < 1000 && !passesCheckDigit(`${ref}${card.slice(0, 12)}`);
+          tries += 1
+        ) {
+          ref = ref === 4999 ? 4000 : ref + 1;
+        }
+      }
+      const withRef = `Ref ${ref}${joint}${write(card, kind.layout, " ")}`;
+      distinct.add(shapeOf(withRef));
+      expect(redactInbound(withRef), JSON.stringify(withRef)).toBe(
+        `Ref ${ref}${joint}[card number removed]`,
+      );
+
+      const first = makeCard(from(["4", "51", "6011"]), 16);
+      const amex = makeCard(from(["34", "37"]), 15);
+      const amexLayout = n % 2 === 0 ? [4, 4, 4, 3] : [4, 6, 5];
+      const pair = `Cards ${write(first, fours, " ")} ${write(amex, amexLayout, " ")} 555 2671`;
+      const cleanedPair = redactInbound(pair);
+      distinct.add(shapeOf(pair));
+      expect(cleanedPair, JSON.stringify(pair)).toContain("[card number removed]");
+      expect(withoutPhone(cleanedPair, " 555 2671"), JSON.stringify(pair)).not.toMatch(/\d/);
+    }
     for (const gap of gaps) {
       expect(used.gaps.get(gap) ?? 0, JSON.stringify(gap)).toBeGreaterThan(20);
     }
