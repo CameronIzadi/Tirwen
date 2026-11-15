@@ -389,6 +389,14 @@ export function herBookingTools(
         if (await endingOnItsWay(tx, old.id)) {
           return { refused: "a change to that entry is already on its way to her" };
         }
+        // An entry whose time has passed is no longer among those ahead of her. Correcting
+        // it to a time ahead adds one to them, so it is held to the same limit as a new one.
+        if (
+          !(old.startsAt.getTime() > now.getTime()) &&
+          (await entriesAhead(tx, now)) >= MAX_ENTRIES_AHEAD
+        ) {
+          return { refused: "her list already holds as many entries of her own as it can" };
+        }
         const startsAt = args.starts_at === undefined ? old.startsAt : new Date(args.starts_at);
         const problem = timeProblem(startsAt, now);
         if (problem) {

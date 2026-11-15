@@ -505,6 +505,51 @@ describe("stored words are cleaned, and a time must make sense", () => {
     expect(lines.filter((line) => line.startsWith("- "))).toHaveLength(20);
     expect(lines.at(-1)).toBe("And 30 more.");
   });
+
+  it("does not let a correction bring a past entry back ahead of her once her list is full", async () => {
+    const MOVED = "The show I told you about moved to December";
+    let pastId = "";
+    const { h, phone, scope } = await start(db(), {
+      [MOVED]: once("change_own_entry", () => ({
+        entry_id: pastId,
+        starts_at: "2026-12-20T20:00:00-05:00",
+      })),
+    });
+    const row = (title: string, startsAt: Date) => ({
+      customerId: scope.customerId,
+      title,
+      startsAt,
+      timezone: "America/New_York",
+      status: "confirmed" as const,
+      confirmedAt: h.clock.now(),
+      readBackSeq: 1,
+    });
+    const now = h.clock.now().getTime();
+    const [past] = await scope.run((tx) =>
+      tx
+        .insert(ownEntries)
+        .values(row("Show", new Date(now - 3_600_000)))
+        .returning({ id: ownEntries.id }),
+    );
+    pastId = past?.id ?? "";
+    await scope.run((tx) =>
+      tx
+        .insert(ownEntries)
+        .values(
+          Array.from({ length: 50 }, (_, n) =>
+            row(`Thing ${n}`, new Date(now + (n + 1) * 3_600_000)),
+          ),
+        ),
+    );
+
+    await h.text(phone, MOVED);
+    expect(lastOutputs(h)).toEqual([
+      { ok: false, error: "her list already holds as many entries of her own as it can" },
+    ]);
+    // Nothing was written for the correction, and her list still holds exactly the fifty.
+    expect(await entriesOf(scope)).toHaveLength(51);
+    expect((await listOf(h, scope)).timed).toHaveLength(50);
+  });
 });
 
 describe("an entry linked to a phone call", () => {
