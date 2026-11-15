@@ -43,6 +43,34 @@
       "when": 1794763430700,
       "tag": "0005_arrival_order",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1794767842321,
+      "tag": "0006_her_bookings_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1794767843321,
+      "tag": "0007_her_bookings_security",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1794768489809,
+      "tag": "0008_run_trace",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1794768490872,
+      "tag": "0009_run_trace_security",
+      "breakpoints": true
     }
   ]
 }

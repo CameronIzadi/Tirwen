@@ -7,6 +7,7 @@ import {
   type Channel,
   conversations,
   customerIdentities,
+  customers,
   events,
   messages,
   offers,
@@ -235,4 +236,33 @@ export async function sheWroteAfter(tx: Tx, eventId: string): Promise<boolean> {
     )
     .limit(1);
   return later !== undefined;
+}
+
+/**
+ * Turns the use of one customer's conversations to improve Metis off or on. While it is
+ * off, no run_steps rows are written for her runs. Her messages are still stored: they
+ * are her conversation and what Metis remembers.
+ *
+ * Call it in a transaction of the owner role, from the settings page she signs in to. The
+ * run role has no right to write this column, so nothing a model does can change it.
+ * Returns false when there is no such customer.
+ */
+export async function setImprovementUse(
+  tx: Tx,
+  customerId: string,
+  on: boolean,
+  now: Date,
+): Promise<boolean> {
+  const [her] = await tx
+    .select({ offAt: customers.improvementOffAt })
+    .from(customers)
+    .where(eq(customers.id, customerId))
+    .for("update");
+  if (!her) {
+    return false;
+  }
+  // Asked twice to switch it off, the first time stays on record.
+  const offAt = on ? null : (her.offAt ?? now);
+  await tx.update(customers).set({ improvementOffAt: offAt }).where(eq(customers.id, customerId));
+  return true;
 }

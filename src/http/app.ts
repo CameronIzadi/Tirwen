@@ -7,7 +7,9 @@ import { renderApprovalPage, renderResultPage } from "../approvals/page.js";
 import type { Approvals } from "../approvals/service.js";
 import type { FakeMessaging, FakeVoice } from "../channels/fake.js";
 import { readLinqEvent, verifyLinqSignature } from "../channels/linq.js";
+import type { Db } from "../db/client.js";
 import type { Router } from "../events/router.js";
+import { registerDevViewer } from "./dev-viewer.js";
 
 export interface HttpDeps {
   router: Router;
@@ -18,6 +20,12 @@ export interface HttpDeps {
    * customer here.
    */
   dev?: { messaging?: FakeMessaging | undefined; voice: FakeVoice } | undefined;
+  /**
+   * Present only when METIS_ENV is "development": the pages for reading conversations and
+   * how each reply was reached. Unlike `dev`, it is there with Linq connected too, because
+   * it only reads.
+   */
+  devViewer?: { db: Db } | undefined;
   /** Present only when Linq is connected: what its webhook route checks deliveries against. */
   linq?: { webhookSecret: string; ourNumber: string } | undefined;
   /**
@@ -228,6 +236,10 @@ export function createHttpApp(deps: HttpDeps): Hono {
         calls: dev.voice.calls.map((entry) => ({ callId: entry.brief.callId, brief: entry.brief })),
       }),
     );
+  }
+
+  if (deps.devViewer) {
+    registerDevViewer(app, deps.devViewer.db);
   }
 
   return app;

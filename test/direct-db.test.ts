@@ -629,9 +629,7 @@ describe("offers and appointments, one customer's each", () => {
     const actionId = await addAction(a, "booking.make");
     const [kept] = await a.run((tx) => tx.select().from(actions).where(eq(actions.id, actionId)));
     expect(kept?.kind).toBe("booking.make");
-    expect(await refusal(addAction(a, "booking.cancel" as ActionKind))).toMatch(
-      /actions_kind_check/,
-    );
+    expect(await refusal(addAction(a, "booking.move" as ActionKind))).toMatch(/actions_kind_check/);
     for (const kind of ["message.send", "call.place", "payment.make"] as const) {
       await addAction(a, kind);
     }
