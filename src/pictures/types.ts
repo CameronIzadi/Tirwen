@@ -56,6 +56,11 @@ export interface MakeRequest {
   /** Width and height in pixels, one of the sizes the adapter says it takes. */
   size: string;
   quality: "low" | "medium" | "high";
+  /**
+   * A value that stands for the customer and says nothing about her: a hash of her id.
+   * The provider asks for one so that it can tell one end user's requests from another's.
+   */
+  safetyId?: string | undefined;
 }
 
 export interface MadePicture {
