@@ -896,6 +896,15 @@ describe("removing what must not be stored", () => {
     );
   });
 
+  it("Y1: removes the whole of a next card whose last group begins a phone number", () => {
+    const cleaned = redactInbound("Cards 2720 4252 9500 5031 6011 2275 7427 591 555 2671");
+    expect(cleaned).toBe("Cards [card number removed] 555 2671");
+    // A card's own tail and the first group of a phone number are still left whole.
+    expect(redactInbound("ref 12 5571.6149.7196.5096 555 010 0199")).toBe(
+      "ref 12 [card number removed] 555 010 0199",
+    );
+  });
+
   it("scrubs a date of birth in the forms an office would write or read back", () => {
     const secrets = ["1999-04-02", "Acme Health 12345"];
     for (const said of [
