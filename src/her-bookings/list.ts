@@ -17,7 +17,7 @@ import {
 } from "./wording.js";
 
 /** The most rows of each kind one list reads. */
-const MAX_ROWS = 50;
+export const MAX_ROWS = 50;
 /** How long a phone booking stays on her list after the call ended. Code cannot know when it is over. */
 const PHONE_BOOKING_SHOWN_MS = 30 * 86_400_000;
 /** The most ended calls looked through for ones that ended as booked. */

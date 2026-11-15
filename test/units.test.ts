@@ -1096,6 +1096,7 @@ describe("tools offered by kind of run", () => {
       "add_own_entry",
       "book_by_phone",
       "book_offer",
+      "cancel_booking",
       "change_own_entry",
       "create_task",
       "find_open_times",

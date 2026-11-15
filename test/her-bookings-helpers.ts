@@ -1,4 +1,4 @@
-// What test/her-list.test.ts and test/own-entries.test.ts share: a customer with the demo
+// What the tests of her bookings share: a customer with the demo
 // salons connected, and scripted turns for the things a model does around her list.
 
 import { asc, eq } from "drizzle-orm";
@@ -7,7 +7,14 @@ import type { ModelRequest } from "../src/agent/model.js";
 import { call } from "../src/agent/models/scripted.js";
 import type { FakeBooking } from "../src/booking/fake.js";
 import type { Database } from "../src/db/client.js";
-import { calls, events, ownEntries } from "../src/db/schema.js";
+import {
+  type ActionKind,
+  actions,
+  appointments,
+  calls,
+  events,
+  ownEntries,
+} from "../src/db/schema.js";
 import { type Scope, systemRun } from "../src/db/scope.js";
 import type { IngestResult } from "../src/events/router.js";
 import {
@@ -222,3 +229,88 @@ export async function contextAfter(
 export const entriesOf = (scope: Scope) =>
   scope.run((tx) => tx.select().from(ownEntries).orderBy(asc(ownEntries.createdAt)));
 export const callsOf = (scope: Scope) => scope.run((tx) => tx.select().from(calls));
+
+// Cancelling and moving a direct booking: what test/cancel-booking.test.ts and
+// test/move-booking.test.ts share.
+
+export const CANCEL = "cancel my appointment";
+export const LUNA_WHEN = "Sat, Nov 14 at 11:00 AM";
+export const CANCELLED_LUNA = `Cancelled. Haircut at Luna Salon, ${LUNA_WHEN} with Dana.`;
+export const NOTHING_COMING_UP = "You have nothing coming up that I know of.";
+
+/** Her direct bookings as a run's context lists them. */
+export function knownAppointments(request: ModelRequest): { appointment_id: string }[] {
+  return (whatTheModelKnows(request).her_appointments ?? []) as { appointment_id: string }[];
+}
+
+/** The model asks to cancel the first booking in its context, and names nothing else. */
+export const cancelFirst: Turn = once("cancel_booking", (request) => {
+  const appointment = knownAppointments(request)[0];
+  if (!appointment) {
+    throw new Error("the run's context shows no booking of hers");
+  }
+  return { appointment_id: appointment.appointment_id };
+});
+
+/** The model asks to cancel a booking by an id the test hands it, wherever that id came from. */
+export const cancelId = (id: () => string | undefined): Turn =>
+  once("cancel_booking", () => ({ appointment_id: id() }));
+
+/** The model names the offer with this option number, read from its own context. */
+export const bookOption =
+  (option: number): Turn =>
+  (request, outputs) => {
+    if (outputs.length > 0) {
+      return undefined;
+    }
+    const offer = shownOffers(request).find((candidate) => candidate.option === option);
+    if (!offer) {
+      throw new Error(`the run's context shows no option ${option}`);
+    }
+    return [call("book_offer", { offer_id: offer.offer_id })];
+  };
+
+export const appointmentsOf = (scope: Scope) =>
+  scope.run((tx) => tx.select().from(appointments).orderBy(asc(appointments.createdAt)));
+
+export const actionsOfKind = (scope: Scope, kind: ActionKind) =>
+  scope.run((tx) =>
+    tx.select().from(actions).where(eq(actions.kind, kind)).orderBy(asc(actions.createdAt)),
+  );
+
+/** Her tap on an approval page. */
+export const tap = (h: Harness, token: string) =>
+  h.metis.http.request(`/a/${token}`, { method: "POST" });
+
+/**
+ * A customer who has the demo Saturday's first haircut booked: Luna Salon at 11:00 AM with
+ * Dana. `turns` are the other things the model does in the test.
+ */
+export async function startBooked(
+  database: Database,
+  turns: Record<string, Turn>,
+  otherwise?: Turn,
+) {
+  const started = await start(
+    database,
+    { [ASK_HAIRCUT]: lookForHaircut, "1": bookFirst, ...turns },
+    otherwise,
+  );
+  await started.h.text(started.phone, ASK_HAIRCUT);
+  await started.h.text(started.phone, "1");
+  const [appointment] = await appointmentsOf(started.scope);
+  if (appointment?.status !== "booked" || !appointment.providerRef) {
+    throw new Error("the haircut was not booked");
+  }
+  return { ...started, appointment, bookedRef: appointment.providerRef };
+}
+
+/** Sets the cancellation fee of a stored appointment, as a business with such a fee would have. */
+export async function setFee(h: Harness, appointmentId: string, cents: number): Promise<void> {
+  await systemRun(h.metis.db, (tx) =>
+    tx
+      .update(appointments)
+      .set({ cancellationFeeCents: cents })
+      .where(eq(appointments.id, appointmentId)),
+  );
+}

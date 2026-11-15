@@ -1,18 +1,29 @@
-// The tools for her list and for the things she booked herself. They record her own
-// entries and text her. Nothing here reaches a business, so none of them goes through
-// policy's decisions about calls, payments or bookings.
+// The tools for her list, for the things she booked herself, and for cancelling a direct
+// booking. The first two kinds record her own entries and text her, and reach no business.
+// cancel_booking does reach one, so it goes through `propose` and `carryOut`: policy
+// decides and the outbox records.
 //
 // The tools are built by a factory that is handed the pieces of src/agent/tools.ts it needs,
 // so this folder imports only types from there and the two files do not import each other.
 
+import { eq } from "drizzle-orm";
 import { z } from "zod";
 import type { ActionRow } from "../actions/outbox.js";
 import { MessagePayload } from "../actions/payloads.js";
-import type { TextStatus, ToolContext, ToolDef, ToolOutput } from "../agent/tools.js";
+import { decideCancel } from "../agent/policy.js";
+import type {
+  Proposal,
+  Subject,
+  TextStatus,
+  ToolContext,
+  ToolDef,
+  ToolOutput,
+} from "../agent/tools.js";
 import { cleanLabel } from "../booking/clean.js";
+import { idempotencyKey } from "../core/ids.js";
 import type { Tx } from "../db/client.js";
-import { lockCustomer } from "../db/queries.js";
-import { type ActionStatus, ownEntries, type Trust } from "../db/schema.js";
+import { lockCustomer, sheWroteAfter } from "../db/queries.js";
+import { type ActionStatus, ownEntries, runs, type Trust } from "../db/schema.js";
 import {
   bookedCallBusiness,
   endingOnItsWay,
@@ -23,6 +34,14 @@ import {
   MAX_ENTRIES_AHEAD,
 } from "./entries.js";
 import { herListForModel, herListText, loadHerList } from "./list.js";
+import {
+  cancellationsOf,
+  cancelState,
+  copyOf,
+  factsOf,
+  loadAppointment,
+  loadForHerCancel,
+} from "./standing.js";
 import { addedText, changedText, removedText } from "./wording.js";
 
 /** The pieces of src/agent/tools.ts these tools are built from. */
@@ -41,6 +60,19 @@ export interface HerBookingsKit {
   dispatchText(ctx: ToolContext, action: ActionRow): Promise<TextStatus>;
   mayText(ctx: ToolContext): boolean;
   settled(status: ActionStatus): TextStatus;
+  /** Records an outgoing action after policy has decided, or finds the one already recorded. */
+  propose(
+    ctx: ToolContext,
+    input: {
+      kind: "booking.cancel";
+      key: string;
+      load(tx: Tx, now: Date): Promise<Subject>;
+    },
+  ): Promise<Proposal>;
+  /** Sends an approved action, or makes sure she has the link for one that waits for her. */
+  carryOut(ctx: ToolContext, proposal: Proposal): Promise<ToolOutput>;
+  /** The message that started this event, as stored. */
+  startingMessage(tx: Tx, eventId: string): Promise<{ body: string } | undefined>;
 }
 
 const PHONE_NOTE =
@@ -422,5 +454,76 @@ export function herBookingTools(
     },
   });
 
-  return [herBookings, addOwnEntry, changeOwnEntry, removeOwnEntry];
+  const cancelBooking = tool({
+    name: "cancel_booking",
+    description:
+      "Cancel one of the bookings Metis made straight into a business's calendar, when she asks in her own message. Give its appointment_id from her_appointments, and nothing else. Code checks her words against it, or asks her to approve on a page, and tells her the result itself. It cannot cancel a booking made by phone or something she booked herself. To move a booking to another time, do not use this: use find_open_times with moving_appointment_id.",
+    // Strict: the model names one stored booking. It cannot describe a cancellation.
+    args: z.strictObject({ appointment_id: z.uuid() }),
+    trust: kit.HER_WORDS_ONLY,
+    async run(ctx, args) {
+      // She is told how a cancellation went by a text from code, and that text is one of
+      // the run's three. A run that has none left does not cancel.
+      if (!mayText(ctx)) {
+        return {
+          ok: false,
+          error:
+            "no more texts can go to her in this run, so she could not be told how the cancellation went. Stop here.",
+        };
+      }
+      const proposal = await kit.propose(ctx, {
+        kind: "booking.cancel",
+        // One key per booking per event. A re-run finds the first record.
+        key: idempotencyKey("event", ctx.eventId, "cancel", args.appointment_id),
+        load: async (tx, now): Promise<Subject> => {
+          // Row security shows only her own appointments, so an id from anywhere else finds nothing.
+          const appointment = await loadAppointment(tx, args.appointment_id);
+          const earlier = appointment ? await cancellationsOf(tx, appointment.id) : [];
+          const sameEvent = await tx
+            .select({ id: runs.id })
+            .from(runs)
+            .where(eq(runs.eventId, ctx.eventId));
+          const runIds = new Set(sameEvent.map((run) => run.id));
+          const waiting = earlier.filter((row) => row.status === "awaiting_approval");
+          const state = cancelState(earlier);
+          const started = await kit.startingMessage(tx, ctx.eventId);
+          const sheWroteLater = await sheWroteAfter(tx, ctx.eventId);
+          const list = await loadForHerCancel(tx, now);
+          return {
+            before: {
+              // A cancellation of unknown outcome is never offered again, with or without
+              // her tap, so it is reported as one that this event already met.
+              state:
+                state === "none"
+                  ? "none"
+                  : state === "in_flight"
+                    ? "in_flight"
+                    : "unknown_this_event",
+              waiting,
+              askedThisEvent: waiting.find((row) => row.runId !== null && runIds.has(row.runId)),
+            },
+            decide: async (before) =>
+              decideCancel({
+                trust: ctx.trust,
+                appointment: factsOf(appointment),
+                now,
+                earlier:
+                  before === "none" ? "none" : before === "in_flight" ? "in_flight" : "unknown",
+                // A list too long to read whole is not read against at all: she taps.
+                herMessage: list.whole ? started?.body : undefined,
+                bookings: list.bookings,
+                others: list.others,
+                sheWroteLater,
+              }),
+            missing: appointment ? undefined : "that booking is not one of hers",
+            // Every value is copied from the stored appointment. The model named it and nothing else.
+            payload: () => (appointment ? { ...copyOf(appointment) } : {}),
+          };
+        },
+      });
+      return kit.carryOut(ctx, proposal);
+    },
+  });
+
+  return [herBookings, addOwnEntry, changeOwnEntry, removeOwnEntry, cancelBooking];
 }

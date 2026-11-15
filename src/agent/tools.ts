@@ -4,6 +4,7 @@ import type { ActionRow, Outbox } from "../actions/outbox.js";
 import {
   BookingPayload,
   CallPayload,
+  CancelPayload,
   MessagePayload,
   PaymentPayload,
 } from "../actions/payloads.js";
@@ -50,15 +51,26 @@ import {
 } from "../db/schema.js";
 import { ClaimLost, type Scope } from "../db/scope.js";
 import { MessageReceived } from "../events/types.js";
+import {
+  type AppointmentRow,
+  cancellationsOf,
+  cancelState,
+  copyOf,
+  factsOf,
+  loadAppointment,
+} from "../her-bookings/standing.js";
 import { herBookingTools } from "../her-bookings/tools.js";
+import { cancelSummary, moveOptionsText, moveSummary } from "../her-bookings/wording.js";
 import { safeErrorText } from "../secrets/redact.js";
 import { secretPlaceholder } from "../secrets/vault.js";
 import type { ToolSpec } from "./model.js";
 import {
   allowMessageToCustomer,
+  bookingStands,
   type Decision,
   decideBooking,
   decideCall,
+  decideMove,
   decidePayment,
   type Earlier,
   groundInHerWords,
@@ -189,7 +201,7 @@ function recordText(
   extra: {
     sealed?: Record<string, string>;
     approval?: { id: string; actionId: string; ttlMinutes: number };
-    options?: { retires: string[] };
+    options?: { retires: string[]; moves?: string };
     about?: string[];
     entry?: MessagePayload["entry"];
   } = {},
@@ -236,7 +248,7 @@ async function dispatchText(ctx: ToolContext, action: ActionRow): Promise<TextSt
  * may have, so that a reply does not say them a second time.
  */
 async function rememberResult(ctx: ToolContext, action: ActionRow): Promise<void> {
-  if (action.kind !== "booking.make") {
+  if (action.kind !== "booking.make" && action.kind !== "booking.cancel") {
     return;
   }
   const texts = await ctx.scope.run((tx) =>
@@ -304,7 +316,7 @@ async function loadBusiness(tx: Tx, businessId: string): Promise<BusinessRow | u
   return row;
 }
 
-interface EarlierActions {
+export interface EarlierActions {
   state: Earlier;
   /** Requests of this kind to this business that are still waiting for her tap. */
   waiting: ActionRow[];
@@ -414,10 +426,24 @@ function describeExisting(action: ActionRow): ToolOutput {
     case "sent":
       if (action.kind === "booking.make") {
         // A booking has its answer at once, and code tells her itself.
+        if (action.payload.moves !== undefined) {
+          return {
+            ok: true,
+            status: "booked",
+            note: "The new time is booked. Code releases her old time and tells her how the whole move went. Do not repeat it, and do not call cancel_booking.",
+          };
+        }
         return {
           ok: true,
           status: "booked",
           note: "It is booked. Code sends her the confirmation. Do not repeat it.",
+        };
+      }
+      if (action.kind === "booking.cancel") {
+        return {
+          ok: true,
+          status: "cancelled",
+          note: "It is cancelled. Code sends her the result. Do not repeat it.",
         };
       }
       return {
@@ -451,7 +477,14 @@ function summaryFor(action: ActionRow, business: BusinessRow | undefined): Appro
     // The place, the service, the person, the time, the price and any fee, all from the
     // stored action. Nothing moves when she taps, so no amount is shown as a charge.
     const payload = BookingPayload.parse(action.payload);
-    return bookingSummary(payload, payload.repeatAfterUnknown === true);
+    // A move's page names both times, and the fee on the old one when there is one.
+    return payload.moves
+      ? moveSummary(payload, payload.moves, payload.repeatAfterUnknown === true)
+      : bookingSummary(payload, payload.repeatAfterUnknown === true);
+  }
+  if (action.kind === "booking.cancel") {
+    // The place, the service, the person and the time, from the stored action.
+    return cancelSummary(CancelPayload.parse(action.payload));
   }
   const name = business?.name ?? "this business";
   if (action.kind === "call.place") {
@@ -607,13 +640,13 @@ const NOT_SENT: ToolOutput = {
   note: "The text with her approval link could not be sent, so nothing is waiting. Do not try again in this run.",
 };
 
-type Proposal = { kind: "denied"; reason: string } | { kind: "action"; action: ActionRow };
+export type Proposal = { kind: "denied"; reason: string } | { kind: "action"; action: ActionRow };
 
 /**
  * What one proposal is about, loaded inside the deciding transaction: what happened before
  * at the same place, how policy decides, and what would be written down.
  */
-interface Subject {
+export interface Subject {
   /** The business in her own list that a call or payment is for. A booking has none. */
   businessId?: string | undefined;
   before: EarlierActions;
@@ -627,7 +660,7 @@ interface Subject {
 const NOTHING_BEFORE: EarlierActions = { state: "none", waiting: [], askedThisEvent: undefined };
 
 /**
- * Records a call, a payment or a booking, or finds the one already recorded. Everything is
+ * Records a call, a payment, a booking or a cancellation, or finds the one already recorded. Everything is
  * decided in one transaction: what happened before, what policy says, and what is written
  * down. Transactions for one customer take turns, so two requests that arrive together
  * cannot both find nothing and both go ahead.
@@ -635,7 +668,7 @@ const NOTHING_BEFORE: EarlierActions = { state: "none", waiting: [], askedThisEv
 async function propose(
   ctx: ToolContext,
   input: {
-    kind: "call.place" | "payment.make" | "booking.make";
+    kind: "call.place" | "payment.make" | "booking.make" | "booking.cancel";
     key: string;
     load(tx: Tx, now: Date): Promise<Subject>;
   },
@@ -746,11 +779,14 @@ async function carryOut(ctx: ToolContext, proposal: Proposal): Promise<ToolOutpu
     return describeExisting(action);
   }
   const result = await ctx.outbox.dispatch(ctx.scope, action.id);
+  // A cancellation is told to her the same way a booking is, so everything below that
+  // counts and remembers a booking's result does the same for a cancellation's.
+  const toldByCode = action.kind === "booking.make" || action.kind === "booking.cancel";
   // The text that tells her how a booking went is code's, in fixed words. If it clearly
   // did not go out, the same stored words are sent once more here, as a recorded text of
   // its own. Whether she is told does not hang on what the model says next, or on whether
   // it has already replied in this run.
-  if (action.kind === "booking.make" && result.status !== "skipped" && result.notice === "failed") {
+  if (toldByCode && result.status !== "skipped" && result.notice === "failed") {
     const again = await ctx.outbox.tellBookingResult(ctx.scope, action.id, `again:${ctx.eventId}`);
     // An earlier try at this event that could not be confirmed is still not confirmed.
     result.notice =
@@ -772,11 +808,20 @@ async function carryOut(ctx: ToolContext, proposal: Proposal): Promise<ToolOutpu
       } else if (result.notice === "unknown") {
         ctx.textUnconfirmed = true;
       } else if (result.notice === "failed") {
-        return {
-          ok: true,
-          status: "booked",
-          note: "It is booked, but the confirmation text did not go out. Tell her it is booked.",
-        };
+        return action.kind === "booking.cancel"
+          ? {
+              ok: true,
+              status: "cancelled",
+              note: "It is cancelled, but the text telling her did not go out. Tell her it is cancelled.",
+            }
+          : {
+              ok: true,
+              status: "booked",
+              note:
+                action.payload.moves !== undefined
+                  ? "The new time is booked, but the text that tells her how the move went did not go out. Code sends it again later. Tell her only that the new time is booked."
+                  : "It is booked, but the confirmation text did not go out. Tell her it is booked.",
+            };
       }
       return describeExisting({ ...action, status: "sent" });
     case "skipped":
@@ -788,10 +833,7 @@ async function carryOut(ctx: ToolContext, proposal: Proposal): Promise<ToolOutpu
       }
       // For a booking, the notice that it failed or could not be confirmed is one of the
       // run's texts, as its confirmation would have been.
-      if (
-        action.kind === "booking.make" &&
-        (result.notice === "sent" || result.notice === "unknown")
-      ) {
+      if (toldByCode && (result.notice === "sent" || result.notice === "unknown")) {
         ctx.textsTried += 1;
         await rememberResult(ctx, action);
         ctx.replied = ctx.replied || result.notice === "sent";
@@ -1146,23 +1188,47 @@ async function reportOptions(
       .where(eq(offers.textActionId, text.id))
       .orderBy(asc(offers.optionNumber)),
   );
+  const listed = MessagePayload.safeParse(text.payload);
+  const forMove = listed.success && listed.data.options?.moves !== undefined;
   return {
     ok: true,
     status: "shown",
     offers: shown.map(offerForModel),
-    note: "Code has texted her these numbered times. Do not repeat them. Stop here and wait for her answer. When it comes, call book_offer with the offer_id she chose.",
+    note: forMove
+      ? "Code has texted her these numbered times to move her booking to. Do not repeat them. Stop here and wait for her answer. When it comes, call book_offer with the offer_id she chose. Code releases her old time itself. Do not call cancel_booking."
+      : "Code has texted her these numbered times. Do not repeat them. Stop here and wait for her answer. When it comes, call book_offer with the offer_id she chose.",
   };
+}
+
+/**
+ * The booking a list of times is for moving, if it can be moved: it stands, and no
+ * cancellation of it is going out or is of unknown outcome. Call inside her scope.
+ */
+async function movable(
+  tx: Tx,
+  appointmentId: string,
+  now: Date,
+): Promise<AppointmentRow | undefined> {
+  const appointment = await loadAppointment(tx, appointmentId);
+  if (!appointment || !bookingStands(factsOf(appointment), now)) {
+    return undefined;
+  }
+  return cancelState(await cancellationsOf(tx, appointment.id)) === "none"
+    ? appointment
+    : undefined;
 }
 
 const findOpenTimes = tool({
   name: "find_open_times",
   description:
-    "Look for open appointment times at businesses that take bookings from Metis directly, with no phone call. Give the service she asked for and the stretch of time to look in, as ISO 8601 times with an offset. Code texts her the numbered times it finds, so do not repeat them. Wait for her answer, then use book_offer.",
+    "Look for open appointment times at businesses that take bookings from Metis directly, with no phone call. Give the service she asked for and the stretch of time to look in, as ISO 8601 times with an offset. Code texts her the numbered times it finds, so do not repeat them. Wait for her answer, then use book_offer. To move a booking Metis made to another time, give its appointment_id as moving_appointment_id as well.",
   args: z.object({
     service: shortText(60),
     from: z.iso.datetime({ offset: true }),
     to: z.iso.datetime({ offset: true }),
     business_id: z.uuid().optional(),
+    /** One of her bookings, when the times are wanted to move it to. */
+    moving_appointment_id: z.uuid().optional(),
   }),
   trust: HER_WORDS_ONLY,
   async run(ctx, args) {
@@ -1190,6 +1256,19 @@ const findOpenTimes = tool({
     const before = await ctx.scope.run((tx) => ctx.outbox.findByKey(tx, key));
     if (before) {
       return reportOptions(ctx, before, await dispatchText(ctx, before));
+    }
+    // A list for a move is written only for a booking that can be moved. This is settled
+    // before any business is asked anything.
+    const movingId = args.moving_appointment_id;
+    if (movingId !== undefined) {
+      const stands = await ctx.scope.run((tx) => movable(tx, movingId, now));
+      if (!stands) {
+        return {
+          ok: false,
+          error:
+            "that booking cannot be moved: it is not a confirmed booking of hers with its time still ahead, or a cancellation of it is under way or could not be confirmed",
+        };
+      }
     }
     // Every look that reaches the businesses counts, whether or not it finds anything.
     if (ctx.looksTried >= MAX_LOOKS_PER_RUN) {
@@ -1370,7 +1449,7 @@ const findOpenTimes = tool({
         ).length;
         return { ...row, line: offerLine(optionNumber, row, twins > 1) };
       });
-    const { action } = await ctx.scope.run(async (tx) => {
+    const step = await ctx.scope.run(async (tx) => {
       await lockCustomer(tx, ctx.scope.customerId);
       // Another run of this event wrote the text already, and its offers with it.
       const raced = await ctx.outbox.findByKey(tx, key);
@@ -1402,12 +1481,19 @@ const findOpenTimes = tool({
         .limit(1);
       const highest = last?.optionNumber ?? 0;
       const rows = numbered(highest + chosen.length > MAX_OPTION_NUMBER ? 1 : highest + 1);
+      // The booking to be moved is read again here, under the lock: the businesses were
+      // asked in between, and the text must name the booking as it stands now.
+      const moving = movingId === undefined ? undefined : await movable(tx, movingId, now);
+      if (movingId !== undefined && !moving) {
+        return { action: undefined, gone: true };
+      }
       // Code writes the text from the rows it is about to store, one numbered line each.
       // The model's words are not in it, so what she sees and what is stored cannot differ.
-      const body = optionsText(
-        rows.map((row) => row.line),
-        rows.some((row) => row.depositCents === 0),
-      );
+      const lines = rows.map((row) => row.line);
+      const anyBookable = rows.some((row) => row.depositCents === 0);
+      const body = moving
+        ? moveOptionsText(moving, lines, anyBookable)
+        : optionsText(lines, anyBookable);
       // A newer list retires the older ones, so her answer is read against one list only.
       // It does so when it is recorded as sent, not before: if this text never reaches
       // her, the list she did get must stay good. The offers to retire are fixed here,
@@ -1418,7 +1504,12 @@ const findOpenTimes = tool({
         .where(isNull(offers.retiredAt))
         .limit(500);
       const recorded = await recordText(ctx, tx, key, body, {
-        options: { retires: standing.map((row) => row.id) },
+        // The booking to be moved is stored with the list, so her pick of a number from it
+        // is her own word for both halves of the move.
+        options: {
+          retires: standing.map((row) => row.id),
+          ...(moving ? { moves: moving.id } : {}),
+        },
       });
       await tx.insert(offers).values(
         rows.map((row) => ({
@@ -1429,6 +1520,13 @@ const findOpenTimes = tool({
       );
       return recorded;
     });
+    const action = step.action;
+    if (!action && "gone" in step) {
+      return {
+        ok: false,
+        error: "that booking can no longer be moved, so she was not shown any times",
+      };
+    }
     if (!action) {
       return {
         ok: false,
@@ -1617,10 +1715,23 @@ async function bookingSubject(
     .where(eq(offers.textActionId, offer.textActionId))
     .orderBy(asc(offers.optionNumber));
   const [text] = await tx
-    .select({ status: actions.status, undeliveredAt: actions.undeliveredAt })
+    .select({
+      status: actions.status,
+      undeliveredAt: actions.undeliveredAt,
+      payload: actions.payload,
+    })
     .from(actions)
     .where(eq(actions.id, offer.textActionId))
     .limit(1);
+  // A list written for moving one of her bookings names that booking on its text. Her pick
+  // from such a list is a move: the new time is booked and the old one is then released.
+  // A text that cannot be read might have been such a list, so it is treated as one whose
+  // booking is gone, and nothing is booked from it.
+  const listed = MessagePayload.safeParse(text?.payload);
+  const movesId = listed.success ? listed.data.options?.moves : undefined;
+  const isMove = movesId !== undefined || (text !== undefined && !listed.success);
+  const old = movesId === undefined ? undefined : await loadAppointment(tx, movesId);
+  const earlierCancel = old ? cancelState(await cancellationsOf(tx, old.id)) : "none";
   const sheWroteLater = await sheWroteAfter(tx, ctx.eventId);
   const listTaken = await listIsTaken(tx, offer.id);
   // Her answer is the one message that started this run, and only if it came after the
@@ -1645,8 +1756,8 @@ async function bookingSubject(
   const earlier = await earlierBookings(tx, offer, now, ctx.eventId);
   return {
     before: earlier.actions,
-    decide: async (state) =>
-      decideBooking({
+    decide: async (state) => {
+      const booking = decideBooking({
         trust: ctx.trust,
         offer,
         shownWith,
@@ -1662,7 +1773,9 @@ async function bookingSubject(
         textUndelivered: text?.undeliveredAt !== null,
         sheWroteLater,
         listTaken,
-      }),
+      });
+      return isMove ? decideMove({ booking, old: factsOf(old), now, earlierCancel }) : booking;
+    },
     // Every value is copied from the stored offer. The model named the offer and nothing else.
     payload: (repeat) => ({
       offerId: offer.id,
@@ -1679,6 +1792,8 @@ async function bookingSubject(
       depositCents: offer.depositCents,
       cancellationFeeCents: offer.cancellationFeeCents,
       ...(repeat ? { repeatAfterUnknown: true } : {}),
+      // The booking being moved, copied from the stored appointment as it stands now.
+      ...(old ? { moves: copyOf(old) } : {}),
     }),
   };
 }
@@ -1803,6 +1918,9 @@ const ALL_TOOLS: ToolDef<any>[] = [
     dispatchText,
     mayText,
     settled,
+    propose,
+    carryOut,
+    startingMessage,
   }),
 ];
 
