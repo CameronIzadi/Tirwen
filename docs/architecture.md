@@ -25,6 +25,17 @@ This shows that she wrote the name and the number. It cannot show that the numbe
 
 A call's number is fixed when the call is recorded, and the call's row keeps the sealed details it gave out, so they can be removed from its report even if she changes them meanwhile. The outbox calls that number and no other, and refuses if the business's number on file has changed since. Changing a business's number also ends any approval to share health details with it.
 
+## How code knows she picked a place
+
+The second way for her to choose a business to phone is a place that a search found. `docs/discovery.md` is the contract.
+
+1. **She asks, and code searches.** The model calls `find_places` with what to look for and where. Code asks the provider through `PlaceDesk` (`src/places/desk.ts`), outside any transaction, with ten seconds to answer. Four fields are taken from each listing and cleaned. Anything else in a listing is never read.
+2. **Code writes the list.** In one transaction, under the customer's lock, up to five places are stored, the places and open times still standing are noted as the ones this list will retire, and the text is recorded. Code writes it from the rows it stores, one numbered line each (`src/places/wording.ts`). A place whose number is the number of a connected business comes first. The numbers carry on from her last list of either kind.
+3. **The outbox sends it.** In the step that records the text as sent, each place is marked as shown, with where the text sits among her messages, and the older lists are retired (`markPlacesShown` in `src/places/store.ts`).
+4. **She answers, and the model names a place.** `call_place` takes a place id, the service, the time and notes. `decidePlaceCall` (`src/agent/policy.ts`) asks the same questions `decideBooking` asks of an offer, and reads the one message that started the run with `readHerPlacePick`, which is `readHerPick` asked about places: each place stands as a business with no person, no service and no time.
+5. **The business row.** A call hangs on a business in her list. Code finds the row with the same number, or else the same name, or makes one, without the place's number. When the pick is approved, by her words in the deciding transaction or by her tap, `settlePick` writes the number to that row and retires the place. Until then a model that asked for a call she did not pick has left nothing that `book_by_phone` could use.
+6. **The call.** It is recorded and sent like any call. At send time the outbox accepts, in place of "she named this business", that the call was recorded from a stored place of hers that was shown, has been picked, and holds the number the call was recorded with (`pickCoversCall`).
+
 ## A direct booking, start to finish
 
 Direct booking comes first. The phone call above is the fallback for a business she names that is not connected.
@@ -138,6 +149,7 @@ Housekeeping (`Metis.housekeeping` in `src/app.ts`) runs every minute and calls 
 | Queue                           | `InlineQueue`                                                                                                                        | Inngest. Run on its local dev server, not on its cloud                                                                                                                 |
 | Database                        | PGlite, in process                                                                                                                   | Supabase Postgres. A local PostgreSQL 18 server has run the migrations and the tests                                                                                   |
 | Booking platforms               | `FakeBooking`, a calendar held in memory                                                                                             | One adapter per platform behind `BookingAdapter`. Which platform comes first is not decided                                                                            |
+| Place search                    | `FakePlaces`, a few made-up places held in memory. With `GOOGLE_PLACES_API_KEY` given, `GooglePlaces`, which has never been run      | Google Places, once its terms on storing results and on model and voice use have been cleared                                                                          |
 | Payments, email, product search | Not started                                                                                                                          | Stripe's Link Agent Wallet, AgentMail or Resend, Shopify's catalog tools are the candidates                                                                            |
 
 ## Texting through Linq
@@ -222,4 +234,12 @@ It was run on the local dev server on 14 November 2026. What that showed:
 - **A look asks at most ten connected businesses, in name order.** There is no notion of where she is yet.
 - **Her name goes to the business cleaned the way a platform's names are,** and cut to 80 characters.
 - **Her first text creates her account**, with the number treated as verified because the provider delivered from it.
+- **A reply is enough to phone a place she picked from a list code showed her.** The list shows each place's name, address and number.
+- **A pick covers one call, and leaves the number on that business in her list.** A later call there needs her to name the business in her own message.
+- **A list of places stands for 24 hours, shows at most five, and a run may search twice.**
+- **A list of places retires her older lists of both kinds when it is recorded as sent,** and a newer list of either kind makes her words about an older list of places need a tap.
+- **Only one whole US number is accepted as a place's number,** and area codes 900 and 976 are refused.
+- **Where to look is the model's reading of her message, or the card field `home_area`.** Code does not check it against her words.
+- **A found place is a connected business only when the directory holds the same phone number.** The directory gained an optional phone number for this.
+- **No rating, hours, review or website is taken from a listing.**
 - **A message's id is stored with its provider's name,** so two providers that hand out the same id do not collide.

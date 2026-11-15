@@ -19,6 +19,7 @@ import { Router } from "./events/router.js";
 import { createHttpApp } from "./http/app.js";
 import { PlaceDesk } from "./places/desk.js";
 import { FakePlaces } from "./places/fake.js";
+import { GooglePlaces } from "./places/google.js";
 import type { PlaceProvider } from "./places/types.js";
 import { Vault } from "./secrets/vault.js";
 import { createWorkflows } from "./workflows/inngest.js";
@@ -153,13 +154,25 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
   });
   const directory = new Directory({ db, vault, clock });
 
-  // No place-search provider is connected yet. Outside production a stand-in answers with
-  // whatever places it was given, so the flow can be seen working. Production gets no
-  // stand-in: with nothing wired in, a search says that place search is not connected.
+  // With GOOGLE_PLACES_API_KEY set, place search asks Google (an adapter that has not met
+  // the live service: see the top of src/places/google.ts). Without a key, a stand-in
+  // answers outside production with whatever places it was given, so the flow can be seen
+  // working. Production gets no stand-in: with nothing wired in, a search says that place
+  // search is not connected.
+  const googlePlaces =
+    !overrides.placeProviders && config.GOOGLE_PLACES_API_KEY
+      ? new GooglePlaces({
+          apiKey: config.GOOGLE_PLACES_API_KEY,
+          ...(overrides.fetch ? { fetch: overrides.fetch } : {}),
+        })
+      : undefined;
   const fakePlaces =
-    overrides.placeProviders || config.METIS_ENV === "production" ? undefined : new FakePlaces();
+    overrides.placeProviders || googlePlaces || config.METIS_ENV === "production"
+      ? undefined
+      : new FakePlaces();
   const places = new PlaceDesk({
-    providers: overrides.placeProviders ?? (fakePlaces ? [fakePlaces] : []),
+    providers:
+      overrides.placeProviders ?? (googlePlaces ? [googlePlaces] : fakePlaces ? [fakePlaces] : []),
     ...(overrides.placeReadTimeoutMs === undefined
       ? {}
       : { readTimeoutMs: overrides.placeReadTimeoutMs }),

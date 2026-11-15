@@ -1,7 +1,8 @@
 // A walk through the whole loop on one machine, with nothing connected: an in-memory
 // database, stand-in texting, voice and booking providers, and the scripted demo model.
 // Part one books straight into a salon's calendar, with no call. Part two is the fallback:
-// a phone call to a business she names.
+// a phone call to a business she names. Part three finds places for her, and phones the
+// one she picks from the list.
 //
 // Usage: npm run demo
 
@@ -12,7 +13,7 @@ import { loadConfig } from "../src/config.js";
 const config = loadConfig({ METIS_ENV: "development" } as NodeJS.ProcessEnv);
 const metis = createMetis(config);
 await metis.migrate();
-if (!metis.fakes || !metis.fakeBooking) {
+if (!metis.fakes || !metis.fakeBooking || !metis.fakePlaces) {
   throw new Error("the demo expects the stand-in providers");
 }
 const { messaging, voice } = metis.fakes;
@@ -52,6 +53,8 @@ await metis.directory.connect({
   externalRef: "luna-salon",
   name: "Luna Salon",
   alsoCalled: "Luna",
+  // A place that a search finds is this salon only when it has this number.
+  phone: "+12015550100",
 });
 await metis.directory.connect({
   platform: calendar.platform,
@@ -117,7 +120,35 @@ await metis.router.ingestExternal({
 });
 showNewTexts();
 
+console.log("\nPART THREE. Finding a place she did not name.");
+
+// Four made-up places in the stand-in place search. One of them is Luna Salon, which is
+// connected, so it is listed first as one that needs no call.
+metis.fakePlaces.seedDemoPlaces();
+
+console.log("\n1. She asks for a kind of place. Code searches, stores what it found and");
+console.log("   writes the list. The numbers carry on from the last list she was sent.\n");
+await sheTexts("Can you find me a nail salon near Hoboken? A gel mani on Friday after 5.");
+
+const listed = messaging.sent.at(-1)?.message.body ?? "";
+const choice = /^(\d+)\. Polish Bar Hoboken/m.exec(listed)?.[1];
+if (!choice) {
+  throw new Error("the demo expected Polish Bar Hoboken on the list of places");
+}
+
+console.log("\n2. She picks one by its number. Code checks her words against the stored place.\n");
+await sheTexts(choice);
+
+const second = voice.calls[1];
+if (!second) {
+  throw new Error("the demo expected a call to the place she picked");
+}
+console.log("\n3. The call goes to the number stored with that place. The model gave no number:\n");
+console.log(`  To:            ${second.brief.businessName} (${second.brief.toNumber})`);
+console.log(`  Opening line:  ${second.brief.openingLine}`);
+console.log(`  Goal:          ${second.brief.goal}`);
+
 console.log(
-  "\nNothing left this machine: the texting, voice and booking providers here are stand-ins.\n",
+  "\nNothing left this machine: the texting, voice, booking and place-search providers here are stand-ins.\n",
 );
 await metis.close();

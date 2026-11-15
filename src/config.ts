@@ -99,6 +99,11 @@ const Env = z.object({
     .string()
     .refine((value) => value.startsWith("https://") && URL.canParse(value))
     .default(LINQ_DEFAULT_BASE_URL),
+  /**
+   * Turns on place search through Google's Places API. Not for real customers until the
+   * terms question at the top of src/places/google.ts has been answered.
+   */
+  GOOGLE_PLACES_API_KEY: headerSafeKey().optional(),
 });
 
 const LINQ_TOGETHER = ["LINQ_API_KEY", "LINQ_WEBHOOK_SECRET", "LINQ_FROM_NUMBER"] as const;

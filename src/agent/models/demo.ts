@@ -34,7 +34,9 @@ export class DemoModel implements ModelClient {
           ],
         };
       }
-      const booked = previous.find((call) => call.name === "book_by_phone");
+      const booked = previous.find(
+        (call) => call.name === "book_by_phone" || call.name === "call_place",
+      );
       if (booked && result.status === "calling") {
         return { toolCalls: [toolCall("reply_to_customer", { text: "On it. Calling now." })] };
       }
@@ -50,8 +52,8 @@ export class DemoModel implements ModelClient {
           ],
         };
       }
-      // After find_open_times and book_offer there is nothing to add: code texts her the
-      // open times and the result itself.
+      // After find_open_times, book_offer and find_places there is nothing to add: code
+      // texts her the open times, the result and the list of places itself.
       return { toolCalls: [] };
     }
 
@@ -106,6 +108,34 @@ export class DemoModel implements ModelClient {
       });
       if (picked.length === 1 && picked[0]) {
         return { toolCalls: [toolCall("book_offer", { offer_id: picked[0].offer_id })] };
+      }
+    }
+
+    // "... find me a nail salon near Hoboken ...": search for places there. Code texts
+    // her the numbered list.
+    const search = /\bfind me an? ([a-z ]+?) (?:near|in) ([A-Z][A-Za-z ]+?)(?:[?.,!]|$)/.exec(text);
+    if (offered.has("find_places") && !phone && search?.[1] && search[2]) {
+      return {
+        toolCalls: [toolCall("find_places", { what: search[1].trim(), near: search[2].trim() })],
+      };
+    }
+
+    // "6": name the place with that number on the list she was shown. This only matches
+    // the number. Code decides for itself whether her words pick that place.
+    const option = /^\s*#?([1-9]\d?)\s*$/.exec(text);
+    if (offered.has("call_place") && option) {
+      const picked = placesIn(request.system).find((place) => place.option === Number(option[1]));
+      const ask = userTexts(request).find((said) => /\bfind me\b/i.test(said)) ?? "";
+      if (picked) {
+        return {
+          toolCalls: [
+            toolCall("call_place", {
+              place_id: picked.place_id,
+              service: /mani/i.test(ask) ? "gel manicure" : "an appointment",
+              when: /after 5/i.test(ask) ? "Friday, after 5 pm" : "this week",
+            }),
+          ],
+        };
       }
     }
 
@@ -211,6 +241,33 @@ function openTimesIn(system: string): { offer_id: string; business: string; pers
       ? [{ offer_id, business, person }]
       : [];
   });
+}
+
+/** The places the system prompt says she was shown and can still pick from. */
+function placesIn(system: string): { place_id: string; option: number }[] {
+  const marker = "What you know, as JSON:";
+  const at = system.indexOf(marker);
+  if (at < 0) {
+    return [];
+  }
+  const shown = safeParse(system.slice(at + marker.length)).places_she_was_shown;
+  if (!Array.isArray(shown)) {
+    return [];
+  }
+  return shown.flatMap((entry: unknown) => {
+    if (typeof entry !== "object" || entry === null) {
+      return [];
+    }
+    const { place_id, option } = entry as Record<string, unknown>;
+    return typeof place_id === "string" && typeof option === "number" ? [{ place_id, option }] : [];
+  });
+}
+
+/** Everything she has said in this thread, newest first. */
+function userTexts(request: ModelRequest): string[] {
+  return request.messages
+    .flatMap((message) => (message.role === "user" ? [message.content] : []))
+    .reverse();
 }
 
 function safeParse(text: string): Record<string, unknown> {

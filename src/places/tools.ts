@@ -127,6 +127,48 @@ async function reportPlaces(
   };
 }
 
+/**
+ * Why a list of places cannot be written right now, if there is a reason.
+ *  - on_its_way: a list, of places or of open times, is written down and unsent or being
+ *    sent. A newer one could overtake it, and she would get the older list last.
+ *  - times_just_shown: this same run has just shown her open times, which are waiting for
+ *    her answer. A list of places sent on top of them would retire them before she replied.
+ */
+async function whyNoList(
+  ctx: ToolContext,
+  tx: Tx,
+): Promise<"on_its_way" | "times_just_shown" | undefined> {
+  const unsent = await tx
+    .select({ payload: actions.payload })
+    .from(actions)
+    .where(and(eq(actions.kind, "message.send"), inArray(actions.status, ["approved", "sending"])));
+  if (unsent.some((row) => row.payload.places !== undefined || row.payload.options !== undefined)) {
+    return "on_its_way";
+  }
+  const justShown = await tx
+    .select({ id: offers.id })
+    .from(offers)
+    .innerJoin(actions, eq(offers.textActionId, actions.id))
+    .where(and(isNull(offers.retiredAt), eq(actions.runId, ctx.runId)))
+    .limit(1);
+  return justShown.length > 0 ? "times_just_shown" : undefined;
+}
+
+/** What the model is told when a list cannot be written right now. */
+function noListNow(reason: "on_its_way" | "times_just_shown"): ToolOutput {
+  return reason === "times_just_shown"
+    ? {
+        ok: false,
+        status: "pending",
+        note: "She was just shown open times in this run. Wait for her answer before searching for other places.",
+      }
+    : {
+        ok: false,
+        status: "pending",
+        note: "A list is already on its way to her. Do not search again in this run.",
+      };
+}
+
 /** Loads everything the decision about one place rests on, inside the deciding transaction. */
 async function placeSubject(
   kit: PlaceToolKit,
@@ -311,8 +353,17 @@ export function placeTools(kit: PlaceToolKit): ToolDef<any>[] {
           .from(customerCards)
           .where(eq(customerCards.customerId, ctx.scope.customerId))
           .limit(1);
-        return { home: card?.data[HOME_AREA_FIELD], herPhone: await customerPhone(tx) };
+        return {
+          home: card?.data[HOME_AREA_FIELD],
+          herPhone: await customerPhone(tx),
+          // Asked here as well as under the lock below, so that a search whose list could
+          // not be sent anyway is never made: each search costs money.
+          blocked: await whyNoList(ctx, tx),
+        };
       });
+      if (known.blocked) {
+        return noListNow(known.blocked);
+      }
       // Where to look: her message, as the model read it, or else the area on her card.
       // Either way it is held to the rule for any words that leave this system.
       const near = cleanLabel(args.near ?? known.home, 80);
@@ -361,31 +412,10 @@ export function placeTools(kit: PlaceToolKit): ToolDef<any>[] {
         if (raced) {
           return { action: raced, reason: undefined };
         }
-        // One list at a time is on its way to her, of places or of open times. A newer
-        // one could overtake it, and she would get the older list last.
-        const unsent = await tx
-          .select({ payload: actions.payload })
-          .from(actions)
-          .where(
-            and(eq(actions.kind, "message.send"), inArray(actions.status, ["approved", "sending"])),
-          );
-        if (
-          unsent.some(
-            (row) => row.payload.places !== undefined || row.payload.options !== undefined,
-          )
-        ) {
-          return { action: undefined, reason: "on_its_way" as const };
-        }
-        // Open times this same run has just shown her are still waiting for her answer.
-        // A list of places sent on top of them would retire them before she could reply.
-        const justShown = await tx
-          .select({ id: offers.id })
-          .from(offers)
-          .innerJoin(actions, eq(offers.textActionId, actions.id))
-          .where(and(isNull(offers.retiredAt), eq(actions.runId, ctx.runId)))
-          .limit(1);
-        if (justShown.length > 0) {
-          return { action: undefined, reason: "times_just_shown" as const };
+        // Asked again under the lock: another run may have written a list meanwhile.
+        const blocked = await whyNoList(ctx, tx);
+        if (blocked) {
+          return { action: undefined, reason: blocked };
         }
         // A found place is a connected business only when the directory holds one with the
         // same phone number. A name alone never makes the match. Those come first.
@@ -496,17 +526,7 @@ export function placeTools(kit: PlaceToolKit): ToolDef<any>[] {
         return { action: recorded.action, reason: undefined };
       });
       if (!action) {
-        return reason === "times_just_shown"
-          ? {
-              ok: false,
-              status: "pending",
-              note: "She was just shown open times in this run. Wait for her answer before searching for other places.",
-            }
-          : {
-              ok: false,
-              status: "pending",
-              note: "A list is already on its way to her. Do not search again in this run.",
-            };
+        return noListNow(reason ?? "on_its_way");
       }
       return reportPlaces(ctx, action, await kit.dispatchText(ctx, action));
     },
