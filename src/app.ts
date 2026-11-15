@@ -47,6 +47,11 @@ export interface Overrides {
   vault?: Vault;
   /** "manual" holds events until the test calls queue.drain(). */
   inlineQueueMode?: "immediate" | "manual";
+  /**
+   * False leaves out the fixed line a run sends when her text got no answer. Only for
+   * tests whose scripted model says nothing on purpose. Nothing else may pass it.
+   */
+  nothingSaidLine?: boolean;
   /** What the Linq adapter and the OpenAI client send their requests with. Tests pass their own, so nothing reaches the network. */
   fetch?: typeof fetch;
 }
@@ -227,6 +232,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     timers: new TimerHandlers({ outbox, clock, more: watchHandlers({ outbox, clock, booking }) }),
     timerSettings,
     clock,
+    ...(overrides.nothingSaidLine === false ? { nothingSaidLine: false } : {}),
   });
 
   // The router is built after the queue, and housekeeping needs the router, hence the late binding.

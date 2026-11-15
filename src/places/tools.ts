@@ -123,7 +123,7 @@ async function reportPlaces(
     ok: true,
     status: "shown",
     places: shown.map(placeForModel),
-    note: "Code has texted her these numbered places, with each one's address and phone number. Do not repeat them. Stop here and wait for her answer. When it comes, call call_place with the place_id she chose, or find_open_times with that place_id if it books directly.",
+    note: "Code has texted her these numbered places, with each one's address and phone number. Do not repeat them. Stop here and wait for her answer. When it comes, do what 'next' says for the place she chose.",
   };
 }
 
@@ -323,8 +323,13 @@ export function placeTools(kit: PlaceToolKit): ToolDef<any>[] {
   const findPlaces: ToolDef<{ what: string; near?: string | undefined }> = {
     name: "find_places",
     description:
-      "Search for businesses near her: a kind of place such as 'nail salon', or a business she named whose phone number she did not give. Give what to look for and, if her message says where, the neighbourhood, town or zip code. Code texts her a numbered list with each place's address and phone number, so do not repeat it. Wait for her answer, then use call_place, or find_open_times for a place that books directly.",
-    args: z.strictObject({ what: shortText(80), near: shortText(80).optional() }),
+      "Search for businesses near her: a kind of place such as 'nail salon', or a business she named whose phone number she did not give. Give what to look for and, if her message says where, the neighbourhood, town or zip code. Code texts her a numbered list with each place's address and phone number, so do not repeat it. Wait for her answer. Each place in the answer says under 'next' which tool to use for it.",
+    args: z.strictObject({
+      what: shortText(80),
+      near: shortText(80)
+        .optional()
+        .describe("Where, from her message. Null if it does not say: her card is used."),
+    }),
     trust: ["customer"],
     async run(ctx, args) {
       if (!ctx.places.connected) {
@@ -551,7 +556,7 @@ export function placeTools(kit: PlaceToolKit): ToolDef<any>[] {
       place_id: z.uuid(),
       service: shortText(160),
       when: shortText(160),
-      notes: shortText(300).optional(),
+      notes: shortText(300).optional().describe("Null when there is nothing to add."),
     }),
     trust: ["customer"],
     acts: true,
