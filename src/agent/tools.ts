@@ -107,6 +107,12 @@ export interface ToolContext {
    * replying.
    */
   resultUnconfirmed?: boolean;
+  /**
+   * Set when a reply was refused for repeating a booking result, until a reply goes. The
+   * model was asked to write its answer again, so a plain answer that follows is sent even
+   * though code has already texted her in this run.
+   */
+  rewriteOwed?: boolean;
   /** Tool failures, kept for the run's record. The model is told only that the tool failed. */
   toolErrors: string[];
 }
@@ -832,20 +838,23 @@ const replyToCustomer = tool({
       again = false;
       for (const body of known) {
         for (let at = text.indexOf(body); at !== -1; at = text.indexOf(body)) {
-          const before = text[at - 1];
-          const after = text[at + body.length];
-          const alone =
-            (before === undefined || /\s/.test(before)) &&
-            (after === undefined || /\s/.test(after));
-          if (!alone) {
+          const head = text.slice(0, at).trimEnd();
+          const tail = text.slice(at + body.length).trimStart();
+          // On its own means a sentence or a line of its own: nothing before it, or the end
+          // of a sentence, or a line break; and after it nothing, or a line break, or a
+          // word that starts with a capital. "Show them ... at the desk" is not that, with
+          // or without quotation marks, and taking the words out would break it.
+          const opens = head === "" || /[.!?]$/.test(head) || /\n[ \t]*$/.test(text.slice(0, at));
+          const closes =
+            tail === "" || /^\p{Lu}/u.test(tail) || /^[ \t]*\n/.test(text.slice(at + body.length));
+          if (!(opens && closes)) {
+            ctx.rewriteOwed = true;
             return {
               ok: false,
               error:
                 "she has already been sent that booking result in this run, and this reply has it inside a sentence. Write the reply again without those words.",
             };
           }
-          const head = text.slice(0, at).trimEnd();
-          const tail = text.slice(at + body.length).trimStart();
           text = head && tail ? `${head} ${tail}` : head + tail;
           tookOut = true;
           again = true;
@@ -853,6 +862,7 @@ const replyToCustomer = tool({
       }
     }
     if (tookOut && !/[\p{L}\p{N}]/u.test(text)) {
+      ctx.rewriteOwed = true;
       return {
         ok: false,
         error:
@@ -864,6 +874,7 @@ const replyToCustomer = tool({
           left_out: "A booking result she was already sent in this run was left out of this reply.",
         }
       : {};
+    ctx.rewriteOwed = false;
     // Tries are counted, not successes, so a provider that is failing is not hammered.
     const status = await sendToCustomer(ctx, ctx.nextKey("reply"), text);
     switch (status) {

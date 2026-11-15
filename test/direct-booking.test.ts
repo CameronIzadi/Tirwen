@@ -3057,6 +3057,77 @@ describe("what the review of the merged code found", () => {
     expect(lastOutputs(h)[0]).toMatchObject({ ok: false });
   });
 
+  it("asks for a rewrite when taking the words out would leave a broken sentence", async () => {
+    const { h, phone } = await bookedAndUntold({
+      "What do I show them?": (_request, outputs) => {
+        // With no quotation marks; with the result running on into more words; and with
+        // the result closing a sentence that other words opened.
+        const broken = [
+          `Please show ${BOOKED_LUNA} at reception.`,
+          `${BOOKED_LUNA} and you can bring your child.`,
+          `Here is your confirmation: ${BOOKED_LUNA}`,
+        ];
+        const next = broken[outputs.length];
+        if (next) {
+          return [call("reply_to_customer", { text: next })];
+        }
+        return outputs.length === broken.length
+          ? [
+              call("reply_to_customer", {
+                text: ["Hello.", BOOKED_LUNA, "Just give your name."].join(String.fromCharCode(10)),
+              }),
+            ]
+          : undefined;
+      },
+    });
+    const before = h.messaging.sent.length;
+    await h.text(phone, "What do I show them?");
+
+    const delivered = h.messaging.sent.slice(before).map((entry) => entry.message.body);
+    // On a line of its own it is taken out, and the lines round it are kept.
+    expect(delivered).toEqual([BOOKED_LUNA, "Hello. Just give your name."]);
+  });
+
+  it("sends a plain answer after a reply was refused for repeating a result, though code has already texted her", async () => {
+    const book = bookOption(1);
+    const turns = byHerText({
+      [ASK]: look(),
+      "1": (request, outputs) => {
+        if (outputs.length === 0) {
+          return book(request, outputs);
+        }
+        return outputs.length === 1
+          ? [call("reply_to_customer", { text: `Please show "${BOOKED_LUNA}" at reception.` })]
+          : undefined;
+      },
+    });
+    const h = harness(db(), {
+      script: (request, turn) => {
+        const last = request.messages.at(-1);
+        // After the refusal the model answers in plain words, with no tool call.
+        return last?.role === "tool" && JSON.stringify(last).includes("inside a sentence")
+          ? { toolCalls: [], text: "Give your name at reception." }
+          : typeof turns === "function"
+            ? turns(request, turn)
+            : { toolCalls: [] };
+      },
+    });
+    await connectDemoSalons(h);
+    const phone = newPhone();
+    const arrives = async (body: string) => {
+      h.clock.advanceMinutes(1 / 60);
+      return h.text(phone, body);
+    };
+    await arrives("hi");
+    await setCard(await h.scopeFor(phone), { name: "Maya" });
+    await arrives(ASK);
+    const before = h.messaging.sent.length;
+    await arrives("1");
+
+    const delivered = h.messaging.sent.slice(before).map((entry) => entry.message.body);
+    expect(delivered).toEqual([BOOKED_LUNA, "Give your name at reception."]);
+  });
+
   /** She has two bookings and has been told of neither. */
   async function twoUntold(turns: Record<string, Turn>) {
     const started = await start(db(), {

@@ -369,7 +369,9 @@ export class Runner {
     // If the model answered in plain text and never used the reply tool, send that text.
     // This send is the runner's own, outside the limit on the model's tool calls. The
     // limits on texts still apply to it.
-    if (finalText?.trim() && !toolContext.replied) {
+    // It is also sent when the model was asked to write a refused reply again and
+    // answered in plain text: code's own text to her in this run is not that answer.
+    if (finalText?.trim() && (!toolContext.replied || toolContext.rewriteOwed)) {
       toolsUsed.push("reply_to_customer");
       await executeTool(
         toolContext,
