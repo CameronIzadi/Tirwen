@@ -65,6 +65,33 @@ export const MessagePayload = z.object({
 });
 export type MessagePayload = z.infer<typeof MessagePayload>;
 
+/**
+ * The text that carries a sign-in link to the website. Its words are fixed and written by
+ * code, with a placeholder where the link goes. The link is sealed, and is opened only at
+ * the moment the text is sent.
+ */
+export const SignInPayload = z.object({
+  conversationId: z.uuid(),
+  body: z.string().min(1),
+  sealed: z.record(z.string(), z.string()),
+  /**
+   * The last moment this text may still go out. A link's ten minutes run from when it was
+   * asked for, so a text that is late would carry a link that is nearly dead.
+   */
+  sendBy: z.iso.datetime(),
+});
+export type SignInPayload = z.infer<typeof SignInPayload>;
+
+/**
+ * Sharing the line's contact card into her chat. It says nothing: the card is the line's
+ * own name and picture, set up outside this code. The chat is named by the provider's id.
+ */
+export const ContactCardPayload = z.object({
+  conversationId: z.uuid(),
+  chatId: z.uuid(),
+});
+export type ContactCardPayload = z.infer<typeof ContactCardPayload>;
+
 /** A booking call to one of her businesses. */
 export const CallPayload = z.object({
   businessId: z.uuid(),

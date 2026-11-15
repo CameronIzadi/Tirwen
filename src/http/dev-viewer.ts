@@ -169,9 +169,16 @@ export function toolsOfRun(outcome: string | null, steps: readonly StepRow[]): s
 }
 
 function renderStep(step: StepRow): string {
-  const head = `<div class="meta">step ${step.step}: ${escapeHtml(step.kind)}${
-    step.toolName ? ` (${escapeHtml(step.toolName)})` : ""
-  }</div>`;
+  // Which model answered, where the step says. Steps from before 2026-11-15 do not.
+  const by = typeof step.content.model === "string" ? ` by ${escapeHtml(step.content.model)}` : "";
+  const setAside = step.kind === "model_set_aside";
+  const head = `<div class="meta">step ${step.step}: ${
+    setAside ? "answer set aside" : escapeHtml(step.kind)
+  }${by}${step.toolName ? ` (${escapeHtml(step.toolName)})` : ""}</div>${
+    setAside
+      ? '<div class="meta"><strong>Not carried out and not sent.</strong> This answer asked for a tool that acts, so the step was asked again of the acting model. Its answer is the next step.</div>'
+      : ""
+  }`;
   if (typeof step.content.omitted === "string") {
     return `<div class="step">${head}${pre(
       `${step.content.omitted} (${String(step.content.length)} characters)`,
@@ -182,7 +189,7 @@ function renderStep(step: StepRow): string {
       step.content.system,
     )}${pre(step.content.messages)}</details></div>`;
   }
-  if (step.kind === "model") {
+  if (step.kind === "model" || setAside) {
     const text =
       typeof step.content.text === "string" && step.content.text
         ? `<div class="meta">the model's text</div>${pre(step.content.text)}`
@@ -190,7 +197,7 @@ function renderStep(step: StepRow): string {
     const used = toolCallsOf(step)
       .map(
         (entry) =>
-          `<div class="meta">tool call: ${escapeHtml(entry.name)}</div>${pre(entry.arguments)}`,
+          `<div class="meta">${setAside ? "tool call asked for, not made" : "tool call"}: ${escapeHtml(entry.name)}</div>${pre(entry.arguments)}`,
       )
       .join("");
     return `<div class="step">${head}${text}${used}</div>`;
@@ -206,6 +213,10 @@ function renderRun(run: RunRow, steps: readonly StepRow[]): string {
     `${run.steps} model turns`,
     `${usage.inputTokens ?? 0} tokens in`,
     `${usage.outputTokens ?? 0} tokens out`,
+    // Per model, so the cost of each can be told apart. Older runs have totals only.
+    ...Object.entries(usage.byModel ?? {}).map(
+      ([model, counts]) => `${model}: ${counts.inputTokens} in, ${counts.outputTokens} out`,
+    ),
     run.finishedAt ? `finished ${run.finishedAt.toISOString()}` : "not finished",
   ];
   return `<div class="run"><span class="label">${escapeHtml(

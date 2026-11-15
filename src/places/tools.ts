@@ -554,6 +554,7 @@ export function placeTools(kit: PlaceToolKit): ToolDef<any>[] {
       notes: shortText(300).optional(),
     }),
     trust: ["customer"],
+    acts: true,
     async run(ctx, args) {
       const proposal = await kit.propose(ctx, {
         kind: "call.place",

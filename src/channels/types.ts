@@ -17,6 +17,13 @@ export interface MessagingAdapter {
    */
   readonly idempotent: boolean;
   send(message: OutboundMessage, idempotencyKey: string): Promise<{ providerRef: string }>;
+  /**
+   * Shares the line's contact card (its name and picture) into one chat, named by the
+   * provider's own id for it. The card itself is set up for the line outside this code.
+   * One request and never a second: the provider documents no key for a repeat. A
+   * DefiniteFailure means the provider clearly refused. Any other error means "unknown".
+   */
+  shareContactCard(chatId: string): Promise<void>;
 }
 
 /** Everything the voice agent is given for one call. Built by code, not by the model. */

@@ -6,7 +6,17 @@ import type { Clock } from "../core/clock.js";
 import { idempotencyKey } from "../core/ids.js";
 import type { Db } from "../db/client.js";
 import { ensureCustomerConversation } from "../db/queries.js";
-import { calls, customers, events, messages, runs, type Trust } from "../db/schema.js";
+import {
+  calls,
+  conversations,
+  customers,
+  events,
+  messages,
+  type RunUsage,
+  runs,
+  type TokenCounts,
+  type Trust,
+} from "../db/schema.js";
 import { ClaimLost, customerScope, type Scope, systemRun } from "../db/scope.js";
 import { MAX_ATTEMPTS, STALE_CLAIM_MINUTES } from "../events/router.js";
 import { ApprovalGranted, CallEnded, MessageReceived, TimerFired } from "../events/types.js";
@@ -15,7 +25,7 @@ import { safeErrorText } from "../secrets/redact.js";
 import type { TimerHandlers } from "../timers/handlers.js";
 import type { TimerSettings } from "../timers/settings.js";
 import { buildContext } from "./context.js";
-import type { ModelClient, ModelMessage, ReasoningEffort } from "./model.js";
+import type { ModelClient, ModelMessage, ModelResponse, ReasoningEffort } from "./model.js";
 import { allowMessageToCustomer } from "./policy.js";
 import {
   executeTool,
@@ -23,6 +33,7 @@ import {
   keyMaker,
   type ToolContext,
   tellBookingResults,
+  toolActs,
   toolsFor,
 } from "./tools.js";
 import { Trace } from "./trace.js";
@@ -30,10 +41,14 @@ import { Trace } from "./trace.js";
 export interface RunnerDeps {
   db: Db;
   model: ModelClient;
-  /** Model names by kind of run, so each can be changed without touching code. */
-  models: { main: string; routine: string };
-  /** Reasoning effort by kind of run. Left out, no effort is sent and the provider's default applies. */
-  efforts?: { main: ReasoningEffort; routine: ReasoningEffort };
+  /**
+   * Model names by the work they do, so each can be changed without touching code: `talk`
+   * is where a run started by her text begins, `act` decides anything that acts, and
+   * `outside` reads a business's words.
+   */
+  models: { talk: string; act: string; outside: string };
+  /** Reasoning effort for each. Left out, no effort is sent and the provider's default applies. */
+  efforts?: { talk: ReasoningEffort; act: ReasoningEffort; outside: ReasoningEffort };
   outbox: Outbox;
   approvals: Approvals;
   /** Asks connected businesses what is open. Tools reach booking platforms only through it. */
@@ -306,16 +321,43 @@ export class Runner {
               createdAt: this.deps.clock.now(),
             })
             .onConflictDoNothing({ target: [messages.customerId, messages.externalId] });
-          return { id, herWords: await herRecentWords(tx, id) };
+          if (message.chatId) {
+            // The provider's id for this chat, kept for sharing the contact card into it.
+            await tx
+              .update(conversations)
+              .set({ providerChatId: message.chatId })
+              .where(eq(conversations.id, id));
+          }
+          // Her first text is the only one of hers stored so far. A retry of this event
+          // finds the same, so the welcome is asked for again and not lost.
+          const hers = await tx
+            .select({ id: messages.id })
+            .from(messages)
+            .where(eq(messages.direction, "in"))
+            .limit(2);
+          return { id, herWords: await herRecentWords(tx, id), first: hers.length <= 1 };
         });
-        return this.runModel(scope, {
+        const summary = await this.runModel(scope, {
           eventId: event.id,
           trust: event.trust,
           conversationId: thread.id,
-          model: this.deps.models.main,
-          effort: this.deps.efforts?.main,
+          model: this.deps.models.talk,
+          effort: this.deps.efforts?.talk,
+          // With one model named for both, there is nothing to move to.
+          ...(this.deps.models.act === this.deps.models.talk
+            ? {}
+            : { actor: { model: this.deps.models.act, effort: this.deps.efforts?.act } }),
           herWords: thread.herWords,
+          firstMessage: thread.first,
         });
+        // After the run, so the reply to her text has gone first: the provider shares a
+        // card only into a chat the line has written in. The outbox checks everything
+        // else, and does it once for a customer.
+        await this.deps.outbox.shareContactCard(scope, {
+          trust: event.trust,
+          conversationId: thread.id,
+        });
+        return summary;
       }
       case "call.ended": {
         const ended = CallEnded.parse(payload);
@@ -340,8 +382,10 @@ export class Runner {
           eventId: event.id,
           trust: event.trust,
           conversationId: report.conversationId,
-          model: this.deps.models.routine,
-          effort: this.deps.efforts?.routine,
+          // A business's words are read by the model least likely to act on them. The run
+          // is offered no tool that acts, so it has no acting model to move to.
+          model: this.deps.models.outside,
+          effort: this.deps.efforts?.outside,
           eventNote,
           herWords: [],
         });
@@ -366,8 +410,15 @@ export class Runner {
       conversationId: string;
       model: string;
       effort?: ReasoningEffort | undefined;
+      /**
+       * The model that decides anything that acts, when it is not the one the run starts
+       * on. Left out, the run stays on its first model whatever it asks for.
+       */
+      actor?: { model: string; effort?: ReasoningEffort | undefined } | undefined;
       herWords: string[];
       eventNote?: string | undefined;
+      /** True when this is the first text she has ever sent. */
+      firstMessage?: boolean | undefined;
     },
   ): Promise<RunSummary> {
     const { clock } = this.deps;
@@ -428,6 +479,7 @@ export class Runner {
       clock,
       conversationId: input.conversationId,
       eventNote: input.eventNote,
+      firstMessage: input.firstMessage,
       resultsSent: toolContext.resultsSent,
     });
 
@@ -437,7 +489,40 @@ export class Runner {
 
     const transcript: ModelMessage[] = [...context.messages];
     const toolsUsed: string[] = [];
-    const usage = { inputTokens: 0, outputTokens: 0 };
+    const usage: Required<RunUsage> = {
+      inputTokens: 0,
+      outputTokens: 0,
+      // An object with no prototype, so that every model name is an ordinary key. On a
+      // plain object, writing to "__proto__" changes the prototype and stores nothing.
+      byModel: Object.create(null) as Record<string, TokenCounts>,
+    };
+    // Which model answers the next step. It changes at most once, to the acting model.
+    let answering: { model: string; effort?: ReasoningEffort | undefined } = {
+      model: input.model,
+      effort: input.effort,
+    };
+    const ask = async (): Promise<ModelResponse> => {
+      const response = await this.deps.model.respond({
+        model: answering.model,
+        system: context.system,
+        messages: transcript,
+        tools,
+        // No key at all when there is no effort, so a request without one is unchanged.
+        ...(answering.effort ? { effort: answering.effort } : {}),
+      });
+      const spent = {
+        inputTokens: response.usage?.inputTokens ?? 0,
+        outputTokens: response.usage?.outputTokens ?? 0,
+      };
+      const sofar = usage.byModel[answering.model];
+      usage.byModel[answering.model] = {
+        inputTokens: (sofar?.inputTokens ?? 0) + spent.inputTokens,
+        outputTokens: (sofar?.outputTokens ?? 0) + spent.outputTokens,
+      };
+      usage.inputTokens += spent.inputTokens;
+      usage.outputTokens += spent.outputTokens;
+      return response;
+    };
     const maxSteps = this.deps.maxSteps ?? 6;
     const maxToolCalls = this.deps.maxToolCalls ?? 12;
     let steps = 0;
@@ -445,20 +530,35 @@ export class Runner {
 
     while (steps < maxSteps) {
       steps += 1;
-      const response = await this.deps.model.respond({
-        model: input.model,
-        system: context.system,
-        messages: transcript,
-        tools,
-        // No key at all when there is no effort, so a request without one is unchanged.
-        ...(input.effort ? { effort: input.effort } : {}),
-      });
-      usage.inputTokens += response.usage?.inputTokens ?? 0;
-      usage.outputTokens += response.usage?.outputTokens ?? 0;
-      await trace.record("model", {
-        text: response.text ?? null,
-        toolCalls: response.toolCalls,
-      });
+      let response = await ask();
+      if (
+        input.actor &&
+        answering.model !== input.actor.model &&
+        response.toolCalls.some((toolCall) => toolActs(toolCall.name))
+      ) {
+        // The first model asked to book, cancel, call or pay. That is the acting model's
+        // decision, so this whole answer is set aside: none of its calls is carried out,
+        // even ones that do not act, and its text is not sent. The same step is asked
+        // again with the transcript exactly as the first model had it. Earlier steps are
+        // in that transcript with their results, so nothing that happened is repeated.
+        // Whether a call acts is read from the tool's declaration (toolActs), never from
+        // anything the model said. The step was counted once, above.
+        await trace.record(
+          "model_set_aside",
+          { text: response.text ?? null, toolCalls: response.toolCalls },
+          undefined,
+          { model: answering.model },
+        );
+        answering = input.actor;
+        // If the acting model's answer does not act, that is its decision and stands.
+        response = await ask();
+      }
+      await trace.record(
+        "model",
+        { text: response.text ?? null, toolCalls: response.toolCalls },
+        undefined,
+        { model: answering.model },
+      );
       if (response.toolCalls.length === 0) {
         finalText = response.text;
         break;
@@ -502,7 +602,8 @@ export class Runner {
     await scope.run((tx) =>
       tx
         .update(runs)
-        .set({ steps, usage, outcome, finishedAt: clock.now() })
+        // The model the run ended on. The models it used along the way are in usage.byModel.
+        .set({ model: answering.model, steps, usage, outcome, finishedAt: clock.now() })
         .where(eq(runs.id, run.id)),
     );
     return { status: "done", steps, toolsUsed, replied: toolContext.replied };

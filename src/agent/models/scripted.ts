@@ -1,7 +1,13 @@
 import type { ModelClient, ModelRequest, ModelResponse } from "../model.js";
 
+/**
+ * A list of answers in order, a function, or a list per model name. With a list per model,
+ * each model has its own place in its own list, so a test can say what the first model
+ * answers and what the acting model answers to the same step.
+ */
 export type Script =
   | ModelResponse[]
+  | { [model: string]: ModelResponse[] }
   | ((request: ModelRequest, turn: number) => ModelResponse | Promise<ModelResponse>);
 
 /**
@@ -20,7 +26,11 @@ export class ScriptedModel implements ModelClient {
     if (typeof this.script === "function") {
       return this.script(request, turn);
     }
-    return this.script[turn] ?? { toolCalls: [] };
+    if (Array.isArray(this.script)) {
+      return this.script[turn] ?? { toolCalls: [] };
+    }
+    const asked = this.requests.filter((earlier) => earlier.model === request.model).length - 1;
+    return this.script[request.model]?.[asked] ?? { toolCalls: [] };
   }
 }
 

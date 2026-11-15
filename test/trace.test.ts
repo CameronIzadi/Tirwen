@@ -104,6 +104,8 @@ describe("the trace of a run", () => {
           arguments: JSON.stringify({ field: "shoe size", value: "8" }),
         },
       ],
+      // Which model gave the answer, set by code.
+      model: "gpt-6.1-sol",
     });
     expect(steps[2]?.content).toEqual({ callId: "call_card", output: { ok: true } });
     expect(steps[4]?.content).toEqual({
@@ -133,7 +135,11 @@ describe("the trace of a run", () => {
     await h.text(phone, "hi");
     const steps = await stepsOf(await h.scopeFor(phone));
     expect(steps.map((step) => step.kind)).toEqual(["context", "model"]);
-    expect(steps[1]?.content).toEqual({ text: "Hello there.", toolCalls: [] });
+    expect(steps[1]?.content).toEqual({
+      text: "Hello there.",
+      toolCalls: [],
+      model: "gpt-6.1-sol",
+    });
     expect(h.messaging.bodies()).toEqual(["Hello there."]);
   });
 
@@ -530,7 +536,11 @@ describe("what a run was for", () => {
 });
 
 describe("the development pages for reading conversations", () => {
-  const devEnv = { METIS_ENV: "development", PUBLIC_BASE_URL: "https://metis.test" };
+  const devEnv = {
+    METIS_ENV: "development",
+    PUBLIC_BASE_URL: "https://metis.test",
+    SIGNUP_REQUIRED: "off",
+  };
   function devApp(script: ConstructorParameters<typeof ScriptedModel>[0], env = devEnv) {
     const clock = new ManualClock();
     const metis = createMetis(loadConfig(env as NodeJS.ProcessEnv), {
@@ -727,5 +737,119 @@ describe("the development pages when the database fails", () => {
       expect(answer.headers.get("cache-control")).toBe("no-store");
       expect(await answer.text()).not.toContain("the database is down");
     }
+  });
+});
+
+describe("an answer that was set aside", () => {
+  const ASK = "Can you get me a gel mani at Halo Nails this week? Their number is +1 555 010 0199";
+  // Terra saves the business and asks for the call. Sol is asked the same step and declines.
+  const script = (request: ModelRequest): ModelResponse => {
+    const outputs = request.messages.filter((message) => message.role === "tool");
+    if (request.model === "gpt-6.1-sol") {
+      return outputs.length === 1
+        ? { toolCalls: [call("reply_to_customer", { text: "Which day suits you?" })] }
+        : { toolCalls: [] };
+    }
+    if (outputs.length === 0) {
+      return {
+        toolCalls: [
+          call("add_business", { name: "Halo Nails", kind: "salon", phone: "+15550100199" }),
+        ],
+        usage: { inputTokens: 11, outputTokens: 2 },
+      };
+    }
+    return {
+      text: "Calling them now.",
+      toolCalls: [
+        call("book_by_phone", {
+          business_id: knownBusinessId(request),
+          service: "gel manicure",
+          when: "this week",
+        }),
+      ],
+      usage: { inputTokens: 13, outputTokens: 3 },
+    };
+  };
+
+  it("is a kind of step the run role may add, and other kinds are still refused", async () => {
+    const h = harness(database, { script: replyOnce("hello") });
+    const phone = newPhone();
+    await h.text(phone, "hi");
+    const scope = await h.scopeFor(phone);
+    const [run] = await scope.run((tx) => tx.select().from(runs));
+    const add = (kind: string, step: number) =>
+      scope.run((tx) =>
+        tx.insert(runSteps).values({
+          customerId: scope.customerId,
+          runId: run?.id ?? "",
+          step,
+          kind: kind as "model",
+          content: {},
+        }),
+      );
+    await add("model_set_aside", 60);
+    expect(await refusal(add("set_aside", 61))).toContain("run_steps_kind_check");
+  });
+
+  it("is not counted among the tools a run used", () => {
+    const step = (kind: string, name: string) =>
+      ({ kind, content: { toolCalls: [{ name, arguments: "{}" }] } }) as never;
+    expect(
+      toolsOfRun("reply_to_customer", [
+        step("model_set_aside", "book_by_phone"),
+        step("model", "reply_to_customer"),
+      ]),
+    ).toEqual(["reply_to_customer"]);
+    expect(runLabel(toolsOfRun(null, [step("model_set_aside", "book_by_phone")]))).toBe(
+      "talk only",
+    );
+  });
+
+  it("is shown on the development page with the model that gave each answer", async () => {
+    const metis = createMetis(
+      loadConfig({
+        METIS_ENV: "development",
+        PUBLIC_BASE_URL: "https://metis.test",
+        // Her number has not signed up on the website: this test is about the page.
+        SIGNUP_REQUIRED: "off",
+      } as NodeJS.ProcessEnv),
+      {
+        database,
+        model: new ScriptedModel(script),
+        clock: new ManualClock(),
+        vault: Vault.ephemeral(),
+      },
+    );
+    const phone = newPhone();
+    const sent = await metis.http.request("/dev/text", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ from: phone, body: ASK }),
+    });
+    expect(sent.status).toBe(200);
+    const [identity] = await systemRun(metis.db, (tx) =>
+      tx
+        .select({ customerId: customerIdentities.customerId })
+        .from(customerIdentities)
+        .where(eq(customerIdentities.value, phone)),
+    );
+    const page = await metis.http.request(`/dev/conversations/${identity?.customerId}`);
+    const html = await page.text();
+
+    expect(html).toContain("step 2: model by gpt-6.1-terra");
+    expect(html).toContain("step 4: answer set aside by gpt-6.1-terra");
+    expect(html).toContain("<strong>Not carried out and not sent.</strong>");
+    expect(html).toContain("tool call asked for, not made: book_by_phone");
+    expect(html).toContain("Calling them now.");
+    expect(html).toContain("step 5: model by gpt-6.1-sol");
+    expect(html).toContain("tool call: reply_to_customer");
+    // The run is headed by the model it ended on, with each model's tokens beside it.
+    expect(html).toContain("model gpt-6.1-sol |");
+    expect(html).toContain("gpt-6.1-terra: 24 in, 5 out");
+    expect(html).toContain("gpt-6.1-sol: 0 in, 0 out");
+    // The call was asked for and never made, so the run is not labelled as a booking.
+    expect(html).not.toContain("tool call: book_by_phone");
+    expect(metis.fakes?.voice.calls).toHaveLength(0);
+    expect(metis.fakes?.messaging.bodies()).toEqual(["Which day suits you?"]);
   });
 });
