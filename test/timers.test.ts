@@ -15,6 +15,7 @@ import {
   customers,
   events,
   timers,
+  upkeepItems,
   watches,
 } from "../src/db/schema.js";
 import { customerScope, systemRun } from "../src/db/scope.js";
@@ -764,5 +765,32 @@ describe("what the first review found", () => {
       ),
     ).toContain("watches_created_by_event_id_same_customer");
     expect(await allTimers(h)).toEqual([]);
+  });
+});
+
+describe("what the second review found", () => {
+  it("does not count a timer that had nothing to say toward her day", async () => {
+    const h = harness(database);
+    const { phone, scope } = await newCustomer(h);
+    // Three items are planned and then deleted before their timers are raised.
+    for (const label of ["manicure", "brow wax", "facial"]) {
+      await addUpkeep(scope, { label, nextDueAt: START });
+    }
+    expect(await h.metis.timerSweep.plan()).toBe(3);
+    await systemRun(h.metis.db, (tx) => tx.delete(upkeepItems));
+    h.clock.advanceMinutes(1);
+    const live = ["massage", "haircut", "pedicure"];
+    for (const label of live) {
+      await addUpkeep(scope, { label, nextDueAt: h.clock.now() });
+    }
+
+    // The three left-over timers are raised and say nothing. The next pass sends the
+    // three real nudges: the left-over ones did not use up her day.
+    await h.metis.housekeeping();
+    await h.metis.housekeeping();
+    expect(h.messaging.bodies(phone).sort()).toEqual(live.map(nudge).sort());
+    expect(
+      (await allTimers(h)).filter((timer) => timer.outcome === "skipped: the item is gone"),
+    ).toHaveLength(3);
   });
 });

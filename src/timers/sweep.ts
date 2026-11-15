@@ -11,7 +11,9 @@ import {
   inArray,
   isNotNull,
   isNull,
+  like,
   lte,
+  not,
   notInArray,
   or,
   sql,
@@ -195,8 +197,11 @@ export class TimerSweep {
   }
 
   /**
-   * How many timers were raised for each of these customers in the last 24 hours: the
-   * count the daily cap is checked against, when raising and when deciding whether to poll.
+   * How many timers were raised for each of these customers in the last 24 hours and sent
+   * her a text, or may have, or have not been handled yet: the count the daily cap is
+   * checked against, when raising and when deciding whether to poll. A timer whose run
+   * found nothing to say (a moved appointment, a deleted item) is left out, so that it
+   * does not use up a place a real text could have had.
    */
   private async raisedLately(
     tx: Tx,
@@ -211,7 +216,11 @@ export class TimerSweep {
       .select({ customerId: timers.customerId, count: sql<number>`count(*)::int` })
       .from(timers)
       .where(
-        and(inArray(timers.customerId, who), gt(timers.raisedAt, new Date(now.getTime() - DAY_MS))),
+        and(
+          inArray(timers.customerId, who),
+          gt(timers.raisedAt, new Date(now.getTime() - DAY_MS)),
+          or(isNull(timers.outcome), not(like(timers.outcome, "skipped:%"))),
+        ),
       )
       .groupBy(timers.customerId);
     return new Map(recent.map((row) => [row.customerId, row.count]));
