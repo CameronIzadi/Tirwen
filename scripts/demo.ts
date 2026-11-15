@@ -1,16 +1,22 @@
 // A walk through the whole loop on one machine, with nothing connected: an in-memory
 // database, stand-in texting, voice and booking providers, and the scripted demo model.
 // Part one books straight into a salon's calendar, with no call. Part two is the fallback:
-// a phone call to a business she names.
+// a phone call to a business she names. Part three moves the clock to the day before the
+// appointment and lets housekeeping raise its reminder.
 //
 // Usage: npm run demo
 
 import { comingSaturday } from "../src/agent/models/demo.js";
 import { createMetis } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
+import type { Clock } from "../src/core/clock.js";
+import { DEFAULT_TIMEZONE, mustWait, timerSettingsFrom } from "../src/timers/settings.js";
 
 const config = loadConfig({ METIS_ENV: "development" } as NodeJS.ProcessEnv);
-const metis = createMetis(config);
+// The real time, plus an offset that part three moves. Until then it is the real clock.
+let clockOffsetMs = 0;
+const clock: Clock = { now: () => new Date(Date.now() + clockOffsetMs) };
+const metis = createMetis(config, { clock });
 await metis.migrate();
 if (!metis.fakes || !metis.fakeBooking) {
   throw new Error("the demo expects the stand-in providers");
@@ -116,6 +122,50 @@ await metis.router.ingestExternal({
   },
 });
 showNewTexts();
+
+console.log("\nPART THREE. The day before: a reminder that code sends unasked.");
+
+// Nothing sets her timezone yet, so her clock is the default one.
+const timerSettings = timerSettingsFrom(config);
+const startsAt = booked.request.startsAt;
+const leadMs = timerSettings.reminderLeadMinutes * 60_000;
+const hours = timerSettings.reminderLeadMinutes / 60;
+
+console.log(
+  "\n1. Housekeeping runs, as it does every minute, and writes the timers that are owed.\n",
+);
+const first = await metis.housekeeping();
+console.log(`  Timers written: ${first.timers.planned}`);
+
+if (first.timers.planned === 0) {
+  console.log(
+    `\n   No reminder is due: the appointment starts less than ${hours} hours from now, and she has just been told of it.`,
+  );
+} else {
+  // One minute after the reminder comes due, or the first minute after that in which she
+  // may be texted: not in her quiet hours and not in the last minutes before them.
+  let at = startsAt.getTime() - leadMs + 60_000;
+  while (at < startsAt.getTime() && mustWait(new Date(at), DEFAULT_TIMEZONE, timerSettings)) {
+    at += 60_000;
+  }
+  if (at >= startsAt.getTime()) {
+    console.log(
+      "\n   No reminder is due: from the time it comes due until the appointment, it is her quiet hours.",
+    );
+  } else {
+    clockOffsetMs = at - Date.now();
+    console.log(
+      `\n2. The clock is moved to ${clock.now().toISOString()}, the day before the appointment. Housekeeping runs again.`,
+    );
+    console.log("   No model is asked: code checks the stored booking and sends fixed words.\n");
+    const second = await metis.housekeeping();
+    console.log(`  Timers raised:  ${second.timers.raised}`);
+    if (messaging.sent.length === shown) {
+      console.log("  No text was sent.");
+    }
+    showNewTexts();
+  }
+}
 
 console.log(
   "\nNothing left this machine: the texting, voice and booking providers here are stand-ins.\n",

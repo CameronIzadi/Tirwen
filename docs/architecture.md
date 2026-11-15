@@ -4,7 +4,7 @@ This note explains how one event travels through Metis, what each part is respon
 
 ## One event, start to finish
 
-1. **Something happens.** A customer texts, a booking call ends, or a timer fires. A provider's webhook (or our own code, for timers and approvals) hands the router one event. A webhook route checks the provider's signature first (see "Texting through Linq").
+1. **Something happens.** A customer texts, a booking call ends, or a timer fires. A provider's webhook (or our own code, for timers and approvals) hands the router one event. A webhook route checks the provider's signature first (see "Texting through Linq"). A timer is an event our own code raises from a stored row, in the housekeeping pass, and its run asks no model (see "Timers, reminders and watches" and `docs/timers.md`).
 2. **The router cleans and stores it once** (`src/events/router.ts`). Card numbers and approval links are removed from incoming text first. From a call report it also removes the details that were given to that office, her date of birth and insurance, in the forms code can recognise (`src/secrets/redact.ts`). If those details cannot be read, the report's words are withheld and only its outcome is kept. The event's type, source and provider id form a key with a unique index. A repeat delivery hits the index and is dropped.
 3. **The router finds the customer.** A text is matched by its phone number. A first text from a new number creates the customer: that text is her agreement to be texted. A call result is matched by our own call id, which is written before the call is placed. An event that matches nobody is dropped.
 4. **The router sets the trust level.** Her own text is `customer`. A call result is `third_party`: someone else's words. Timers and approvals are `system`.
@@ -97,7 +97,7 @@ All of this, the policy decision and the write happen in one transaction (`propo
 | ------------------------------------------- | ------------- | ---------------------------------------------------------- |
 | Her own text                                | `customer`    | All of them                                                |
 | A call result, later an email or a web page | `third_party` | `reply_to_customer`, `remember_observation`, `create_task` |
-| A timer                                     | `system`      | The same three                                             |
+| A timer                                     | `system`      | None: no model run, code sends fixed wording               |
 
 A run that reads someone else's words can tell her about them and take notes. It cannot call, book or pay, whatever those words say. This is enforced twice: the tools are not offered, and `executeTool` refuses a tool the run was not offered.
 
@@ -127,6 +127,23 @@ Housekeeping (`Metis.housekeeping` in `src/app.ts`) runs every minute and calls 
 | For hours, with an approved action never sent                     | An action in `approved` for more than 6 hours                     | `Outbox.dispatch` refuses it whoever tries: a late queue, a retry or housekeeping. It is marked `failed` and she is told                                        |
 | After an approval text was written, when its send is then refused | The text in `failed`                                              | The same step ends that text's link, wherever the send was tried, and withdraws the request unless she holds another live link for it                           |
 | After a call was placed, before its row was updated               | A call row written before the call, in `queued`                   | The result is matched by our call id whenever it arrives                                                                                                        |
+| After a timer was handed over, before it was marked raised        | A stored event, and a timer still due and not counted in her day  | The next pass hands it over again. The router drops the duplicate, since the event's id is the timer's own, and the timer is then marked                        |
+| After a watch's poll was claimed, before its snapshot was saved   | A watch whose counter and next poll time moved, the old snapshot  | The next poll, 15 minutes later, compares with the old snapshot, so a time that opened is still new and is reported once                                        |
+| After a watch's list was written, before it was sent              | The options text in `approved`, its offers stored and not shown   | The event's next try finds the text by its key and sends it without asking the business again, or `sweepApproved` does. One text either way                     |
+
+## Timers, reminders and watches
+
+This is the part that texts her first. `docs/timers.md` is the contract, and rule 11 in `AGENTS.md` is the short form.
+
+Housekeeping runs the timer pass first (`TimerSweep.run` in `src/timers/sweep.ts`), as the owner role, in three steps.
+
+1. **Plan.** One reminder timer for each booked appointment whose reminder time is still ahead, and one timer for each upkeep item that has come due, which moves the item on by its cadence in the same transaction. A key that is unique for the thing and its time makes planning twice write one row.
+2. **Poll.** Each live watch that is due is asked about, through `BookingDesk`, outside any transaction. The poll is claimed first by moving a counter on. Code compares the answer with the stored snapshot (`src/timers/watch.ts`). The new snapshot and, only if a time is new, one timer are written in one transaction.
+3. **Raise.** Each due timer is handed to the router as a `timer.fired` event whose id is the timer's own, then marked as raised. Quiet hours, the ten minutes before them and the daily cap are checked here, per customer, before any timer is read.
+
+The run for a `timer.fired` event is code alone (`TimerHandlers` in `src/timers/handlers.ts`, reached from the runner). It reads the timer and what it is about in her scope, checks the stored rows again, and sends one text in fixed words (`src/timers/wording.ts`) or none. How the timer ended is written on its row. A found time is asked for once more and written as stored offers and a numbered text by `writeOptionsList` (`src/booking/lists.ts`), so she books it under the same rules as any offer.
+
+The run role cannot write a timer: it may read hers and set `outcome` and `handled_at` (`drizzle/0006_timer_security.sql`). It may add a watch and end one, and nothing else about a watch. A watch that has ended stays ended, by a trigger. No tool writes a timer.
 
 ## What is a stand-in
 
@@ -223,3 +240,4 @@ It was run on the local dev server on 14 November 2026. What that showed:
 - **Her name goes to the business cleaned the way a platform's names are,** and cut to 80 characters.
 - **Her first text creates her account**, with the number treated as verified because the provider delivered from it.
 - **A message's id is stored with its provider's name,** so two providers that hand out the same id do not collide.
+- **The choices behind reminders and watches** (no model run for a timer, one reminder 24 hours before, quiet hours, the daily cap, what a watch reports and when it ends) are listed at the end of `docs/timers.md`.
