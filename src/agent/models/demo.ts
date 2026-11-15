@@ -52,8 +52,33 @@ export class DemoModel implements ModelClient {
           ],
         };
       }
-      // After find_open_times, book_offer and find_places there is nothing to add: code
-      // texts her the open times, the result and the list of places itself.
+      // Products were found and stored: show her the first few. Code writes the text.
+      const searched = previous.find((call) => call.name === "find_products");
+      if (searched && offered.has("show_products") && Array.isArray(result.products)) {
+        const ids = result.products.flatMap((entry: unknown) => {
+          const id = (entry as { product_id?: unknown } | null)?.product_id;
+          return typeof id === "string" ? [id] : [];
+        });
+        if (ids.length > 0) {
+          return { toolCalls: [toolCall("show_products", { product_ids: ids.slice(0, 3) })] };
+        }
+        return {
+          toolCalls: [toolCall("reply_to_customer", { text: "I could not find one. Sorry." })],
+        };
+      }
+      // The pictures were recorded and are being made: say so, and never that they are done.
+      const asked = previous.find((call) => call.name === "make_pictures");
+      if (asked && result.status === "being_made") {
+        return {
+          toolCalls: [
+            toolCall("reply_to_customer", {
+              text: "On it. Your week of outfits is on the way. It will take a few minutes.",
+            }),
+          ],
+        };
+      }
+      // After find_open_times, book_offer, find_places and show_products there is nothing
+      // to add: code texts her the open times, the result and the lists itself.
       return { toolCalls: [] };
     }
 
@@ -67,6 +92,41 @@ export class DemoModel implements ModelClient {
     }
 
     const phone = /\+[1-9]\d{6,14}/.exec(text);
+
+    // "Dress me for the week": one picture a day, from the photos she sent. Her own photo
+    // is the one she said is her, and every other photo is taken to be clothes.
+    if (offered.has("make_pictures") && /\bdress me for the week\b/i.test(text)) {
+      const sent = request.messages.flatMap((message) =>
+        message.role === "user" && message.pictures ? [message] : [],
+      );
+      const her = sent.find((message) => /\bthis is me\b/i.test(message.content))?.pictures?.[0];
+      const clothes = sent.flatMap((message) => message.pictures ?? []).filter((id) => id !== her);
+      if (her && clothes.length > 0) {
+        return {
+          toolCalls: [
+            toolCall("make_pictures", {
+              pictures: WEEK.map((day, index) => ({
+                label: day,
+                description: `Her outfit for ${day}, standing in a bright room.`,
+                uses: [her, clothes[index % clothes.length]],
+              })),
+            }),
+          ],
+        };
+      }
+      return {
+        toolCalls: [
+          toolCall("reply_to_customer", {
+            text: "Send me a photo of you and photos of the clothes, and I will.",
+          }),
+        ],
+      };
+    }
+
+    // A text that came with photos: say they arrived. Nothing is read from a picture.
+    if (last?.role === "user" && last.pictures && offered.has("reply_to_customer")) {
+      return { toolCalls: [toolCall("reply_to_customer", { text: "Got them." })] };
+    }
 
     // The three patterns below are the direct-booking walk-through. Each needs something
     // the phone-call messages do not have, so those still fall through to the patterns
@@ -120,6 +180,19 @@ export class DemoModel implements ModelClient {
       };
     }
 
+    // "... find me a black coat under $200?": search the catalogue, then show (next turn).
+    const product = /\bfind me an? ([a-z ]+?)(?: under \$(\d+))?[?.!]*$/i.exec(text);
+    if (offered.has("find_products") && !phone && product?.[1]) {
+      return {
+        toolCalls: [
+          toolCall("find_products", {
+            what: product[1].trim(),
+            ...(product[2] ? { max_price_dollars: Number(product[2]) } : {}),
+          }),
+        ],
+      };
+    }
+
     // "6": name the place with that number on the list she was shown. This only matches
     // the number. Code decides for itself whether her words pick that place.
     const option = /^\s*#?([1-9]\d?)\s*$/.exec(text);
@@ -165,6 +238,8 @@ export class DemoModel implements ModelClient {
     return { toolCalls: [] };
   }
 }
+
+const WEEK = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 
 /**
  * The coming Saturday on the clock of a timezone, as the instants its day starts and ends.

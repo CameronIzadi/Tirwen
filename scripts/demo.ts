@@ -4,24 +4,43 @@
 // a phone call to a business she names. Part three moves the clock to the day before the
 // appointment and lets housekeeping raise its reminder.
 // Part four finds places for her, and phones the one she picks from the list.
+// Part five finds her things to buy and texts her the list with its pictures.
+// Part six takes four photos from her and makes her a week of outfits, with the stand-in
+// image maker: no picture is asked of anyone outside this machine.
 //
 // Usage: npm run demo
 
+import { randomUUID } from "node:crypto";
+import sharp from "sharp";
 import { comingSaturday } from "../src/agent/models/demo.js";
 import { createMetis } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import type { Clock } from "../src/core/clock.js";
+import { checkPicture } from "../src/pictures/check.js";
 import { DEFAULT_TIMEZONE, mustWait, timerSettingsFrom } from "../src/timers/settings.js";
 
 const config = loadConfig({ METIS_ENV: "development" } as NodeJS.ProcessEnv);
 // The real time, plus an offset that part three moves. Until then it is the real clock.
 let clockOffsetMs = 0;
 const clock: Clock = { now: () => new Date(Date.now() + clockOffsetMs) };
-const metis = createMetis(config, { clock });
+// The making of pictures is held until the demo lets it run, so that the texts print in
+// the order a real maker's minutes would give them.
+const metis = createMetis(config, { clock, pictureWorkMode: "manual" });
 await metis.migrate();
-if (!metis.fakes || !metis.fakeBooking || !metis.fakePlaces) {
+if (
+  !metis.fakes ||
+  !metis.fakeBooking ||
+  !metis.fakePlaces ||
+  !metis.fakeCatalogue ||
+  !metis.fakeImageMaker ||
+  !metis.blobs
+) {
   throw new Error("the demo expects the stand-in providers");
 }
+const imageMaker = metis.fakeImageMaker;
+// Read through a function: the count changes while the background work runs.
+const picturesAsked = () => imageMaker.attempts;
+const blobs = metis.blobs;
 const { messaging, voice } = metis.fakes;
 const calendar = metis.fakeBooking;
 
@@ -35,8 +54,56 @@ function showNewTexts(): void {
     for (const line of rest) {
       console.log(`                 ${line}`);
     }
+    for (const picture of entry.message.media ?? []) {
+      // A product's picture goes by its stored address. A made picture goes as bytes.
+      console.log(
+        "url" in picture
+          ? `                 [picture: ${picture.url}]`
+          : `                 [picture: ${picture.bytes.length} bytes, ${picture.mediaType}]`,
+      );
+    }
   }
   shown = messaging.sent.length;
+}
+
+/**
+ * Her text with photos, the way the webhook route hands it on: each photo is checked and
+ * re-encoded, put in the store's incoming area, and named on the event by its id.
+ */
+async function sheSendsPhotos(body: string, colours: [number, number, number][]): Promise<void> {
+  console.log(
+    `  Her -> Metis:  ${body}  [${colours.length} photo${colours.length === 1 ? "" : "s"}]`,
+  );
+  const pictures = [];
+  for (const [r, g, b] of colours) {
+    // A small test picture, built here. No file is read and nothing is downloaded.
+    const raw = await sharp({
+      create: { width: 240, height: 320, channels: 3, background: { r, g, b } },
+    })
+      .png()
+      .toBuffer();
+    const checked = await checkPicture(new Uint8Array(raw), {
+      maxBytes: config.PICTURE_MAX_BYTES,
+    });
+    const id = randomUUID();
+    await blobs.put("incoming", id, checked.bytes);
+    pictures.push({
+      id,
+      bytes: checked.bytes.length,
+      width: checked.width,
+      height: checked.height,
+    });
+  }
+  await metis.router.ingestExternal({
+    type: "message.received",
+    source: "demo",
+    externalId: `demo-${Date.now()}-${Math.random()}`,
+    channel: "imessage",
+    from: HER_NUMBER,
+    body,
+    pictures,
+  });
+  showNewTexts();
 }
 
 async function sheTexts(body: string): Promise<void> {
@@ -198,7 +265,47 @@ console.log(`  To:            ${toPlace.brief.businessName} (${toPlace.brief.toN
 console.log(`  Opening line:  ${toPlace.brief.openingLine}`);
 console.log(`  Goal:          ${toPlace.brief.goal}`);
 
+console.log("\nPART FIVE. Things to buy, with their pictures.");
+
+console.log("\n1. She asks. Code searches the stand-in catalogue and stores what it found.");
+console.log("   The model names products by id. Code writes the text and attaches each");
+console.log("   product's stored picture address.\n");
+await sheTexts("Can you find me a black coat under $200?");
+const shownProducts = messaging.sent.at(-1)?.message.media ?? [];
+if (shownProducts.length === 0 || !shownProducts.every((picture) => "url" in picture)) {
+  throw new Error("the demo expected a text of products with their picture addresses");
+}
+
+console.log("\nPART SIX. Dress me for the week.");
+
+console.log("\n1. She sends photos of three things she owns, and one of herself. Each is");
+console.log("   checked, re-encoded and kept sealed. The model is shown them by id.\n");
+await sheSendsPhotos("Three things I own", [
+  [28, 28, 30],
+  [193, 95, 60],
+  [240, 235, 220],
+]);
+await sheSendsPhotos("And this is me", [[150, 120, 100]]);
+
+console.log("\n2. She asks. The model names her photos by id and describes seven outfits.");
+console.log("   Code checks her limits, records the request and answers at once.\n");
+await sheTexts("Dress me for the week");
+if (metis.pictureWork.waiting !== 1 || picturesAsked() !== 0) {
+  throw new Error("the demo expected one request for pictures, recorded and not yet made");
+}
+
+console.log("\n3. In the background, code asks the image maker once for each picture, and");
+console.log("   then texts her the ones that were made, in fixed words.\n");
+await metis.pictureWork.drain();
+showNewTexts();
+const carried = messaging.sent.at(-1)?.message.media ?? [];
+if (carried.length !== 7 || picturesAsked() !== 7) {
+  throw new Error("the demo expected one text carrying seven made pictures");
+}
+console.log(`\n  Pictures asked of the stand-in maker: ${picturesAsked()}`);
+console.log(`  Pictures on that one text:            ${carried.length}`);
+
 console.log(
-  "\nNothing left this machine: the texting, voice, booking and place-search providers here are stand-ins.\n",
+  "\nNothing left this machine: the texting, voice, booking, place-search, catalogue and image-maker providers here are stand-ins.\n",
 );
 await metis.close();
