@@ -29,7 +29,8 @@ export type ActionKind =
   | "call.place"
   | "payment.make"
   | "booking.make"
-  | "booking.cancel";
+  | "booking.cancel"
+  | "signin.link";
 export type ActionStatus =
   | "awaiting_approval"
   | "approved"
@@ -574,4 +575,68 @@ export const ownEntries = pgTable(
     createdAt: createdAt(),
   },
   (t) => [index("own_entries_customer_starts").on(t.customerId, t.startsAt)],
+);
+
+/**
+ * A sign-up on the website: the name she gave and a hash of the short code her first text
+ * carries. No customer exists yet, so there is no customer id here. Never read or written
+ * by a run. Kept for a day.
+ */
+export const signups = pgTable(
+  "signups",
+  {
+    id: id(),
+    /** A hash of the code. The code itself is shown once, on the page, and never stored. */
+    codeHash: text("code_hash").notNull(),
+    /** Cleaned and cut to length when it was taken. */
+    name: text("name").notNull(),
+    /** A hash of the network address that signed up, for the limit. Null when it is not known. */
+    addressHash: text("address_hash"),
+    expiresAt: ts("expires_at").notNull(),
+    usedAt: ts("used_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("signups_code_hash").on(t.codeHash),
+    index("signups_created").on(t.createdAt),
+  ],
+);
+
+/** One texted sign-in link. Only a hash of its token is kept. Never read or written by a run. */
+export const signinLinks = pgTable(
+  "signin_links",
+  {
+    id: id(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    tokenHash: text("token_hash").notNull(),
+    expiresAt: ts("expires_at").notNull(),
+    usedAt: ts("used_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("signin_links_token_hash").on(t.tokenHash),
+    index("signin_links_customer_created").on(t.customerId, t.createdAt),
+  ],
+);
+
+/** One signed-in browser. Only a hash of the cookie's value is kept. Never read or written by a run. */
+export const webSessions = pgTable(
+  "web_sessions",
+  {
+    id: id(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    secretHash: text("secret_hash").notNull(),
+    expiresAt: ts("expires_at").notNull(),
+    lastUsedAt: ts("last_used_at").notNull(),
+    endedAt: ts("ended_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("web_sessions_secret_hash").on(t.secretHash),
+    index("web_sessions_customer").on(t.customerId),
+  ],
 );

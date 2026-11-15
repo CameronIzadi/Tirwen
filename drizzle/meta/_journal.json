@@ -71,6 +71,20 @@
       "when": 1794768490872,
       "tag": "0009_run_trace_security",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1794768984169,
+      "tag": "0010_account_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1794768985169,
+      "tag": "0011_account_security",
+      "breakpoints": true
     }
   ]
 }
