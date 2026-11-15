@@ -6,7 +6,15 @@
 import { describe, expect, it, vi } from "vitest";
 
 const work = vi.hoisted(() => {
-  const state = { running: 0, most: 0, seen: [] as string[], startedWith: [] as unknown[] };
+  const state = {
+    running: 0,
+    most: 0,
+    seen: [] as string[],
+    startedWith: [] as unknown[],
+    // When set, the stand-in AVIF decode waits for this and not for the clock, so a test
+    // can say exactly when it ends.
+    held: null as Promise<void> | null,
+  };
   const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   return {
     state,
@@ -26,7 +34,7 @@ const work = vi.hoisted(() => {
 vi.mock("../src/pictures/avif.js", () => ({
   decodeAvif: async () => {
     work.begin("avif");
-    await work.pause(25);
+    await (work.state.held ?? work.pause(25));
     work.end("avif");
     return {
       pixels: new Uint8Array(8 * 8 * 4).fill(200),
@@ -131,11 +139,25 @@ describe("decodes started together", () => {
 
   it("do not hold up a JPEG, which is not decoded in WebAssembly", async () => {
     work.state.seen.length = 0;
-    const slow = checkPicture(await avif(), LIMITS);
-    const quick = await checkPicture(await jpeg(), LIMITS);
-    expect(quick.mediaType).toBe("image/jpeg");
-    // The JPEG was kept while the AVIF's turn was still running.
-    expect(work.state.seen).toEqual(["avif starts"]);
-    await slow;
+    // The AVIF's turn is held open by hand. Left to the clock, a busy machine sometimes
+    // finished it before the JPEG, and this test failed about one run in three.
+    let letGo = (): void => {};
+    work.state.held = new Promise<void>((resolve) => {
+      letGo = resolve;
+    });
+    try {
+      const slow = checkPicture(await avif(), LIMITS);
+      await vi.waitFor(() => expect(work.state.seen).toEqual(["avif starts"]));
+      const quick = await checkPicture(await jpeg(), LIMITS);
+      expect(quick.mediaType).toBe("image/jpeg");
+      // The JPEG was kept while the AVIF's turn was still running.
+      expect(work.state.seen).toEqual(["avif starts"]);
+      letGo();
+      await slow;
+      expect(work.state.seen).toEqual(["avif starts", "avif ends"]);
+    } finally {
+      letGo();
+      work.state.held = null;
+    }
   });
 });
