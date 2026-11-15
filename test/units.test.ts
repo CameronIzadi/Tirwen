@@ -1284,8 +1284,8 @@ describe("what a check of her own words accepts", () => {
     expect(wroteNumber("www.shop.test/?order=5550100199", wanted)).toBe(false);
     expect(wroteNumber("http://4155552671/", "+14155552671")).toBe(false);
     expect(wroteNumber("https://halo.test call 555 010 0199", wanted)).toBe(true);
-    // A link does not stand between a country code and the digits after it.
-    expect(wroteNumber("+44 20 https://halo.test 555 010 0199", wanted)).toBe(true);
+    // Digits straight after a link are not read (see X3).
+    expect(wroteNumber("+44 20 https://halo.test 555 010 0199", wanted)).toBe(false);
   });
 
   it("V2: drops a bracketed zero with any white space round it", () => {
@@ -1351,6 +1351,23 @@ describe("what a check of her own words accepts", () => {
     expect(wroteNumber("+1 212 555 0000\n650 555 0100\n415 555 2671", "+14155552671")).toBe(true);
     expect(wroteNumber("+1 212 555 0000 415 555 2671", "+14155552671")).toBe(true);
     expect(wroteNumber("+12125550000, 555 010 0199", wanted)).toBe(true);
+  });
+
+  it("X3: does not read digits that stand straight after a link", () => {
+    const wanted = "+15550100199";
+    expect(wroteNumber("German phone: tel://+49 555 010 0199", wanted)).toBe(false);
+    expect(wroteNumber("https://shop.test/?phone=+49 555 010 0199", wanted)).toBe(false);
+    // A known limit: the same after a link that held no country code.
+    expect(wroteNumber("https://halo.test 555 010 0199", wanted)).toBe(false);
+    expect(wroteNumber("https://halo.test\n555 010 0199", wanted)).toBe(false);
+    expect(wroteNumber("https://halo.test 2026 555 010 0199", wanted)).toBe(false);
+    // A word between the link and the number is enough.
+    expect(wroteNumber("https://halo.test call 555 010 0199", wanted)).toBe(true);
+    expect(wroteNumber("https://halo.test and 555 010 0199", wanted)).toBe(true);
+    // A comma against the link is part of the link's run, so it does not part the two.
+    expect(wroteNumber("https://halo.test, 555 010 0199", wanted)).toBe(false);
+    // The blanking character typed into a text is not taken for a link.
+    expect(wroteNumber("\u0001 555 010 0199", wanted)).toBe(true);
   });
 
   it("finds the number in 900 generated texts, with other numbers on both sides", () => {
@@ -1447,6 +1464,10 @@ describe("what a check of her own words accepts", () => {
         `see https://shop.test/o/${a}-${b}-${c} thanks`,
         `http://${a}${b}${c}/`,
         `orders/${a}${b}${c}`,
+        // Straight after a link, which may have held a country code.
+        `German phone: tel://+49 ${a} ${b} ${c}`,
+        `https://shop.test/?phone=+49 ${a} ${b} ${c}`,
+        `https://halo.test ${a}-${b}-${c}`,
         // Straight after a number that is one run with its own plus sign.
         `+12125550000 ${a}${b}${c}@shop.test`,
         `+12125550000 ${a}${b}${c} (order number)`,

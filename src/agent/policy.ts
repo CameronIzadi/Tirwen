@@ -90,11 +90,17 @@ const PRICE_AFTER = /^\p{Sc}|^[ \u00a0]\p{Sc}(?![ \u00a0]?\d)/u;
 /**
  * Digits inside a link are an address or an order number, never a phone number. A link is a
  * run of characters with no space in it that holds "://" or starts with "www.". Each of its
- * characters becomes an "x" before anything else is read, so the text keeps its length and
- * the link holds no digit and no plus sign for a later rule to trip over.
+ * characters becomes BLANK before anything else is read, so the text keeps its length and
+ * the link holds no digit and no plus sign for a later rule to trip over. BLANK is a
+ * character nobody types, so that the place where a link stood can still be told: a link
+ * may have ended in a country code, and the digits straight after it are then its number.
  */
+const BLANK = "\u0001";
 function withoutLinks(text: string): string {
-  return text.replace(/\S*:\/\/\S*|(?<!\S)www\.\S*/gi, (link) => "x".repeat(link.length));
+  return text
+    .split(BLANK)
+    .join(" ")
+    .replace(/\S*:\/\/\S*|(?<!\S)www\.\S*/gi, (link) => BLANK.repeat(link.length));
 }
 
 /** Whether the digits that start at this place have a plus sign in front of them. */
@@ -249,6 +255,28 @@ export function wroteNumber(text: string, wanted: string): boolean {
         break;
       }
     }
+    // Digits straight after a link are not read as a US number either: the link may have
+    // held the country code (tel://+49 555 010 0199). Go back to the first group of the
+    // run this reading belongs to, and see whether only a gap parts it from a link.
+    let runStart = first;
+    for (let back = first - 1; back >= 0; back -= 1) {
+      const earlier = groups[back];
+      const later = groups[back + 1];
+      if (
+        !earlier ||
+        !later ||
+        earlier.other ||
+        !PHONE_GAP.test(cleaned.slice(earlier.end, later.start))
+      ) {
+        break;
+      }
+      runStart = back;
+    }
+    const beforeRun = cleaned.slice(0, groups[runStart]?.start ?? 0);
+    const linkAt = beforeRun.lastIndexOf(BLANK);
+    const afterLink =
+      linkAt !== -1 &&
+      (linkAt === beforeRun.length - 1 || PHONE_GAP.test(beforeRun.slice(linkAt + 1)));
     let joined = "";
     const sizes: number[] = [];
     for (let last = first; last < groups.length; last += 1) {
@@ -267,10 +295,20 @@ export function wroteNumber(text: string, wanted: string): boolean {
       }
       const layout = sizes.join("-");
       if (usa) {
-        if (joined === digits && US_LAYOUTS_WITH_CODE.has(layout) && !afterForeignCode) {
+        if (
+          joined === digits &&
+          US_LAYOUTS_WITH_CODE.has(layout) &&
+          !afterForeignCode &&
+          !afterLink
+        ) {
           return true;
         }
-        if (joined === digits.slice(1) && US_LAYOUTS.has(layout) && !afterForeignCode) {
+        if (
+          joined === digits.slice(1) &&
+          US_LAYOUTS.has(layout) &&
+          !afterForeignCode &&
+          !afterLink
+        ) {
           return true;
         }
       } else if (plus && joined === digits) {
