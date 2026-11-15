@@ -34,9 +34,22 @@ export const MODEL_EFFORTS: Readonly<Record<string, readonly ReasoningEffort[]>>
 };
 
 const MODEL_EFFORT_PAIRS = [
-  ["MODEL_MAIN", "MODEL_MAIN_EFFORT"],
-  ["MODEL_ROUTINE", "MODEL_ROUTINE_EFFORT"],
+  ["MODEL_TALK", "MODEL_TALK_EFFORT"],
+  ["MODEL_ACT", "MODEL_ACT_EFFORT"],
+  ["MODEL_OUTSIDE", "MODEL_OUTSIDE_EFFORT"],
 ] as const;
+
+/**
+ * Names these settings had before 2026-11-15, when one model per kind of run became a
+ * model per kind of work. One left in a settings file would be ignored in silence, and
+ * the server would run on models nobody chose, so each is refused at start by name.
+ */
+const RETIRED_MODEL_SETTINGS: Readonly<Record<string, string>> = {
+  MODEL_MAIN: "MODEL_TALK and MODEL_ACT",
+  MODEL_MAIN_EFFORT: "MODEL_TALK_EFFORT and MODEL_ACT_EFFORT",
+  MODEL_ROUTINE: "MODEL_OUTSIDE",
+  MODEL_ROUTINE_EFFORT: "MODEL_OUTSIDE_EFFORT",
+};
 
 /**
  * A key travels in a header. A stray newline, space or other odd character in one makes
@@ -58,12 +71,28 @@ const Env = z.object({
   METIS_VAULT_KEY: z.string().min(1).optional(),
   OPENAI_API_KEY: headerSafeKey().optional(),
   OPENAI_BASE_URL: z.url().default("https://api.openai.com/v1"),
-  MODEL_MAIN: z.string().default("gpt-6.1-sol"),
-  MODEL_ROUTINE: z.string().default("gpt-6.1-terra"),
-  /** How hard the model thinks on a run started by her own text. */
-  MODEL_MAIN_EFFORT: z.enum(REASONING_EFFORTS).default("medium"),
-  /** How hard it thinks on a routine run: passing on a call's result or a timer's finding. */
-  MODEL_ROUTINE_EFFORT: z.enum(REASONING_EFFORTS).default("low"),
+  /**
+   * The model a run started by her own text begins on: talking, searching, listing and
+   * remembering. The cheaper model, because most of her texts need nothing more.
+   */
+  MODEL_TALK: z.string().min(1).default("gpt-6.1-terra"),
+  MODEL_TALK_EFFORT: z.enum(REASONING_EFFORTS).default("medium"),
+  /**
+   * The model that decides anything that acts: a booking, a cancellation, a call, a
+   * payment. A run moves to it when the first model asks for a tool that acts (see
+   * runModel in src/agent/runner.ts). Set to the same model as MODEL_TALK, a run never
+   * moves, and MODEL_ACT_EFFORT is then not used.
+   */
+  MODEL_ACT: z.string().min(1).default("gpt-6.1-sol"),
+  MODEL_ACT_EFFORT: z.enum(REASONING_EFFORTS).default("medium"),
+  /**
+   * The model that reads a business's words: today, a call's report. The stronger model on
+   * purpose. OpenAI's safety card for gpt-6.1-terra reports that it acted on a message
+   * from an outside agent, without authorisation, in 13.75% of samples, against 1.25% for
+   * gpt-6.1-sol, and a call report is exactly such a message.
+   */
+  MODEL_OUTSIDE: z.string().min(1).default("gpt-6.1-sol"),
+  MODEL_OUTSIDE_EFFORT: z.enum(REASONING_EFFORTS).default("medium"),
   /**
    * The most tokens one model call may produce. OpenAI counts the model's reasoning tokens
    * against this cap as well as what it writes. A short tool-calling turn writes a few
@@ -236,6 +265,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     throw new SettingsError(`these settings are not valid: ${names.join(", ")}`);
   }
   const config = parsed.data;
+  for (const [retired, replacement] of Object.entries(RETIRED_MODEL_SETTINGS)) {
+    if (env[retired]) {
+      // Names only: both are fixed words from the table above.
+      throw new SettingsError(`${retired}: this setting was renamed. Use ${replacement}`);
+    }
+  }
   for (const [modelSetting, effortSetting] of MODEL_EFFORT_PAIRS) {
     const model = config[modelSetting];
     // Object.hasOwn, so that a model named "constructor" is not found on the prototype.

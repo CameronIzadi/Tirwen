@@ -203,8 +203,12 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
   const runner = new Runner({
     db,
     model,
-    models: { main: config.MODEL_MAIN, routine: config.MODEL_ROUTINE },
-    efforts: { main: config.MODEL_MAIN_EFFORT, routine: config.MODEL_ROUTINE_EFFORT },
+    models: { talk: config.MODEL_TALK, act: config.MODEL_ACT, outside: config.MODEL_OUTSIDE },
+    efforts: {
+      talk: config.MODEL_TALK_EFFORT,
+      act: config.MODEL_ACT_EFFORT,
+      outside: config.MODEL_OUTSIDE_EFFORT,
+    },
     outbox,
     approvals,
     booking,

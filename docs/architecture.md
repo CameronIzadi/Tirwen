@@ -12,7 +12,7 @@ This note explains how one event travels through Metis, what each part is respon
 6. **The runner claims the event** (`src/agent/runner.ts`). One update moves it to `processing` and counts the attempt, so only one worker starts on it.
 7. **The runner opens her scope, with its hold on the event** (`src/db/scope.ts`). From here every database call is a short transaction as the role `metis_app` with her id set. Row security limits each query to her rows. Each transaction first renews the run's hold on the event and checks that the run still has it. A run that stays quiet for ten minutes can be replaced, and a run that was replaced finds out at its next write and stops.
 8. **The runner stores the inbound message**, then builds the context (`src/agent/context.ts`): her card, her businesses, upkeep, open tasks, what is waiting for approval, texts to her that did not go through, the recent messages, and a separate `from_others` block for notes and tasks that a run started by outside content left behind.
-9. **The model proposes.** It is offered only the tools its trust level allows (`toolsFor` in `src/agent/tools.ts`). Each tool call is checked by name and by schema before anything happens.
+9. **The model proposes.** It is offered only the tools its trust level allows (`toolsFor` in `src/agent/tools.ts`). Each tool call is checked by name and by schema before anything happens. A run started by her text begins on the cheaper model. When its answer asks for a tool that acts, the whole answer is set aside and the same step is asked of the acting model, which keeps the run (see "Which model answers" below).
 10. **Code decides** (`src/agent/policy.ts`). Once a text to her could not be confirmed, the run starts no more calls or payments. A call to a business she named goes ahead. Money, health details for a new office, or a repeat of something that could not be confirmed, is parked until she approves. Anything else is refused, and the model is told why.
 11. **The outbox records, then sends** (`src/actions/outbox.ts`). The action is written with one key. It is claimed with a single update from `approved` to `sending`, sent through the adapter, and marked `sent`, `failed` or `unknown`. A failure before the provider is reached is always `failed`: nothing went out. A provider's error is stripped of links, card numbers and the secrets used in that send before it is stored.
 12. **The run ends.** Nothing stays in memory. The next event starts from the database.
@@ -122,6 +122,27 @@ All of this, the policy decision and the write happen in one transaction (`propo
 4. She opens the page. Code builds it from the stored approval (`src/approvals/page.ts`).
 5. She taps. One update marks the approval used, so only one tap can win. The action moves to `approved`, but only if it still matches its fingerprint and the business's number is still the one on the page. If the action is a call that shares health details, the office is marked as approved for them here and nowhere else.
 6. The web server hands the router an `approval.granted` event. The runner dispatches the stored action. No model is involved. If the server dies between the tap and that event, a second tap or the next housekeeping pass releases it.
+
+## Which model answers
+
+Three settings name a model each: `MODEL_TALK` for the start of a run her text began, `MODEL_ACT` for anything that acts, and `MODEL_OUTSIDE` for a run started by a business's words. The README's "Which model answers" has the table and the reason for each row.
+
+The move from the first model to the acting one is made in `runModel` (`src/agent/runner.ts`), inside one run and one claim on the event:
+
+1. The first model answers a step. Code looks at the names of the tools it asked for and asks `toolActs` whether any is marked `acts` in its declaration. Nothing the model wrote is read to decide this.
+2. If one is, the answer is written to the trace as a `model_set_aside` step and dropped: it is not added to the transcript, none of its calls is run and its text is not sent.
+3. The same request, with the same system text, messages and tools, goes to the acting model. Its answer is handled as any answer is, and every later step of the run goes to it.
+4. The step was counted once. The tokens of both requests are counted, each under its model in `runs.usage.byModel`.
+
+Why inside the run and not a second run of the event: texts already sent in the run would be sent again, and the hold on the event, the count of tries and the give-up text (rule 9) would each need a second case. As built, the claim logic is untouched, and a failed request to the acting model fails the try like any other error.
+
+Why the whole answer is dropped, and not just its acting calls: an answer's calls are written together, and its reply to her may describe a booking as made. Half of an answer would be carried out on the word of a model that was not trusted with the other half.
+
+The marks are kept right by code, not by memory. `propose` records calls, payments, bookings and cancellations and nothing else, so a tool acts exactly when its handler reaches `propose`. `test/architecture.test.ts` reads each declaration and fails when the mark and the use of `propose` disagree, and `mustBeActing` makes `propose` refuse a tool that is not marked, which covers a handler that reaches it through a helper.
+
+Policy does not know which model proposed. `src/agent/policy.ts` and the tool files hold no model name, and a test fails if one appears.
+
+A run started by a business's words has no acting model to move to. It is offered no tool that acts, and a call to one is refused as before.
 
 ## Trust levels
 
@@ -236,7 +257,8 @@ It was run on the local dev server on 14 November 2026. What that showed:
 - **Only a model response with status `completed` is acted on, and only if every tool call and message in it is well formed.** The client checks the fields it uses in those two kinds of item. An item of any other kind, such as a reasoning item, is skipped without being checked. A failed or cut-off response, an unfinished tool call inside a completed one, or token counts that are not whole numbers, is an error, and the event is tried again.
 - **A `message.received` that cannot be read is answered with a 500,** so that Linq retries. Linq's own advice is to answer 200 quickly.
 - **One model call may produce at most 8,000 tokens by default,** reasoning included (`MODEL_MAX_OUTPUT_TOKENS`). OpenAI suggests 25,000 to start with. The lower figure bounds what a call can cost and is a judgment, not a measurement. A response the cap cut off is thrown away and the event is tried again, which costs again.
-- **Effort is `medium` for a run started by her text and `low` for a routine run.** An effort the model's page does not list is refused at start.
+- **Effort is `medium` for all three models.** An effort the model's page does not list is refused at start.
+- **Which model answers** (the user's decision of 15 November 2026: Terra to talk, Sol to act and to read a business's words). Choices made in building it, not reviewed: a run moves only when the two models' names differ, so two settings that name one model with different efforts never move and the acting effort goes unused; the tokens of an answer that was set aside are counted, under the first model; a failed run's row keeps the model it started on, because `runs.model` is written again only when a run finishes; the test harness names one model for both, so most of the suite runs without a move and the move has tests of its own in `test/runner.test.ts`; and the old setting names are refused at start.
 - **TypeScript on Node.** Inngest's main SDK is TypeScript, and typed schemas suit code that agents will write.
 - **Dependencies were held to what runs on Node 20.** The machine this was written on has Node 20, which is past its end of life. Vitest 4 was chosen over 5, and the OpenAI client uses plain `fetch` instead of the SDK, because both newer packages need Node 22.
 - **A third-party run may still text her.** The design rule says a run that reads outside content cannot send. Here it can send to her and to nobody else, because telling her the result of a call is the point of the run.

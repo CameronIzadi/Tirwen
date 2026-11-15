@@ -181,6 +181,8 @@ export function harness(
     placeProviders?: readonly PlaceProvider[];
     /** How long a place search may take. */
     placeReadTimeoutMs?: number;
+    /** Settings on top of the harness's own, such as different models for talking and acting. */
+    settings?: Record<string, string>;
   } = {},
 ): Harness {
   const clock = new ManualClock();
@@ -188,6 +190,11 @@ export function harness(
   const config = loadConfig({
     METIS_ENV: "test",
     PUBLIC_BASE_URL: "https://metis.test",
+    // One model for talking and acting, so a run never moves between models. The scripts
+    // in these tests are one model's answers in order, and the rules they test are checked
+    // by code whichever model proposed. The move itself is tested in test/runner.test.ts.
+    MODEL_TALK: "gpt-6.1-sol",
+    ...options.settings,
   } as NodeJS.ProcessEnv);
   const metis = createMetis(config, {
     database,
