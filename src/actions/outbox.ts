@@ -667,7 +667,11 @@ export class Outbox {
         // An offer that has been retired since is not booked, however the action came to
         // be approved: she has answered that list already, or a newer list replaced it.
         const [offer] = await tx
-          .select({ retiredAt: offers.retiredAt, expiresAt: offers.expiresAt })
+          .select({
+            retiredAt: offers.retiredAt,
+            expiresAt: offers.expiresAt,
+            textActionId: offers.textActionId,
+          })
           .from(offers)
           .where(eq(offers.id, payload.offerId))
           .limit(1);
@@ -693,6 +697,21 @@ export class Outbox {
             .limit(1);
           if (run && (await sheWroteAfter(tx, run.eventId))) {
             throw new DefiniteFailure("she wrote again before this could be sent");
+          }
+        }
+        // Nor is it sent on her words alone once the text that showed her this time has
+        // been reported as not delivered. The report can come in between the decision and
+        // this step. With her tap it goes: the page named the time.
+        if (!tapped) {
+          const [shown] = await tx
+            .select({ undeliveredAt: actions.undeliveredAt })
+            .from(actions)
+            .where(eq(actions.id, offer.textActionId))
+            .limit(1);
+          if (shown?.undeliveredAt !== null) {
+            throw new DefiniteFailure(
+              "the text that showed this time was reported as not delivered",
+            );
           }
         }
         // The times on one list are alternatives. This is where one of them takes the

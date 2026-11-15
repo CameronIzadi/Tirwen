@@ -3035,6 +3035,145 @@ describe("what the review of the merged code found", () => {
     expect(untold.every((result) => typeof result.bookingActionId === "string")).toBe(true);
   });
 
+  it("asks for a reply to be written again when a result she was sent stands inside a sentence of it", async () => {
+    const { h, phone } = await bookedAndUntold({
+      "What do I show them?": (_request, outputs) => {
+        if (outputs.length === 0) {
+          return [
+            call("reply_to_customer", { text: `Please show "${BOOKED_LUNA}" at reception.` }),
+          ];
+        }
+        return outputs.length === 1
+          ? [call("reply_to_customer", { text: "Just give your name at reception." })]
+          : undefined;
+      },
+    });
+    const before = h.messaging.sent.length;
+    await h.text(phone, "What do I show them?");
+
+    const delivered = h.messaging.sent.slice(before).map((entry) => entry.message.body);
+    // Nothing was cut out of the middle of her sentence and sent.
+    expect(delivered).toEqual([BOOKED_LUNA, "Just give your name at reception."]);
+    expect(lastOutputs(h)[0]).toMatchObject({ ok: false });
+  });
+
+  /** She has two bookings and has been told of neither. */
+  async function twoUntold(turns: Record<string, Turn>) {
+    const started = await start(db(), {
+      [ASK]: look(),
+      [ASK_AGAIN]: look(),
+      "1": bookOption(1),
+      // Luna's 11:00 is taken by then, so the second list is 4. Studio Nine, 5. Luna at 2:30.
+      "4": bookOption(4),
+      ...turns,
+    });
+    const restore = failing(started.h, "Booked.", Number.POSITIVE_INFINITY);
+    await started.h.text(started.phone, ASK);
+    await started.h.text(started.phone, "1");
+    await started.h.text(started.phone, ASK_AGAIN);
+    await started.h.text(started.phone, "4");
+    restore();
+    expect(started.calendar.bookings).toHaveLength(2);
+    return started;
+  }
+
+  it("does not turn a reply into an exact repeat of a result by tidying its spaces", async () => {
+    const spaced = BOOKED_STUDIO.replace("Booked. ", "Booked.  ");
+    const { h, phone } = await twoUntold({
+      hello: (_request, outputs) =>
+        outputs.length === 0
+          ? [call("reply_to_customer", { text: `${BOOKED_LUNA} ${spaced} See you there.` })]
+          : undefined,
+    });
+    const before = h.messaging.sent.length;
+    await h.text(phone, "hello");
+
+    const delivered = h.messaging.sent.slice(before).map((entry) => entry.message.body);
+    // Code's two resends, and then the reply with the first result taken out and the rest
+    // exactly as the model wrote it.
+    expect(delivered).toEqual([BOOKED_LUNA, BOOKED_STUDIO, `${spaced} See you there.`]);
+  });
+
+  it("does not let a reply repeat the confirmation code has just sent for a booking made in this run", async () => {
+    const book = bookOption(1);
+    const { h, phone } = await start(db(), {
+      [ASK]: look(),
+      "1": (request, outputs) => {
+        if (outputs.length === 0) {
+          return book(request, outputs);
+        }
+        return outputs.length === 1
+          ? [call("reply_to_customer", { text: `${BOOKED_LUNA} See you there.` })]
+          : undefined;
+      },
+    });
+    await h.text(phone, ASK);
+    const before = h.messaging.sent.length;
+    await h.text(phone, "1");
+
+    const delivered = h.messaging.sent.slice(before).map((entry) => entry.message.body);
+    expect(delivered).toEqual([BOOKED_LUNA, "See you there."]);
+  });
+
+  it("does not let a reply repeat the notice code has just sent for a booking that failed in this run", async () => {
+    const book = bookOption(1);
+    let notice = () => "";
+    const { h, phone, calendar } = await start(db(), {
+      [ASK]: look(),
+      "1": (request, outputs) => {
+        if (outputs.length === 0) {
+          return book(request, outputs);
+        }
+        return outputs.length === 1
+          ? [call("reply_to_customer", { text: `${notice()} Sorry about that.` })]
+          : undefined;
+      },
+    });
+    notice = () => h.messaging.bodies(phone).at(-1) ?? "";
+    await h.text(phone, ASK);
+    calendar.mode = "refuse";
+    const before = h.messaging.sent.length;
+    await h.text(phone, "1");
+
+    const delivered = h.messaging.sent.slice(before).map((entry) => entry.message.body);
+    expect(delivered).toHaveLength(2);
+    expect(delivered[0]?.length).toBeGreaterThan(20);
+    expect(delivered[1]).toBe("Sorry about that.");
+  });
+
+  it("remembers what an earlier try's reply carried, not what the second try proposes in its place", async () => {
+    let tries = 0;
+    const reply = (text: string) => [call("reply_to_customer", { text })];
+    const { h, phone } = await twoUntold({
+      hello: (_request, outputs) => {
+        if (outputs.length === 0) {
+          tries += 1;
+          // The second try proposes another first reply. The first one's stands.
+          return reply(tries === 1 ? BOOKED_LUNA : BOOKED_STUDIO);
+        }
+        if (tries === 1) {
+          throw new Error("the model is down");
+        }
+        return outputs.length === 1 ? reply(`${BOOKED_STUDIO} See you there.`) : undefined;
+      },
+    });
+    // Both of code's resends at the start of the run clearly fail.
+    const restore = failing(h, "Booked.", 2);
+    const before = h.messaging.sent.length;
+    const eventId = accepted(await h.text(phone, "hello"));
+    restore();
+    if (tries === 1) {
+      await systemRun(h.metis.db, (tx) =>
+        tx.update(events).set({ status: "received" }).where(eq(events.id, eventId)),
+      );
+      await h.metis.runner.processEvent(eventId);
+    }
+
+    expect(tries).toBe(2);
+    const delivered = h.messaging.sent.slice(before).map((entry) => entry.message.body);
+    expect(delivered).toEqual([BOOKED_LUNA, `${BOOKED_STUDIO} See you there.`]);
+  });
+
   it("counts a reply that carries two stored results as telling her both", async () => {
     const { h, phone, calendar } = await start(db(), {
       [ASK]: look(),
@@ -3317,6 +3456,45 @@ describe("what the review of how the two pieces fit found", () => {
     await h.metis.runner.processEvent(pick);
 
     expect(calendar.bookings).toHaveLength(1);
+  });
+
+  it("does not send a booking her words approved once its list is reported as not delivered", async () => {
+    const { h, phone, scope } = await start(db(), { [ASK]: look(), [VAGUE]: bookOption(1) });
+    await h.text(phone, ASK);
+    await h.text(phone, VAGUE);
+    const [waiting] = await bookingActionsOf(scope);
+    // As if her words had approved it, and the report came in before it was sent.
+    await systemRun(h.metis.db, (tx) =>
+      tx
+        .update(actions)
+        .set({ status: "approved" })
+        .where(eq(actions.id, waiting?.id ?? "")),
+    );
+    expect(await h.metis.outbox.markUndelivered(h.messaging.name, refOf(h, OPTIONS_TEXT))).toBe(
+      true,
+    );
+    await h.metis.outbox.dispatch(scope, waiting?.id ?? "");
+
+    await expectNothingBooked(h, scope);
+    expect((await bookingActionsOf(scope)).map((row) => row.status)).toEqual(["failed"]);
+  });
+
+  it("still sends a booking she tapped for after its list is reported as not delivered", async () => {
+    const { h, phone, scope, calendar } = await start(db(), {
+      [ASK]: look(),
+      [VAGUE]: bookOption(1),
+    });
+    await h.text(phone, ASK);
+    await h.text(phone, VAGUE);
+    expect((await h.metis.approvals.redeem(h.lastApprovalToken())).ok).toBe(true);
+    expect(await h.metis.outbox.markUndelivered(h.messaging.name, refOf(h, OPTIONS_TEXT))).toBe(
+      true,
+    );
+    h.clock.advanceMinutes(3);
+    await h.metis.housekeeping();
+
+    expect(calendar.bookings).toHaveLength(1);
+    expect((await appointmentsOf(scope)).map((row) => row.status)).toEqual(["booked"]);
   });
 
   it("marks only a text that is recorded as sent", async () => {

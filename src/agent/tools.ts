@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, isNull, or } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { ActionRow, Outbox } from "../actions/outbox.js";
 import {
@@ -223,6 +223,34 @@ async function dispatchText(ctx: ToolContext, action: ActionRow): Promise<TextSt
   return noteText(ctx, result.status === "skipped" ? settled(action.status) : result.status);
 }
 
+/**
+ * Remembers, for the rest of the run, the words code has just sent her about a booking or
+ * may have, so that a reply does not say them a second time.
+ */
+async function rememberResult(ctx: ToolContext, action: ActionRow): Promise<void> {
+  if (action.kind !== "booking.make") {
+    return;
+  }
+  const texts = await ctx.scope.run((tx) =>
+    tx
+      .select({ payload: actions.payload })
+      .from(actions)
+      .where(
+        and(
+          eq(actions.kind, "message.send"),
+          inArray(actions.status, ["sent", "unknown"]),
+          sql`${actions.payload}->>'about' = ${action.id}`,
+        ),
+      ),
+  );
+  for (const { payload } of texts) {
+    if (payload.notice === true && typeof payload.body === "string" && payload.body) {
+      ctx.resultsSent ??= new Map();
+      ctx.resultsSent.set(action.id, payload.body);
+    }
+  }
+}
+
 /** Records a text to the customer and sends it. A re-run of the event finds the first record. */
 async function sendToCustomer(ctx: ToolContext, key: string, body: string): Promise<TextStatus> {
   const { action, carried } = await ctx.scope.run(async (tx) => {
@@ -230,11 +258,25 @@ async function sendToCustomer(ctx: ToolContext, key: string, body: string): Prom
     // recorded as a text about that booking. Once it is sent she counts as told, and code
     // does not send her the same result again.
     // One reply can carry several, and counts for every one of them.
-    const carried = (await untoldBookingResults(tx)).filter((result) => body.includes(result.body));
-    const telling = carried.map((result) => result.bookingActionId);
+    const untold = await untoldBookingResults(tx);
+    const telling = untold
+      .filter((result) => body.includes(result.body))
+      .map((result) => result.bookingActionId);
+    const recorded = await recordText(
+      ctx,
+      tx,
+      key,
+      body,
+      telling.length > 0 ? { about: telling } : {},
+    );
+    // What she is sent is the text on record. On a second try at an event that is the
+    // first try's text, whatever this try proposed in its place.
+    const stored = recorded.action.payload.body;
     return {
-      ...(await recordText(ctx, tx, key, body, telling.length > 0 ? { about: telling } : {})),
-      carried,
+      ...recorded,
+      carried: untold.filter(
+        (result) => typeof stored === "string" && stored.includes(result.body),
+      ),
     };
   });
   const status = await dispatchText(ctx, action);
@@ -715,6 +757,7 @@ async function carryOut(ctx: ToolContext, proposal: Proposal): Promise<ToolOutpu
       // to tell her itself, and must have a text left to do it with.
       if (result.notice === "sent" || result.notice === "unknown") {
         ctx.textsTried += 1;
+        await rememberResult(ctx, action);
       }
       if (result.notice === "sent") {
         ctx.replied = true;
@@ -742,6 +785,7 @@ async function carryOut(ctx: ToolContext, proposal: Proposal): Promise<ToolOutpu
         (result.notice === "sent" || result.notice === "unknown")
       ) {
         ctx.textsTried += 1;
+        await rememberResult(ctx, action);
         ctx.replied = ctx.replied || result.notice === "sent";
       }
       return {
@@ -775,30 +819,51 @@ const replyToCustomer = tool({
     // when nobody could confirm that it arrived. She would get it twice. The stored words
     // are taken out and the rest of the reply goes: what it says about her new message
     // must not be lost with them.
-    const repeated = [...(ctx.resultsSent?.values() ?? [])]
-      .filter((body) => args.text.includes(body))
+    // They are taken out only where they stand on their own, with space or an end of the
+    // text on each side. Inside a sentence ("show them '...' at the desk") taking them
+    // out would change what the sentence says, so the model is asked to write it again.
+    // Nothing else in the reply is touched, so no tidying can make a repeat of its own.
+    const known = [...(ctx.resultsSent?.values() ?? [])]
+      .filter((body) => body.length > 0)
       .sort((a, b) => b.length - a.length);
     let text = args.text;
-    for (const body of repeated) {
-      text = text.split(body).join(" ");
-    }
-    if (repeated.length > 0) {
-      text = text.replace(/[ \t]+/g, " ").trim();
-      if (!/[\p{L}\p{N}]/u.test(text)) {
-        return {
-          ok: false,
-          error:
-            "she has already been sent that booking result in this run. Do not repeat it. Answer her message without it.",
-        };
+    let tookOut = false;
+    for (let again = true; again; ) {
+      again = false;
+      for (const body of known) {
+        for (let at = text.indexOf(body); at !== -1; at = text.indexOf(body)) {
+          const before = text[at - 1];
+          const after = text[at + body.length];
+          const alone =
+            (before === undefined || /\s/.test(before)) &&
+            (after === undefined || /\s/.test(after));
+          if (!alone) {
+            return {
+              ok: false,
+              error:
+                "she has already been sent that booking result in this run, and this reply has it inside a sentence. Write the reply again without those words.",
+            };
+          }
+          const head = text.slice(0, at).trimEnd();
+          const tail = text.slice(at + body.length).trimStart();
+          text = head && tail ? `${head} ${tail}` : head + tail;
+          tookOut = true;
+          again = true;
+        }
       }
     }
-    const leftOut =
-      repeated.length > 0
-        ? {
-            left_out:
-              "A booking result she was already sent in this run was left out of this reply.",
-          }
-        : {};
+    if (tookOut && !/[\p{L}\p{N}]/u.test(text)) {
+      return {
+        ok: false,
+        error:
+          "she has already been sent that booking result in this run. Do not repeat it. Answer her message without it.",
+      };
+    }
+    const leftOut = tookOut
+      ? {
+          left_out: "A booking result she was already sent in this run was left out of this reply.",
+        }
+      : {};
     // Tries are counted, not successes, so a provider that is failing is not hammered.
     const status = await sendToCustomer(ctx, ctx.nextKey("reply"), text);
     switch (status) {
