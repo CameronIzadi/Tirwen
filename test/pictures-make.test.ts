@@ -1230,6 +1230,8 @@ describe("the settings for making pictures", () => {
     DATABASE_URL: "postgres://example.invalid/metis",
     METIS_VAULT_KEY: Buffer.alloc(32, 3).toString("base64"),
     OPENAI_API_KEY: "sk-test-not-a-real-key",
+    // Production takes only an https address for the website.
+    PUBLIC_BASE_URL: "https://metis.test",
   };
   const load = (env: Record<string, string>) => loadConfig(env as NodeJS.ProcessEnv);
 

@@ -74,6 +74,7 @@ import { safeErrorText } from "../secrets/redact.js";
 import { secretPlaceholder } from "../secrets/vault.js";
 import type { TimerSettings } from "../timers/settings.js";
 import { TIMER_TOOLS } from "../timers/tools.js";
+import { readArguments } from "./arguments.js";
 import type { ToolSpec } from "./model.js";
 import {
   allowMessageToCustomer,
@@ -147,6 +148,8 @@ export interface ToolContext {
   rewriteOwed?: boolean;
   /** Tool failures, kept for the run's record. The model is told only that the tool failed. */
   toolErrors: string[];
+  /** Set by executeTool for the length of one tool call: whether that tool is marked `acts`. */
+  actingTool?: boolean;
   /** The limits on watches, for the tools that make one. Left out, the defaults apply. */
   timerSettings?: TimerSettings | undefined;
   /** Keeps and deletes her pictures. Left out where pictures are not kept. */
@@ -186,6 +189,17 @@ export interface ToolDef<Args> {
   args: z.ZodType<Args>;
   /** Which kinds of run may use this tool. */
   trust: readonly Trust[];
+  /**
+   * True for a tool that can book, cancel, move, call or pay: one that reaches someone
+   * other than her or spends money. In this code that is every tool whose handler goes
+   * through `propose`, and the two picture tools that act without it: make_pictures,
+   * which records its own action, and delete_my_pictures, which cannot be undone. The
+   * runner hands the step to the acting model when the first model
+   * asks for one (see runModel in src/agent/runner.ts). `propose` refuses a tool that is
+   * not marked, and test/architecture.test.ts fails on one, so the mark is not kept right
+   * by memory.
+   */
+  acts?: true;
   run(ctx: ToolContext, args: Args): Promise<ToolOutput>;
 }
 
@@ -701,7 +715,7 @@ const NOTHING_BEFORE: EarlierActions = { state: "none", waiting: [], askedThisEv
  * down. Transactions for one customer take turns, so two requests that arrive together
  * cannot both find nothing and both go ahead.
  */
-async function propose(
+export async function propose(
   ctx: ToolContext,
   input: {
     kind: "call.place" | "payment.make" | "booking.make" | "booking.cancel";
@@ -709,6 +723,7 @@ async function propose(
     load(tx: Tx, now: Date): Promise<Subject>;
   },
 ): Promise<Proposal> {
+  mustBeActing(ctx);
   const now = ctx.clock.now();
   return ctx.scope.run(async (tx): Promise<Proposal> => {
     await lockCustomer(tx, ctx.scope.customerId);
@@ -979,6 +994,9 @@ const replyToCustomer = tool({
   },
 });
 
+/** The longest name kept on her card, the same as a sign-up's. */
+const NAME_MAX = 40;
+
 const updateCard = tool({
   name: "update_card",
   description:
@@ -992,13 +1010,21 @@ const updateCard = tool({
         error: "health and payment details are not kept in her card. Do not store them here.",
       };
     }
+    // What she is called is kept under one key, cleaned and cut like the name a sign-up
+    // gives, because it is later shown to the model and given to a business.
+    const isName = args.field.trim().toLowerCase() === "name";
+    const field = isName ? "name" : args.field;
+    const value = isName ? cleanLabel(args.value, NAME_MAX) : args.value;
+    if (isName && !value) {
+      return { ok: false, error: "that is not a name that can be kept. Ask her what to call her." };
+    }
     await ctx.scope.run(async (tx) => {
       const [card] = await tx
         .select()
         .from(customerCards)
         .where(eq(customerCards.customerId, ctx.scope.customerId))
         .limit(1);
-      const data = { ...(card?.data ?? {}), [args.field]: args.value };
+      const data = { ...(card?.data ?? {}), [field]: value };
       if (card) {
         await tx
           .update(customerCards)
@@ -1022,8 +1048,9 @@ const addBusiness = tool({
     phone: z
       .string()
       .regex(/^\+[1-9]\d{6,14}$/, "use the form +15550100199")
-      .optional(),
-    notes: shortText(300).optional(),
+      .optional()
+      .describe("Only a number she gave. Otherwise null."),
+    notes: shortText(300).optional().describe("Null when there is nothing to add."),
   }),
   trust: HER_WORDS_ONLY,
   async run(ctx, args) {
@@ -1096,15 +1123,16 @@ const addBusiness = tool({
 const bookByPhone = tool({
   name: "book_by_phone",
   description:
-    "Phone one of her businesses to book an appointment. The call is placed by Metis and opens by saying it is an AI. Set share_health_details only for a medical office that needs her date of birth or insurance.",
+    "Phone one of her businesses to book an appointment. The call is placed by Metis and opens by saying it is an AI. share_health_details is for a medical office, which this version does not book: give false.",
   args: z.object({
     business_id: z.uuid(),
     service: shortText(160),
     when: shortText(160),
-    notes: shortText(300).optional(),
+    notes: shortText(300).optional().describe("Null when there is nothing to add."),
     share_health_details: z.boolean().optional(),
   }),
   trust: HER_WORDS_ONLY,
+  acts: true,
   async run(ctx, args) {
     const shareHealth = args.share_health_details === true;
     const proposal = await propose(ctx, {
@@ -1146,6 +1174,7 @@ const proposePayment = tool({
     what: shortText(160),
   }),
   trust: HER_WORDS_ONLY,
+  acts: true,
   async run(ctx, args) {
     const proposal = await propose(ctx, {
       kind: "payment.make",
@@ -1257,16 +1286,25 @@ async function movable(
 const findOpenTimes = tool({
   name: "find_open_times",
   description:
-    "Look for open appointment times at businesses that take bookings from Metis directly, with no phone call. Give the service she asked for and the stretch of time to look in, as ISO 8601 times with an offset. Code texts her the numbered times it finds, so do not repeat them. Wait for her answer, then use book_offer. To move a booking Metis made to another time, give its appointment_id as moving_appointment_id as well.",
+    "Look for open appointment times at businesses that take bookings from Metis directly, with no phone call. It takes no area, so do not ask her where she is first. Give the service she asked for and the stretch of time to look in, as ISO 8601 times with an offset. Code texts her the numbered times it finds, so do not repeat them. Wait for her answer, then use book_offer. To move a booking Metis made to another time, give its appointment_id as moving_appointment_id as well. Give null for each id you have no real one for.",
   args: z.object({
     service: shortText(60),
     from: z.iso.datetime({ offset: true }),
     to: z.iso.datetime({ offset: true }),
-    business_id: z.uuid().optional(),
+    business_id: z
+      .uuid()
+      .optional()
+      .describe("One of her_businesses, to look there only. Null to look everywhere."),
     /** A place from a list of places she was shown, when its line said it books directly. */
-    place_id: z.uuid().optional(),
+    place_id: z
+      .uuid()
+      .optional()
+      .describe("A place she was shown whose books_directly is true. Otherwise null."),
     /** One of her bookings, when the times are wanted to move it to. */
-    moving_appointment_id: z.uuid().optional(),
+    moving_appointment_id: z
+      .uuid()
+      .optional()
+      .describe("Only when she asked to move that booking. Otherwise null."),
   }),
   trust: HER_WORDS_ONLY,
   async run(ctx, args) {
@@ -1360,8 +1398,10 @@ const findOpenTimes = tool({
     if (places === "not_connected") {
       return {
         ok: false,
-        error:
-          "that business does not take bookings from Metis directly. If she gave its number, book_by_phone can call it.",
+        // Which tool phones it depends on how the model named it, so the answer says.
+        error: args.place_id
+          ? "that place does not take bookings from Metis directly. Use call_place with its place_id to phone it."
+          : "that business does not take bookings from Metis directly. If she gave its number, book_by_phone can call it.",
       };
     }
 
@@ -1875,6 +1915,7 @@ const bookOffer = tool({
   // Strict: the model names one stored offer. It cannot describe a booking.
   args: z.strictObject({ offer_id: z.uuid() }),
   trust: HER_WORDS_ONLY,
+  acts: true,
   async run(ctx, args) {
     // She is told how a booking went by a text from code, and that text is one of the
     // run's three. A run that has none left does not book.
@@ -1918,7 +1959,10 @@ const rememberObservation = tool({
 const createTask = tool({
   name: "create_task",
   description: "Keep an open item for later, with an optional due time in ISO 8601 form.",
-  args: z.object({ title: shortText(200), due_at: z.iso.datetime({ offset: true }).optional() }),
+  args: z.object({
+    title: shortText(200),
+    due_at: z.iso.datetime({ offset: true }).optional().describe("Null when there is no due time."),
+  }),
   trust: ANY_RUN,
   async run(ctx, args) {
     const [row] = await ctx.scope.run((tx) =>
@@ -1945,7 +1989,7 @@ const setUpkeep = tool({
   args: z.object({
     label: shortText(120),
     cadence_days: z.number().int().min(1).max(730),
-    business_id: z.uuid().optional(),
+    business_id: z.uuid().optional().describe("One of her_businesses, or null."),
   }),
   trust: HER_WORDS_ONLY,
   async run(ctx, args) {
@@ -2008,28 +2052,43 @@ const ALL_TOOLS: ToolDef<any>[] = [
   ...productTools({ recordText, dispatchText, mayText }),
   // Her kept pictures live in src/pictures/: deleting them, and asking for new ones to be
   // made. Policy decides the second in `decidePictures`, and the outbox records and makes.
-  ...pictureTools({ tool, HER_WORDS_ONLY, recordText, dispatchText, mayText }),
+  ...pictureTools({ tool, HER_WORDS_ONLY, recordText, dispatchText, mayText, mustBeActing }),
 ];
+
+/**
+ * Each tool's arguments as JSON Schema, made once from its zod schema. What the model is
+ * shown and the step that reads its arguments back both work from this.
+ */
+const PARAMETERS = new Map<string, Record<string, unknown>>(
+  ALL_TOOLS.map((def) => [def.name, z.toJSONSchema(def.args) as Record<string, unknown>]),
+);
 
 /** The tools a run of this kind is offered. A run never sees a tool it may not use. */
 export function toolsFor(trust: Trust): ToolSpec[] {
   return ALL_TOOLS.filter((def) => def.trust.includes(trust)).map((def) => ({
     name: def.name,
     description: def.description,
-    parameters: z.toJSONSchema(def.args) as Record<string, unknown>,
+    parameters: PARAMETERS.get(def.name) ?? {},
   }));
 }
 
 /**
  * Runs one tool call from the model. The name is checked against what this run may use and
  * the arguments are checked against the tool's schema before anything happens.
+ *
+ * Before that check, `readArguments` takes out every optional argument the model filled
+ * with "nothing" (null, a blank, the all-zeros id). This is the only place a tool's
+ * schema is applied, so no tool can be reached past that step.
  */
 export async function executeTool(
   ctx: ToolContext,
   name: string,
   rawArguments: string,
+  // Only a test passes this, to put a tool of its own through the same checks.
+  // biome-ignore lint/suspicious/noExplicitAny: the registry holds tools with different argument types.
+  tools: readonly ToolDef<any>[] = ALL_TOOLS,
 ): Promise<ToolOutput> {
-  const def = ALL_TOOLS.find((candidate) => candidate.name === name);
+  const def = tools.find((candidate) => candidate.name === name);
   if (!def?.trust.includes(ctx.trust)) {
     return { ok: false, error: `the tool "${name}" is not available in this run` };
   }
@@ -2039,10 +2098,16 @@ export async function executeTool(
   } catch {
     return { ok: false, error: "the arguments were not valid JSON" };
   }
-  const checked = def.args.safeParse(parsed);
+  // A tool a test passed in is not in the map, and is read from its own schema.
+  const read = readArguments(PARAMETERS.get(def.name) ?? z.toJSONSchema(def.args), parsed);
+  if (!read.ok) {
+    return { ok: false, error: read.error };
+  }
+  const checked = def.args.safeParse(read.value);
   if (!checked.success) {
     return { ok: false, error: `invalid arguments: ${z.prettifyError(checked.error)}` };
   }
+  ctx.actingTool = def.acts === true;
   try {
     return await def.run(ctx, checked.data);
   } catch (error) {
@@ -2055,6 +2120,32 @@ export async function executeTool(
     ctx.toolErrors.push(`${name}: ${safeErrorText(error)}`);
     return { ok: false, error: "the tool failed. Do not try it again in this run." };
   }
+}
+
+/**
+ * Stops a tool that is not marked `acts` from proposing an action. The mark is what sends
+ * a step to the acting model, so a tool that got to `propose` without it would have its
+ * action decided by whichever model happened to ask. executeTool turns the failure into
+ * "the tool failed", and it is kept on the run's record.
+ */
+export function mustBeActing(ctx: Pick<ToolContext, "actingTool">): void {
+  if (!ctx.actingTool) {
+    throw new Error("a tool that is not marked as acting tried to propose an action");
+  }
+}
+
+/**
+ * Whether a tool call is for a tool that acts. Asked by the runner of the tool's own
+ * declaration, never of the model: a model's word that its call is harmless, or that it
+ * is important, decides nothing about which model answers.
+ */
+export function toolActs(name: string): boolean {
+  return ALL_TOOLS.some((def) => def.name === name && def.acts === true);
+}
+
+/** Every tool's name and whether it is marked as acting, for the test that checks the marks. */
+export function toolMarks(): { name: string; acts: boolean }[] {
+  return ALL_TOOLS.map((def) => ({ name: def.name, acts: def.acts === true }));
 }
 
 /** Builds the per-run key maker: the nth use of a label in one event always gets the same key. */

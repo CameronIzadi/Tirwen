@@ -5,11 +5,12 @@
 -- All three tables hold a customer's data and follow the same rule as every other such
 -- table. None of them holds a picture's bytes. docs/pictures.md is the contract.
 
--- Making pictures is recorded as an action of its own kind, so the list of kinds grows by one.
+-- Making pictures is recorded as an action of its own kind, so the list of kinds grows by
+-- one. The list before it is the one 0017_texting_security.sql left.
 ALTER TABLE actions DROP CONSTRAINT actions_kind_check;
 --> statement-breakpoint
 ALTER TABLE actions ADD CONSTRAINT actions_kind_check
-  CHECK (kind IN ('message.send', 'call.place', 'payment.make', 'booking.make', 'booking.cancel', 'picture.make'));
+  CHECK (kind IN ('message.send', 'call.place', 'payment.make', 'booking.make', 'booking.cancel', 'signin.link', 'contact.share', 'picture.make'));
 --> statement-breakpoint
 -- A picture goes out by the address stored here, so the column holds an https address or
 -- nothing. Which hosts are allowed is the desk's job: it differs by provider.
@@ -131,7 +132,7 @@ CREATE TRIGGER pictures_lifecycle BEFORE INSERT OR UPDATE ON pictures
   FOR EACH ROW EXECUTE FUNCTION pictures_lifecycle();
 --> statement-breakpoint
 -- Linked rows must belong to the same customer. The plain foreign keys in
--- 0014_pictures_tables.sql would accept another customer's row id, because a foreign-key
+-- 0019_pictures_tables.sql would accept another customer's row id, because a foreign-key
 -- check does not go through row security.
 CREATE UNIQUE INDEX picture_makes_customer_and_id ON picture_makes (customer_id, id);
 --> statement-breakpoint

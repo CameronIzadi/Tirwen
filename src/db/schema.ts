@@ -30,6 +30,8 @@ export type ActionKind =
   | "payment.make"
   | "booking.make"
   | "booking.cancel"
+  | "signin.link"
+  | "contact.share"
   | "picture.make";
 export type ActionStatus =
   | "awaiting_approval"
@@ -145,6 +147,11 @@ export const conversations = pgTable(
       .notNull()
       .references(() => customers.id),
     channel: text("channel").$type<Channel>().notNull(),
+    /**
+     * The texting provider's own id for this chat, as her latest text carried it. The
+     * line's contact card is shared into a chat by this id. Null until a text brings one.
+     */
+    providerChatId: text("provider_chat_id"),
     createdAt: createdAt(),
   },
   (t) => [uniqueIndex("conversations_customer_channel").on(t.customerId, t.channel)],
@@ -220,6 +227,16 @@ export const events = pgTable(
   ],
 );
 
+export interface TokenCounts {
+  inputTokens: number;
+  outputTokens: number;
+}
+
+export interface RunUsage extends Partial<TokenCounts> {
+  /** Left out on runs from before 2026-11-15, which had one model each. */
+  byModel?: Record<string, TokenCounts>;
+}
+
 /** One short model run for one event. */
 export const runs = pgTable(
   "runs",
@@ -235,14 +252,21 @@ export const runs = pgTable(
     trust: text("trust").$type<Trust>().notNull(),
     steps: integer("steps").notNull().default(0),
     outcome: text("outcome"),
-    usage: jsonb("usage").$type<Record<string, number>>(),
+    /** Token totals for the run, and under `byModel` the same counts for each model that answered. */
+    usage: jsonb("usage").$type<RunUsage>(),
     startedAt: ts("started_at").notNull().defaultNow(),
     finishedAt: ts("finished_at"),
   },
   (t) => [index("runs_customer").on(t.customerId)],
 );
 
-export type RunStepKind = "context" | "model" | "tool_result";
+/**
+ * "model_set_aside" is an answer from the first model that asked for a tool that acts.
+ * None of it was carried out or sent: the step was asked again of the acting model. It
+ * has a kind of its own so that nothing reading "model" steps takes its tool calls for
+ * ones that ran.
+ */
+export type RunStepKind = "context" | "model" | "model_set_aside" | "tool_result";
 
 /**
  * How a run got to its reply: what the model was given, each answer it gave and what code
@@ -720,6 +744,96 @@ export const places = pgTable(
     uniqueIndex("places_text_option").on(t.textActionId, t.optionNumber),
     index("places_customer_retired").on(t.customerId, t.retiredAt),
   ],
+);
+
+/**
+ * A sign-up on the website: the name she gave and a hash of the short code her first text
+ * carries. No customer exists yet, so there is no customer id here. Never read or written
+ * by a run. Kept for a day.
+ */
+export const signups = pgTable(
+  "signups",
+  {
+    id: id(),
+    /** A hash of the code. The code itself is shown once, on the page, and never stored. */
+    codeHash: text("code_hash").notNull(),
+    /** Cleaned and cut to length when it was taken. */
+    name: text("name").notNull(),
+    /** A hash of the network address that signed up, for the limit. Null when it is not known. */
+    addressHash: text("address_hash"),
+    expiresAt: ts("expires_at").notNull(),
+    usedAt: ts("used_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("signups_code_hash").on(t.codeHash),
+    index("signups_created").on(t.createdAt),
+  ],
+);
+
+/** One texted sign-in link. Only a hash of its token is kept. Never read or written by a run. */
+export const signinLinks = pgTable(
+  "signin_links",
+  {
+    id: id(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    tokenHash: text("token_hash").notNull(),
+    expiresAt: ts("expires_at").notNull(),
+    usedAt: ts("used_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("signin_links_token_hash").on(t.tokenHash),
+    index("signin_links_customer_created").on(t.customerId, t.createdAt),
+  ],
+);
+
+/** One signed-in browser. Only a hash of the cookie's value is kept. Never read or written by a run. */
+export const webSessions = pgTable(
+  "web_sessions",
+  {
+    id: id(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    secretHash: text("secret_hash").notNull(),
+    expiresAt: ts("expires_at").notNull(),
+    lastUsedAt: ts("last_used_at").notNull(),
+    endedAt: ts("ended_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("web_sessions_secret_hash").on(t.secretHash),
+    index("web_sessions_customer").on(t.customerId),
+  ],
+);
+
+export type TurnedAwayStatus = "sending" | "sent" | "failed" | "unknown";
+
+/**
+ * A number that texted without having signed up. It is nobody's: no customer exists, and
+ * none of its words are kept. What is kept is the number, when it was last answered and a
+ * count, so that it is answered at most once a day. Never read or written by a run.
+ * Swept thirty days after the last answer.
+ */
+export const turnedAway = pgTable(
+  "turned_away",
+  {
+    phone: text("phone").primaryKey(),
+    /** When the fixed answer was last written down to be sent. */
+    lastAnsweredAt: ts("last_answered_at").notNull(),
+    /** The key of that answer, recorded before it was sent. */
+    answerKey: text("answer_key").notNull(),
+    /** What became of that answer. "sending" that never changes is an unknown outcome. */
+    answerStatus: text("answer_status").$type<TurnedAwayStatus>().notNull(),
+    /** How many texts have come from this number without a sign-up. */
+    texts: integer("texts").notNull().default(1),
+    lastTextAt: ts("last_text_at").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("turned_away_last_answered").on(t.lastAnsweredAt)],
 );
 
 /**

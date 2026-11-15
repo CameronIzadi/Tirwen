@@ -4,11 +4,11 @@
 // her words. Nothing here reaches the network.
 
 import { createHmac, randomUUID } from "node:crypto";
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { attachmentsNotKeptLine, PICTURE_NOT_SHOWN_LINE } from "../src/agent/context.js";
 import type { ModelRequest } from "../src/agent/model.js";
-import { ScriptedModel } from "../src/agent/models/scripted.js";
+import { call, type Script, ScriptedModel } from "../src/agent/models/scripted.js";
 import { toolsFor } from "../src/agent/tools.js";
 import { createMetis, type Metis } from "../src/app.js";
 import { FakeMessaging, FakeVoice } from "../src/channels/fake.js";
@@ -24,6 +24,7 @@ import {
   pictures,
   runSteps,
   runs,
+  turnedAway,
 } from "../src/db/schema.js";
 import { customerScope, type Scope, systemRun } from "../src/db/scope.js";
 import { MemoryBlobs } from "../src/pictures/blobs.js";
@@ -37,6 +38,7 @@ import {
   newPhone,
   replyOnce,
   startedBy,
+  toolOutputs,
   whatTheModelKnows,
 } from "./helpers.js";
 import {
@@ -105,6 +107,9 @@ const linqEnv = {
   LINQ_API_KEY: "linq-test-key-that-must-not-leak",
   LINQ_WEBHOOK_SECRET: SECRET,
   LINQ_FROM_NUMBER: OUR_NUMBER,
+  // These tests make their customer by texting. The tests about a number that has not
+  // signed up turn the rule on.
+  SIGNUP_REQUIRED: "off",
 } as NodeJS.ProcessEnv;
 
 const QUERY = "signature=Zm9vYmFyLXNpZ25lZC1hZGRyZXNz&expires=1794000000";
@@ -119,7 +124,11 @@ interface Fetched {
   headers: unknown;
 }
 
-function linqApp(photo: () => Promise<Response> | Response, script = replyOnce("Nice photo.")) {
+function linqApp(
+  photo: () => Promise<Response> | Response,
+  script = replyOnce("Nice photo."),
+  env: Record<string, string> = {},
+) {
   const clock = new ManualClock();
   const raw = new MemoryBlobs(() => clock.now());
   const model = new ScriptedModel(script);
@@ -149,7 +158,7 @@ function linqApp(photo: () => Promise<Response> | Response, script = replyOnce("
     // Anything else the Linq adapter may ask, such as deleting its copy of an attachment.
     return new Response(null, { status: 204 });
   }) as typeof fetch;
-  const metis = createMetis(loadConfig(linqEnv), {
+  const metis = createMetis(loadConfig({ ...linqEnv, ...env }), {
     database,
     model,
     clock,
@@ -406,7 +415,7 @@ describe("a text with a photo, through the signed Linq webhook", () => {
     expect(JSON.stringify(logged)).not.toContain("evil.test");
   });
 
-  it("leaves no blob behind for a repeat of the same delivery", async () => {
+  it("fetches nothing and leaves no blob behind for a repeat of the same delivery", async () => {
     let served = 0;
     const app = linqApp(async () => {
       served += 1;
@@ -415,8 +424,10 @@ describe("a text with a photo, through the signed Linq webhook", () => {
     const payload = received(app, [{ type: "text", value: "look" }, mediaPart()]);
     expect(await (await deliver(app, payload)).json()).toEqual({ status: "accepted" });
     expect(await (await deliver(app, payload)).json()).toEqual({ status: "duplicate" });
-    // Linq sent it twice, so it was fetched twice, and the second copy is gone again.
-    expect(served).toBe(2);
+    // Linq sent it twice. The router already had the message, so the second delivery
+    // fetched nothing and asked Linq to delete nothing.
+    expect(served).toBe(1);
+    expect(app.fetched.filter((entry) => entry.method === "GET")).toHaveLength(1);
     expect(app.raw.count("incoming")).toBe(0);
     expect(app.raw.count("kept")).toBe(1);
     const scope = await scopeOf(app.metis, payload.data.sender_handle.handle);
@@ -494,6 +505,23 @@ describe("where pictures cannot be kept", () => {
     expect((await metis.housekeeping()).pictures).toEqual({ expired: 0, incoming: 0, kept: 0 });
 
     const phone = newPhone();
+    // Production serves only a number that has signed up, so she signs up first and her
+    // first text carries the code.
+    const signedUp = await metis.account.signUp("Maya", undefined);
+    if (!signedUp.ok) {
+      throw new Error("the sign-up was refused");
+    }
+    accepted(
+      await metis.router.ingestExternal({
+        type: "message.received",
+        source: "test",
+        externalId: `no-store-first-${randomUUID()}`,
+        channel: "imessage",
+        from: phone,
+        body: `Hi ${signedUp.code}`,
+      }),
+    );
+    const before = model.requests.length;
     // An event that names pictures, as if an earlier version of the server had kept them.
     accepted(
       await metis.router.ingestExternal({
@@ -509,10 +537,13 @@ describe("where pictures cannot be kept", () => {
     );
     const scope = await scopeOf(metis, phone);
     const [message] = await scope.run((tx) =>
-      tx.select().from(messages).where(eq(messages.direction, "in")),
+      tx
+        .select()
+        .from(messages)
+        .where(and(eq(messages.direction, "in"), eq(messages.body, "here"))),
     );
     expect(message?.media).toEqual([{ notKept: 3 }]);
-    expect(model.requests[0]?.messages.at(-1)).toEqual({
+    expect(model.requests[before]?.messages.at(-1)).toEqual({
       role: "user",
       content: `here\n${attachmentsNotKeptLine(3)}`,
     });
@@ -521,6 +552,310 @@ describe("where pictures cannot be kept", () => {
     );
     // The tool says so too, and deletes nothing.
     expect(await scope.run((tx) => tx.select().from(pictures))).toEqual([]);
+  });
+});
+
+// ---- With sign-up required ----
+
+describe("a text with a photo while a number must have signed up", () => {
+  const STRICT = { SIGNUP_REQUIRED: "on" };
+
+  function strictApp() {
+    const served = { count: 0 };
+    const app = linqApp(
+      async () => {
+        served.count += 1;
+        return new Response(await jpeg(), { status: 200 });
+      },
+      replyOnce("Nice photo."),
+      STRICT,
+    );
+    return { app, served };
+  }
+
+  async function signUp(app: App): Promise<string> {
+    const result = await app.metis.account.signUp("Maya", undefined);
+    if (!result.ok) {
+      throw new Error("the sign-up was refused");
+    }
+    return result.code;
+  }
+
+  /** What the whole database holds in the tables a stranger's text must not reach. */
+  const counts = (metis: Metis) =>
+    systemRun(metis.db, async (tx) => ({
+      events: await tx.$count(events),
+      messages: await tx.$count(messages),
+      pictures: await tx.$count(pictures),
+      customers: await tx.$count(customerIdentities),
+      runs: await tx.$count(runs),
+    }));
+
+  const isCustomer = async (metis: Metis, phone: string) =>
+    (
+      await systemRun(metis.db, (tx) =>
+        tx.select().from(customerIdentities).where(eq(customerIdentities.value, phone)),
+      )
+    ).length > 0;
+
+  it("fetches nothing, keeps nothing, asks Linq to delete nothing and stores nothing for a number that has not signed up", async () => {
+    const { app, served } = strictApp();
+    const before = await counts(app.metis);
+    const attachment = randomUUID();
+    const payload = received(app, [
+      { type: "text", value: "zebra-crossing look at this" },
+      mediaPart(attachment),
+    ]);
+    const from = payload.data.sender_handle.handle;
+    expect(await (await deliver(app, payload)).json()).toEqual({ status: "turned_away" });
+
+    // No request for the photo, and none to delete Linq's copy: the one request made is
+    // the fixed answer.
+    expect(served.count).toBe(0);
+    expect(app.fetched.filter((entry) => entry.url.includes("cdn.linqapp.com"))).toEqual([]);
+    expect(app.fetched.filter((entry) => entry.url.includes(attachment))).toEqual([]);
+    expect(app.fetched.map((entry) => entry.method)).toEqual(["POST"]);
+    expect(app.fetched[0]?.url.endsWith("/v3/chats")).toBe(true);
+    expect(app.raw.count("incoming")).toBe(0);
+    expect(app.raw.count("kept")).toBe(0);
+
+    // No customer, no event, no message, no run, no picture, and none of the words.
+    expect(await counts(app.metis)).toEqual(before);
+    expect(await isCustomer(app.metis, from)).toBe(false);
+    expect(app.model.requests).toHaveLength(0);
+    const held = await systemRun(app.metis.db, async (tx) => ({
+      inEvents: await tx.$count(events, sql`${events.payload}::text like '%zebra-crossing%'`),
+      inMessages: await tx.$count(messages, sql`${messages.body} like '%zebra-crossing%'`),
+    }));
+    expect(held).toEqual({ inEvents: 0, inMessages: 0 });
+    const printed = JSON.stringify(logged);
+    expect(printed).not.toContain("zebra-crossing");
+    for (const piece of ADDRESS_PIECES) {
+      expect(printed).not.toContain(piece);
+    }
+
+    // The same delivery again, and another photo from the same number: still nothing.
+    expect(await (await deliver(app, payload)).json()).toEqual({ status: "turned_away" });
+    const again = received(app, [mediaPart()], from);
+    expect(await (await deliver(app, again)).json()).toEqual({ status: "turned_away" });
+    expect(served.count).toBe(0);
+    expect(app.fetched.filter((entry) => entry.method !== "POST")).toEqual([]);
+    expect(app.raw.count("incoming")).toBe(0);
+    expect(app.raw.count("kept")).toBe(0);
+    expect(await counts(app.metis)).toEqual(before);
+  });
+
+  it("keeps the photo of a first text that carries a live sign-up code", async () => {
+    const { app, served } = strictApp();
+    const code = await signUp(app);
+    const payload = received(app, [{ type: "text", value: `Hi ${code}` }, mediaPart()]);
+    const from = payload.data.sender_handle.handle;
+    expect(await (await deliver(app, payload)).json()).toEqual({ status: "accepted" });
+    expect(served.count).toBe(1);
+    expect(app.raw.count("incoming")).toBe(0);
+    expect(app.raw.count("kept")).toBe(1);
+    const scope = await scopeOf(app.metis, from);
+    const [row] = await scope.run((tx) => tx.select().from(pictures));
+    expect(row).toMatchObject({ source: "hers", deletedAt: null });
+    const [message] = await scope.run((tx) =>
+      tx.select().from(messages).where(eq(messages.direction, "in")),
+    );
+    expect(message?.media).toEqual([{ picture: row?.id }]);
+    // The code was used by the text itself, and is not stored with it.
+    expect(message?.body).not.toContain(code);
+    expect([...(app.model.requests[0]?.pictures?.keys() ?? [])]).toEqual([row?.id]);
+  });
+
+  it("keeps the photo a customer sends", async () => {
+    const { app, served } = strictApp();
+    const code = await signUp(app);
+    const first = received(app, [{ type: "text", value: `Hi ${code}` }]);
+    const from = first.data.sender_handle.handle;
+    expect(await (await deliver(app, first)).json()).toEqual({ status: "accepted" });
+    expect(served.count).toBe(0);
+    app.clock.advanceMinutes(1);
+    const second = received(app, [{ type: "text", value: "and this one" }, mediaPart()], from);
+    expect(await (await deliver(app, second)).json()).toEqual({ status: "accepted" });
+    expect(served.count).toBe(1);
+    expect(app.raw.count("kept")).toBe(1);
+    const scope = await scopeOf(app.metis, from);
+    expect(await scope.run((tx) => tx.select().from(pictures))).toHaveLength(1);
+  });
+
+  it("deletes what it fetched when the router turns the text away after all", async () => {
+    // The router was asked and said it would take the text. By the time the text was
+    // handed over that was no longer so: its answer then is the one that counts.
+    const { app, served } = strictApp();
+    const before = await counts(app.metis);
+    vi.spyOn(app.metis.router, "foresee").mockResolvedValue("take");
+    const payload = received(app, [{ type: "text", value: "look" }, mediaPart()]);
+    expect(await (await deliver(app, payload)).json()).toEqual({ status: "turned_away" });
+    expect(served.count).toBe(1);
+    expect(app.raw.count("incoming")).toBe(0);
+    expect(app.raw.count("kept")).toBe(0);
+    // Linq is not asked to delete its copy of a photo that was not taken.
+    expect(app.fetched.filter((entry) => entry.method === "DELETE")).toEqual([]);
+    expect(await counts(app.metis)).toEqual(before);
+  });
+
+  it("is asked nothing for a text with no attachment", async () => {
+    const { app } = strictApp();
+    const asked = vi.spyOn(app.metis.router, "foresee");
+    const payload = received(app, [{ type: "text", value: "hello" }]);
+    expect(await (await deliver(app, payload)).json()).toEqual({ status: "turned_away" });
+    expect(asked).not.toHaveBeenCalled();
+  });
+
+  it("says what the router would do without writing anything or using up a code", async () => {
+    const { app } = strictApp();
+    const router = app.metis.router;
+    const from = newPhone();
+    const text = (body: string, externalId = `foresee-${randomUUID()}`) => ({
+      type: "message.received" as const,
+      source: "linq",
+      externalId,
+      channel: "imessage" as const,
+      from,
+      body,
+    });
+    const before = await counts(app.metis);
+    const turnedAwayBefore = await systemRun(app.metis.db, (tx) => tx.$count(turnedAway));
+    expect(await router.foresee(text("hello there"))).toBe("turn_away");
+    // A word with a code's shape that is no code.
+    expect(await router.foresee(text("make-sure you see this"))).toBe("turn_away");
+    const code = await signUp(app);
+    const withCode = text(`Hi ${code}`);
+    // Asked twice: the code is still live, so asking used nothing up.
+    expect(await router.foresee(withCode)).toBe("take");
+    expect(await router.foresee(withCode)).toBe("take");
+    expect(await counts(app.metis)).toEqual(before);
+    expect(await systemRun(app.metis.db, (tx) => tx.$count(turnedAway))).toBe(turnedAwayBefore);
+    expect(await isCustomer(app.metis, from)).toBe(false);
+
+    // The text itself is then taken, and the code is used by it.
+    expect((await router.ingestExternal(withCode)).status).toBe("accepted");
+    expect(await router.foresee(withCode)).toBe("repeat");
+    // She is a customer now, so any text of hers would be taken, and the used code
+    // would get nobody else in.
+    expect(await router.foresee(text("another one"))).toBe("take");
+    expect(await router.foresee({ ...text(`Hi ${code}`), from: newPhone() })).toBe("turn_away");
+  });
+
+  it("would take any text while sign-up is not required", async () => {
+    const app = linqApp(async () => new Response(await jpeg(), { status: 200 }));
+    expect(
+      await app.metis.router.foresee({
+        type: "message.received",
+        source: "linq",
+        externalId: `foresee-${randomUUID()}`,
+        channel: "imessage",
+        from: newPhone(),
+        body: "hello",
+      }),
+    ).toBe("take");
+  });
+});
+
+describe("an answer that is set aside while her photo is in view", () => {
+  const TERRA = "gpt-6.1-terra";
+  const SOL = "gpt-6.1-sol";
+
+  it("leaves no picture bytes and no address in the trace, the set-aside step included", async () => {
+    const original = await noisyJpeg();
+    // The first model asks to delete her pictures, which is the acting model's decision.
+    const script: Script = (request) => {
+      const outputs = toolOutputs(request);
+      if (request.model === TERRA) {
+        return {
+          text: "I will delete them.",
+          toolCalls: outputs.length === 0 ? [call("delete_my_pictures", {})] : [],
+        };
+      }
+      return {
+        toolCalls:
+          outputs.length === 0
+            ? [call("reply_to_customer", { text: "Do you mean all of them?" })]
+            : [],
+      };
+    };
+    const app = linqApp(() => new Response(original, { status: 200 }), script, {
+      MODEL_TALK: TERRA,
+      MODEL_ACT: SOL,
+    });
+    const payload = received(app, [{ type: "text", value: "delete this one?" }, mediaPart()]);
+    expect(await (await deliver(app, payload)).json()).toEqual({ status: "accepted" });
+    const scope = await scopeOf(app.metis, payload.data.sender_handle.handle);
+    const [row] = await scope.run((tx) => tx.select().from(pictures));
+    const id = row?.id ?? "";
+    // Nothing was deleted: the answer that asked for it was set aside whole.
+    expect(row?.deletedAt).toBeNull();
+    expect(
+      app.fetched.filter((entry) => entry.method === "DELETE" && entry.url.includes(id)),
+    ).toEqual([]);
+
+    // Both models were handed the photo.
+    expect(app.model.requests.map((request) => request.model)).toEqual([TERRA, SOL, SOL]);
+    for (const request of app.model.requests) {
+      expect([...(request.pictures?.keys() ?? [])]).toEqual([id]);
+    }
+    const steps = await scope.run((tx) => tx.select().from(runSteps).orderBy(asc(runSteps.step)));
+    expect(steps.map((step) => step.kind)).toEqual([
+      "context",
+      "model_set_aside",
+      "model",
+      "tool_result",
+      "model",
+    ]);
+    const aside = JSON.stringify(steps.find((step) => step.kind === "model_set_aside")?.content);
+    expect(aside).toContain("delete_my_pictures");
+    expect(aside).toContain("I will delete them.");
+
+    const kept = (await app.metis.blobs?.get("kept", id)) ?? new Uint8Array();
+    const stored = await everythingStored(app.metis, scope.customerId);
+    const printed = JSON.stringify(logged);
+    for (const piece of [
+      ...ADDRESS_PIECES,
+      ...base64Pieces(kept),
+      ...base64Pieces(kept.subarray(500)),
+      ...base64Pieces(original),
+    ]) {
+      expect(stored).not.toContain(piece);
+      expect(printed).not.toContain(piece);
+    }
+  });
+
+  it("writes no step at all for such a run while her switch is off", async () => {
+    const script: Script = (request) => {
+      const outputs = toolOutputs(request);
+      if (startedBy(request).startsWith("delete")) {
+        return request.model === TERRA
+          ? { toolCalls: outputs.length === 0 ? [call("delete_my_pictures", {})] : [] }
+          : {
+              toolCalls:
+                outputs.length === 0 ? [call("reply_to_customer", { text: "All of them?" })] : [],
+            };
+      }
+      return {
+        toolCalls: outputs.length === 0 ? [call("reply_to_customer", { text: "Hello." })] : [],
+      };
+    };
+    const app = linqApp(async () => new Response(await jpeg(), { status: 200 }), script, {
+      MODEL_TALK: TERRA,
+      MODEL_ACT: SOL,
+    });
+    const first = received(app, [{ type: "text", value: "Hi" }]);
+    const from = first.data.sender_handle.handle;
+    expect(await (await deliver(app, first)).json()).toEqual({ status: "accepted" });
+    const scope = await scopeOf(app.metis, from);
+    await systemRun(app.metis.db, (tx) =>
+      setImprovementUse(tx, scope.customerId, false, app.clock.now()),
+    );
+    const before = (await scope.run((tx) => tx.select().from(runSteps))).length;
+    app.clock.advanceMinutes(1);
+    const second = received(app, [{ type: "text", value: "delete this one?" }, mediaPart()], from);
+    expect(await (await deliver(app, second)).json()).toEqual({ status: "accepted" });
+    expect(app.model.requests.slice(-3).map((request) => request.model)).toEqual([TERRA, SOL, SOL]);
+    expect((await scope.run((tx) => tx.select().from(runSteps))).length).toBe(before);
   });
 });
 

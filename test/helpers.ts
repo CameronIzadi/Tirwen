@@ -155,7 +155,7 @@ export interface Harness {
   text(
     from: string,
     body: string,
-    options?: { externalId?: string; channel?: "imessage" | "sms" },
+    options?: { externalId?: string; channel?: "imessage" | "sms"; chatId?: string },
   ): Promise<IngestResult>;
   /** The scope of the customer who owns this phone number. */
   scopeFor(phone: string): Promise<Scope>;
@@ -184,10 +184,21 @@ export function harness(
     placeReadTimeoutMs?: number;
     /** Product catalogues to wire in, in place of the one stand-in. `metis.fakeCatalogue` is then undefined. */
     productProviders?: readonly ProductProvider[];
-    /** Settings on top of the two every test has. */
+    /** Settings on top of the harness's own. The same as `settings`, and applied after it. */
     env?: Record<string, string>;
     /** "manual" holds the making of pictures until the test calls metis.pictureWork.drain(). */
     pictureWorkMode?: "immediate" | "manual";
+    /** Settings on top of the harness's own, such as different models for talking and acting. */
+    settings?: Record<string, string>;
+    /** Turns on the rule that a number must have signed up. Off unless a test asks. */
+    signUpRequired?: boolean;
+    /** Says a contact card is set up for the line. Off unless a test asks. */
+    contactCard?: boolean;
+    /**
+     * Sends the fixed line when a run her text started told her nothing. Off unless a test
+     * asks: the scripted model often says nothing on purpose, and a real one does not.
+     */
+    nothingSaidLine?: boolean;
   } = {},
 ): Harness {
   const clock = new ManualClock();
@@ -195,6 +206,15 @@ export function harness(
   const config = loadConfig({
     METIS_ENV: "test",
     PUBLIC_BASE_URL: "https://metis.test",
+    // Nearly every test makes its customer by texting. The rule that turns away a number
+    // that has not signed up is switched on by the tests that are about it.
+    SIGNUP_REQUIRED: options.signUpRequired ? "on" : "off",
+    CONTACT_CARD: options.contactCard ? "on" : "off",
+    // One model for talking and acting, so a run never moves between models. The scripts
+    // in these tests are one model's answers in order, and the rules they test are checked
+    // by code whichever model proposed. The move itself is tested in test/runner.test.ts.
+    MODEL_TALK: "gpt-6.1-sol",
+    ...options.settings,
     ...options.env,
   } as NodeJS.ProcessEnv);
   const metis = createMetis(config, {
@@ -204,6 +224,7 @@ export function harness(
     clock,
     vault: Vault.ephemeral(),
     inlineQueueMode: options.queueMode ?? "immediate",
+    nothingSaidLine: options.nothingSaidLine === true,
     ...(options.bookingAdapters ? { bookingAdapters: options.bookingAdapters } : {}),
     ...(options.bookingReadTimeoutMs === undefined
       ? {}
@@ -233,6 +254,7 @@ export function harness(
         channel: textOptions.channel ?? "imessage",
         from,
         body,
+        ...(textOptions.chatId ? { chatId: textOptions.chatId } : {}),
       });
     },
     async scopeFor(phone) {

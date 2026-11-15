@@ -34,9 +34,22 @@ export const MODEL_EFFORTS: Readonly<Record<string, readonly ReasoningEffort[]>>
 };
 
 const MODEL_EFFORT_PAIRS = [
-  ["MODEL_MAIN", "MODEL_MAIN_EFFORT"],
-  ["MODEL_ROUTINE", "MODEL_ROUTINE_EFFORT"],
+  ["MODEL_TALK", "MODEL_TALK_EFFORT"],
+  ["MODEL_ACT", "MODEL_ACT_EFFORT"],
+  ["MODEL_OUTSIDE", "MODEL_OUTSIDE_EFFORT"],
 ] as const;
+
+/**
+ * Names these settings had before 2026-11-15, when one model per kind of run became a
+ * model per kind of work. One left in a settings file would be ignored in silence, and
+ * the server would run on models nobody chose, so each is refused at start by name.
+ */
+const RETIRED_MODEL_SETTINGS: Readonly<Record<string, string>> = {
+  MODEL_MAIN: "MODEL_TALK and MODEL_ACT",
+  MODEL_MAIN_EFFORT: "MODEL_TALK_EFFORT and MODEL_ACT_EFFORT",
+  MODEL_ROUTINE: "MODEL_OUTSIDE",
+  MODEL_ROUTINE_EFFORT: "MODEL_OUTSIDE_EFFORT",
+};
 
 /**
  * A key travels in a header. A stray newline, space or other odd character in one makes
@@ -48,11 +61,48 @@ const headerSafeKey = () => z.string().regex(/^[!-~]+$/);
 export const PICTURE_MAKERS = ["stand-in", "openai", "off"] as const;
 export type PictureMakerSetting = (typeof PICTURE_MAKERS)[number];
 
+/**
+ * A model's name is stored on every run, sent to the provider and shown in errors about
+ * efforts. A NUL in one passed start and then failed the first text, because the database
+ * cannot hold it. So a name is visible ASCII with no spaces, like a key.
+ */
+const modelName = () => z.string().regex(/^[!-~]+$/);
+
 const Env = z.object({
   METIS_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().int().positive().default(3000),
-  /** Where approval pages are reached from her phone. */
-  PUBLIC_BASE_URL: z.url().default("http://localhost:3000"),
+  /**
+   * Where approval pages and the website are reached from her phone. Only http and https
+   * are taken, and in production only https: the session cookie is marked Secure exactly
+   * when this is https.
+   */
+  PUBLIC_BASE_URL: z
+    .url()
+    .refine((value) => /^https?:\/\//i.test(value))
+    .default("http://localhost:3000"),
+  /**
+   * The request header that carries the visitor's network address, when the server sits
+   * behind a proxy that sets one, such as x-forwarded-for. The last address in it is used:
+   * the one the nearest proxy wrote, which a visitor cannot forge. Leave unset when
+   * nothing stands in front of the server. It is used only to limit sign-ups.
+   */
+  CLIENT_ADDRESS_HEADER: z
+    .string()
+    .regex(/^[a-z][a-z0-9-]{0,63}$/)
+    .optional(),
+  /**
+   * Whether Metis talks only with people who have signed up on its website. On unless it
+   * is set to "off", and production refuses to start with it off. With it off, a first
+   * text from any number makes a customer, as it did before the website existed: that is
+   * for development and for tests.
+   */
+  SIGNUP_REQUIRED: z.enum(["on", "off"]).default("on"),
+  /**
+   * Set to "on" once a contact card has been set up for the line with the texting
+   * provider, which is done once, outside this code. Only then is the card shared into a
+   * new customer's chat after her first text is answered.
+   */
+  CONTACT_CARD: z.enum(["on", "off"]).default("off"),
   /** Postgres connection string. Leave unset locally to use the in-process PGlite. */
   DATABASE_URL: z.string().min(1).optional(),
   /** Folder for PGlite's files. Leave unset to keep the local database in memory. */
@@ -61,12 +111,28 @@ const Env = z.object({
   METIS_VAULT_KEY: z.string().min(1).optional(),
   OPENAI_API_KEY: headerSafeKey().optional(),
   OPENAI_BASE_URL: z.url().default("https://api.openai.com/v1"),
-  MODEL_MAIN: z.string().default("gpt-6.1-sol"),
-  MODEL_ROUTINE: z.string().default("gpt-6.1-terra"),
-  /** How hard the model thinks on a run started by her own text. */
-  MODEL_MAIN_EFFORT: z.enum(REASONING_EFFORTS).default("medium"),
-  /** How hard it thinks on a routine run: passing on a call's result or a timer's finding. */
-  MODEL_ROUTINE_EFFORT: z.enum(REASONING_EFFORTS).default("low"),
+  /**
+   * The model a run started by her own text begins on: talking, searching, listing and
+   * remembering. The cheaper model, because most of her texts need nothing more.
+   */
+  MODEL_TALK: modelName().default("gpt-6.1-terra"),
+  MODEL_TALK_EFFORT: z.enum(REASONING_EFFORTS).default("medium"),
+  /**
+   * The model that decides anything that acts: a booking, a cancellation, a call, a
+   * payment. A run moves to it when the first model asks for a tool that acts (see
+   * runModel in src/agent/runner.ts). Set to the same model as MODEL_TALK, a run never
+   * moves, and MODEL_ACT_EFFORT is then not used.
+   */
+  MODEL_ACT: modelName().default("gpt-6.1-sol"),
+  MODEL_ACT_EFFORT: z.enum(REASONING_EFFORTS).default("medium"),
+  /**
+   * The model that reads a business's words: today, a call's report. The stronger model on
+   * purpose. OpenAI's safety card for gpt-6.1-terra reports that it acted on a message
+   * from an outside agent, without authorisation, in 13.75% of samples, against 1.25% for
+   * gpt-6.1-sol, and a call report is exactly such a message.
+   */
+  MODEL_OUTSIDE: modelName().default("gpt-6.1-sol"),
+  MODEL_OUTSIDE_EFFORT: z.enum(REASONING_EFFORTS).default("medium"),
   /**
    * The most tokens one model call may produce. OpenAI counts the model's reasoning tokens
    * against this cap as well as what it writes. A short tool-calling turn writes a few
@@ -328,6 +394,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       "PICTURE_MAKER=stand-in is not allowed in production. Use openai or off",
     );
   }
+  for (const [retired, replacement] of Object.entries(RETIRED_MODEL_SETTINGS)) {
+    if (env[retired]) {
+      // Names only: both are fixed words from the table above.
+      throw new SettingsError(`${retired}: this setting was renamed. Use ${replacement}`);
+    }
+  }
   for (const [modelSetting, effortSetting] of MODEL_EFFORT_PAIRS) {
     const model = config[modelSetting];
     // Object.hasOwn, so that a model named "constructor" is not found on the prototype.
@@ -374,6 +446,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     );
     if (missing.length > 0) {
       throw new SettingsError(`production needs these settings: ${missing.join(", ")}`);
+    }
+    if (config.SIGNUP_REQUIRED !== "on") {
+      // Off, a text from any number would make a customer and start a model run.
+      throw new SettingsError("production needs SIGNUP_REQUIRED to be on");
+    }
+    if (!/^https:\/\//i.test(config.PUBLIC_BASE_URL)) {
+      // A sign-in link and a session cookie must not travel in the clear.
+      throw new SettingsError("production needs PUBLIC_BASE_URL to be an https address");
     }
     if (config.QUEUE === "inngest") {
       // Without the event key no event can be sent, and without the signing key the SDK

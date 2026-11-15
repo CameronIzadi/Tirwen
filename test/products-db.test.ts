@@ -1,6 +1,6 @@
 // What the database itself holds to for products a search found: each belongs to one
 // customer, what it says is fixed once written, and a run may only record, once, that it
-// was shown. The rules are in drizzle/0015_pictures_security.sql.
+// was shown. The rules are in drizzle/0020_pictures_security.sql.
 
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";

@@ -1,4 +1,5 @@
 import type { Handler, Hono } from "hono";
+import { Account } from "./account/service.js";
 import { Outbox } from "./actions/outbox.js";
 import type { ModelClient } from "./agent/model.js";
 import { DemoModel } from "./agent/models/demo.js";
@@ -61,6 +62,11 @@ export interface Overrides {
   vault?: Vault;
   /** "manual" holds events until the test calls queue.drain(). */
   inlineQueueMode?: "immediate" | "manual";
+  /**
+   * False leaves out the fixed line a run sends when her text got no answer. Only for
+   * tests whose scripted model says nothing on purpose. Nothing else may pass it.
+   */
+  nothingSaidLine?: boolean;
   /** What the Linq adapter and the OpenAI client send their requests with. Tests pass their own, so nothing reaches the network. */
   fetch?: typeof fetch;
   /** Where pictures are kept, in place of the store the settings name. It is still sealed with the vault. */
@@ -81,6 +87,8 @@ export interface Metis {
   runner: Runner;
   outbox: Outbox;
   approvals: Approvals;
+  /** Sign-ups, sign-in links and sessions for the website. Never reachable from a run. */
+  account: Account;
   vault: Vault;
   /** Connects a business to the directory. Never reachable from a run. */
   directory: Directory;
@@ -329,6 +337,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     pictureMakeTimeoutMs: config.PICTURE_MAKE_TIMEOUT_SECONDS * 1000,
     picturesAtOnce: config.PICTURES_AT_ONCE,
     background: (work) => pictureWork.start(work),
+    contactCard: config.CONTACT_CARD === "on",
   });
   const approvals = new Approvals({
     db,
@@ -337,12 +346,17 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     baseUrl: config.PUBLIC_BASE_URL,
     ttlMinutes: config.APPROVAL_TTL_MINUTES,
   });
+  const account = new Account({ db, clock, vault, outbox, baseUrl: config.PUBLIC_BASE_URL });
   const timerSettings = timerSettingsFrom(config);
   const runner = new Runner({
     db,
     model,
-    models: { main: config.MODEL_MAIN, routine: config.MODEL_ROUTINE },
-    efforts: { main: config.MODEL_MAIN_EFFORT, routine: config.MODEL_ROUTINE_EFFORT },
+    models: { talk: config.MODEL_TALK, act: config.MODEL_ACT, outside: config.MODEL_OUTSIDE },
+    efforts: {
+      talk: config.MODEL_TALK_EFFORT,
+      act: config.MODEL_ACT_EFFORT,
+      outside: config.MODEL_OUTSIDE_EFFORT,
+    },
     outbox,
     approvals,
     booking,
@@ -368,6 +382,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
           }
         : undefined,
     clock,
+    ...(overrides.nothingSaidLine === false ? { nothingSaidLine: false } : {}),
   });
 
   // The router is built after the queue, and housekeeping needs the router, hence the late binding.
@@ -406,14 +421,21 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     }
     return swept;
   };
-  const housekeeping = async () => ({
-    // First, so that a text a timer wrote down in this pass is seen by the sweeps below.
-    timers: await timerSweep.run(),
-    pictures: await sweepPictures(),
-    stuck: await outbox.sweepStuck(),
-    released: await outbox.sweepApproved(),
-    requeued: router ? await router.requeueStale() : 0,
-  });
+  const housekeeping = async () => {
+    const done = {
+      // First, so that a text a timer wrote down in this pass is seen by the sweeps below.
+      timers: await timerSweep.run(),
+      pictures: await sweepPictures(),
+      stuck: await outbox.sweepStuck(),
+      released: await outbox.sweepApproved(),
+      requeued: router ? await router.requeueStale() : 0,
+    };
+    // Old sign-ups, links and ended sessions are removed. Nothing waits on this.
+    await account.sweep();
+    // So is what was kept about numbers that were turned away a month ago.
+    await router?.sweepTurnedAway();
+    return done;
+  };
 
   let queue: EventQueue;
   let inlineQueue: InlineQueue | undefined;
@@ -440,7 +462,14 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     queue = inlineQueue;
   }
 
-  router = new Router({ db, queue, clock, vault });
+  router = new Router({
+    db,
+    queue,
+    clock,
+    vault,
+    messaging: adapters.messaging,
+    signUpRequired: config.SIGNUP_REQUIRED === "on",
+  });
 
   const http = createHttpApp({
     router,
@@ -455,6 +484,13 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     // server listens on localhost in development and nowhere else is this registered.
     devViewer: config.METIS_ENV === "development" ? { db } : undefined,
     linq: linq ? { webhookSecret: linq.webhookSecret, ourNumber: linq.fromNumber } : undefined,
+    account: {
+      account,
+      baseUrl: config.PUBLIC_BASE_URL,
+      // The number she texts is shown only when a real line is connected.
+      lineNumber: linq?.fromNumber,
+      clientAddressHeader: config.CLIENT_ADDRESS_HEADER,
+    },
     onDeliveryFailed: (providerRef) => outbox.markUndelivered("linq", providerRef),
     pictures: pictureIntake,
     now: () => clock.now(),
@@ -469,6 +505,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     runner,
     outbox,
     approvals,
+    account,
     vault,
     directory,
     fakeBooking,

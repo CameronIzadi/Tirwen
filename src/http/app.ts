@@ -10,6 +10,7 @@ import { readLinqEvent, verifyLinqSignature } from "../channels/linq.js";
 import type { Db } from "../db/client.js";
 import type { Router } from "../events/router.js";
 import type { PictureIntake } from "../pictures/intake.js";
+import { type AccountHttpDeps, registerAccount } from "./account.js";
 import { registerDevViewer } from "./dev-viewer.js";
 
 export interface HttpDeps {
@@ -39,6 +40,8 @@ export interface HttpDeps {
    * arrival. Left out, a text's attachments are counted as not kept.
    */
   pictures?: PictureIntake | undefined;
+  /** The website: the start page, signing up, signing in and her settings. */
+  account?: AccountHttpDeps | undefined;
   /** The app's clock. Defaults to the system's. */
   now?: (() => Date) | undefined;
   /** Present only when Inngest is in use: its handler for /api/inngest. */
@@ -181,8 +184,17 @@ export function createHttpApp(deps: HttpDeps): Hono {
         // drops the repeat if the first try was stored after all.
         // Her photos are fetched now, before the event is stored: the event holds their
         // ids and never their addresses. The count is held to what an event may carry.
+        // The router is asked first what it would do with this text. For a number it would
+        // turn away, or a delivery it already has, nothing is fetched: a stranger's
+        // photo costs nothing and leaves nothing, here or at the provider. Its
+        // attachments are then only counted. The question is its own short transaction,
+        // so none is held open while pictures are fetched.
+        const fetchThem =
+          read.attachments > 0 && deps.pictures !== undefined
+            ? (await deps.router.foresee(read.event)) === "take"
+            : false;
         const taken =
-          read.attachments > 0 && deps.pictures
+          fetchThem && deps.pictures
             ? await deps.pictures.take(read.media, read.attachments)
             : undefined;
         const notKept = Math.min(taken ? taken.notKept : read.attachments, 1000);
@@ -197,8 +209,9 @@ export function createHttpApp(deps: HttpDeps): Hono {
         // area clears them.
         const result = await deps.router.ingestExternal(event);
         if (taken) {
-          // Only a text the router did not take (a repeat, a sender it turned away) has
-          // its pictures deleted here.
+          // The router's answer when the text was handed over is the one that counts. A
+          // text it did not take after all (a repeat, a sender it turned away, because
+          // something changed since it was asked) has its pictures deleted here.
           await deps.pictures?.settle(taken, result.status === "accepted");
         }
         console.info(
@@ -267,6 +280,10 @@ export function createHttpApp(deps: HttpDeps): Hono {
 
   if (deps.devViewer) {
     registerDevViewer(app, deps.devViewer.db);
+  }
+
+  if (deps.account) {
+    registerAccount(app, deps.account);
   }
 
   return app;

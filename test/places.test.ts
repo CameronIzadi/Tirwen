@@ -297,6 +297,8 @@ describe("find_places", () => {
       name: "Polish Bar Hoboken",
       address: "210 Washington St, Hoboken, NJ 07030",
       has_phone_number: true,
+      books_directly: false,
+      next: "call_place with this place_id",
     });
     const said = JSON.stringify(output);
     expect(said).not.toContain("555-01");
@@ -513,8 +515,17 @@ describe("find_places", () => {
       ["Mile Square Nails", null],
     ]);
     const told = lastOutputs(h)[0]?.places as Record<string, unknown>[];
-    expect(told[0]).toMatchObject({ name: "Luna Salon", books_directly: true });
-    expect(told[1]).not.toHaveProperty("books_directly");
+    // Each place says which it is and which tool is next, so the model need not guess.
+    expect(told[0]).toMatchObject({
+      name: "Luna Salon",
+      books_directly: true,
+      next: "find_open_times with this place_id",
+    });
+    expect(told[1]).toMatchObject({
+      name: "Halo Nails",
+      books_directly: false,
+      next: "call_place with this place_id",
+    });
   });
 
   it("carries option numbers on across lists of open times and lists of places", async () => {
@@ -763,6 +774,8 @@ describe("find_places", () => {
         name: row.name,
         address: row.address,
         has_phone_number: true,
+        books_directly: false,
+        next: "call_place with this place_id",
       })),
     );
     expect(JSON.stringify(first)).not.toContain("555-01");

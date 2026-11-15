@@ -19,7 +19,7 @@ No real provider is connected for any of it. The product catalogue, the place pi
 **A picture she sends.**
 
 1. She texts a photo, with or without words.
-2. On arrival, before the event is stored, code fetches the photo once from the texting provider's own host, checks that it is an ordinary photo, re-encodes it so that nothing but the picture is left, and puts it in the blob store, sealed.
+2. On arrival, before the event is stored, and only for a text the router says it would take, code fetches the photo once from the texting provider's own host, checks that it is an ordinary photo, re-encodes it so that nothing but the picture is left, and puts it in the blob store, sealed.
 3. The stored event and the stored message hold the picture's id. They never hold its address or its bytes.
 4. A run that her own message started shows the model her recent pictures.
 
@@ -67,7 +67,7 @@ What must hold, each with tests.
 - **For how long.** Seven days from arrival (`PICTURE_KEEP_DAYS`). Then the bytes are deleted and the row stays, marked as deleted: by a run of hers at her next text, or by the housekeeping pass if she does not text. A made picture is kept as long, from when it was made.
 - **Who can read it.** A run in her own scope, through the blob store, for the two uses below. The development pages for reading conversations show a picture's id and never the picture. No page serves a picture.
 - **A picture that was not kept** is counted on the message (`{ notKept }`), so the model can tell her that an attachment could not be read. No text of code's own is sent for it.
-- **A text from someone who is not a customer.** The picture is fetched before the router has said whose text it is. When the router does not take the event (a repeat, or a sender it turns away), the bytes are deleted in the same request. When the router fails, they are left where they are, because it may have stored the event first and the provider will deliver again. An incoming picture that no run claims within an hour is swept by code, in memory and in a folder. On Cloudflare R2 nothing is swept by code: such a picture stays until the bucket's lifecycle rule removes it, after a day.
+- **A text from someone who is not a customer.** Before anything is fetched, the route asks the router what it would do with the text (`Router.foresee`): take it, turn its sender away, or drop it as a repeat. The router answers from the same pieces `ingest` decides with, writes nothing and uses up no sign-up code. For a number that would be turned away, or a repeat delivery, nothing is fetched, nothing is kept and the provider is not asked to delete anything: the attachments are only counted. The router decides again when the text is handed over, and that answer is the one that counts: when it does not take the event after all, the bytes that were fetched are deleted in the same request. When the router fails, they are left where they are, because it may have stored the event first and the provider will deliver again. An incoming picture that no run claims within an hour is swept by code, in memory and in a folder. On Cloudflare R2 nothing is swept by code: such a picture stays until the bucket's lifecycle rule removes it, after a day.
 - **Linq keeps its own copy** of every attachment until it is deleted. Once a picture is kept, code asks Linq to delete its copy (`LINQ_FORGET_MEDIA`, on by default). A failure of that request changes nothing else and is logged in fixed words.
 
 ### What is sent to which provider, and when

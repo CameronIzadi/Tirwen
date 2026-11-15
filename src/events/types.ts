@@ -31,6 +31,12 @@ export const MessageReceived = z.object({
     .optional(),
   /** How many attachments came with the text and were not kept, whatever the reason. */
   attachmentsNotKept: z.number().int().positive().max(1000).optional(),
+  /**
+   * The provider's own id for the chat this text came in, when it gives one. The line's
+   * contact card is shared into a chat by this id. Only a UUID is taken, because the id
+   * goes into the path of a request.
+   */
+  chatId: z.uuid().optional(),
 });
 
 /** The result of a booking call, as reported by the voice provider. Outside content: not trusted. */

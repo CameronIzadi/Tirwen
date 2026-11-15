@@ -34,6 +34,8 @@ export interface PictureToolKit {
   ): Promise<{ action: ActionRow; created: boolean }>;
   dispatchText(ctx: ToolContext, action: ActionRow): Promise<TextStatus>;
   mayText(ctx: ToolContext): boolean;
+  /** Throws unless the tool being run is marked `acts`: the refusal `propose` applies. */
+  mustBeActing(ctx: ToolContext): void;
 }
 
 /** What she is told when there was nothing to delete. */
@@ -133,7 +135,11 @@ export function pictureTools(kit: PictureToolKit): ToolDef<any>[] {
     // Strict and empty: there is nothing for the model to choose. It is all of them.
     args: z.strictObject({}),
     trust: kit.HER_WORDS_ONLY,
+    // It cannot be undone, and it asks the texting provider to delete its copies. So the
+    // acting model decides it, though nothing here goes through `propose`.
+    acts: true,
     async run(ctx) {
+      kit.mustBeActing(ctx);
       const keeper = ctx.pictureKeeper;
       if (!keeper) {
         return {
@@ -210,7 +216,12 @@ export function pictureTools(kit: PictureToolKit): ToolDef<any>[] {
         .max(10),
     }),
     trust: kit.HER_WORDS_ONLY,
+    // It spends money on her word and hands her photos to the image maker, so the acting
+    // model decides it. The action is recorded here and not by `propose`, so the refusal
+    // `propose` applies to an unmarked tool is applied here by hand.
+    acts: true,
     async run(ctx, args) {
+      kit.mustBeActing(ctx);
       const making = ctx.pictureMaking;
       if (!making) {
         return {

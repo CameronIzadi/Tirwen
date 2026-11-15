@@ -336,6 +336,7 @@ function appOn(fetchFn: typeof fetch, settings: Record<string, string> = {}): Me
   const config = loadConfig({
     METIS_ENV: "test",
     PUBLIC_BASE_URL: "https://metis.test",
+    SIGNUP_REQUIRED: "off",
     OPENAI_API_KEY: DUMMY_KEY,
     ...settings,
   } as NodeJS.ProcessEnv);
@@ -361,7 +362,7 @@ function text(metis: Metis, from: string, body: string) {
   });
 }
 
-/** Her text, the call it leads to, and that call's report: one main run and one routine run. */
+/** Her text, the call it leads to, and that call's report: a run she started and a run a business's words started. */
 async function bookAndReport(metis: Metis): Promise<void> {
   await text(metis, newPhone(), ASK);
   const voice = metis.fakes?.voice;
@@ -383,22 +384,30 @@ function isReport(sent: Sent): boolean {
 }
 
 describe("effort and cap through the whole app", () => {
-  it("sends the default effort for each kind of run, and the cap on both", async () => {
+  it("sends each request to the model for its work, with the default effort and the cap", async () => {
     const { fn, sent } = fakeFetch(bookingAnswers);
     const metis = appOn(fn);
     await bookAndReport(metis);
 
-    const main = sent.filter((one) => !isReport(one));
-    const routine = sent.filter(isReport);
-    expect(main.length).toBeGreaterThanOrEqual(3);
-    expect(routine.length).toBeGreaterThanOrEqual(1);
-    for (const one of main) {
+    const hers = sent.filter((one) => !isReport(one));
+    const report = sent.filter(isReport);
+    // Her text starts on Terra, which saves the business. Terra then asks for the call,
+    // so that step is asked again of Sol, with the same input, and Sol keeps the run.
+    expect(hers.map((one) => one.json.model)).toEqual([
+      "gpt-6.1-terra",
+      "gpt-6.1-terra",
+      "gpt-6.1-sol",
+      "gpt-6.1-sol",
+      "gpt-6.1-sol",
+    ]);
+    expect(hers[2]?.json.input).toEqual(hers[1]?.json.input);
+    expect(metis.fakes?.voice.calls).toHaveLength(1);
+    expect(report.length).toBeGreaterThanOrEqual(1);
+    for (const one of report) {
       expect(one.json.model).toBe("gpt-6.1-sol");
-      expect(one.json.reasoning).toEqual({ effort: "medium" });
     }
-    for (const one of routine) {
-      expect(one.json.model).toBe("gpt-6.1-terra");
-      expect(one.json.reasoning).toEqual({ effort: "low" });
+    for (const one of sent) {
+      expect(one.json.reasoning).toEqual({ effort: "medium" });
     }
     for (const one of sent) {
       expect(one.url).toBe(URL_DEFAULT);
@@ -415,22 +424,28 @@ describe("effort and cap through the whole app", () => {
   it("carries settings that are not the defaults to the request", async () => {
     const { fn, sent } = fakeFetch(bookingAnswers);
     const metis = appOn(fn, {
-      MODEL_MAIN_EFFORT: "high",
-      MODEL_ROUTINE_EFFORT: "none",
+      MODEL_TALK_EFFORT: "none",
+      MODEL_ACT_EFFORT: "high",
+      MODEL_OUTSIDE: "gpt-6.1-terra",
+      MODEL_OUTSIDE_EFFORT: "low",
       MODEL_MAX_OUTPUT_TOKENS: "1234",
       OPENAI_BASE_URL: "https://openai.test/v1",
     });
     await bookAndReport(metis);
 
-    const main = sent.filter((one) => !isReport(one));
-    const routine = sent.filter(isReport);
-    expect(main.length).toBeGreaterThanOrEqual(3);
-    expect(routine.length).toBeGreaterThanOrEqual(1);
-    for (const one of main) {
-      expect(one.json.reasoning).toEqual({ effort: "high" });
-    }
-    for (const one of routine) {
-      expect(one.json.reasoning).toEqual({ effort: "none" });
+    const hers = sent.filter((one) => !isReport(one));
+    const report = sent.filter(isReport);
+    expect(hers.map((one) => [one.json.model, one.json.reasoning])).toEqual([
+      ["gpt-6.1-terra", { effort: "none" }],
+      ["gpt-6.1-terra", { effort: "none" }],
+      ["gpt-6.1-sol", { effort: "high" }],
+      ["gpt-6.1-sol", { effort: "high" }],
+      ["gpt-6.1-sol", { effort: "high" }],
+    ]);
+    expect(report.length).toBeGreaterThanOrEqual(1);
+    for (const one of report) {
+      expect(one.json.model).toBe("gpt-6.1-terra");
+      expect(one.json.reasoning).toEqual({ effort: "low" });
     }
     for (const one of sent) {
       expect(one.url).toBe("https://openai.test/v1/responses");
@@ -644,6 +659,7 @@ describe("errors from the transport and the parser", () => {
     const config = loadConfig({
       METIS_ENV: "test",
       PUBLIC_BASE_URL: "https://metis.test",
+      SIGNUP_REQUIRED: "off",
     } as NodeJS.ProcessEnv);
     // Set past loadConfig, which may refuse such a key at start. The client must hold alone.
     const metis = createMetis(
@@ -855,6 +871,7 @@ describe("the token counts of a completed response", () => {
     const config = loadConfig({
       METIS_ENV: "test",
       PUBLIC_BASE_URL: "https://metis.test",
+      SIGNUP_REQUIRED: "off",
       OPENAI_API_KEY: KEY_PART,
     } as NodeJS.ProcessEnv);
     const metis = createMetis(config, {

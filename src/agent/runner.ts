@@ -6,7 +6,18 @@ import type { Clock } from "../core/clock.js";
 import { idempotencyKey } from "../core/ids.js";
 import type { Db } from "../db/client.js";
 import { ensureCustomerConversation } from "../db/queries.js";
-import { calls, customers, events, messages, runs, type Trust } from "../db/schema.js";
+import {
+  actions,
+  calls,
+  conversations,
+  customers,
+  events,
+  messages,
+  type RunUsage,
+  runs,
+  type TokenCounts,
+  type Trust,
+} from "../db/schema.js";
 import { ClaimLost, customerScope, type Scope, systemRun } from "../db/scope.js";
 import { MAX_ATTEMPTS, STALE_CLAIM_MINUTES } from "../events/router.js";
 import { ApprovalGranted, CallEnded, MessageReceived, TimerFired } from "../events/types.js";
@@ -18,7 +29,7 @@ import { safeErrorText } from "../secrets/redact.js";
 import type { TimerHandlers } from "../timers/handlers.js";
 import type { TimerSettings } from "../timers/settings.js";
 import { buildContext } from "./context.js";
-import type { ModelClient, ModelMessage, ReasoningEffort } from "./model.js";
+import type { ModelClient, ModelMessage, ModelResponse, ReasoningEffort } from "./model.js";
 import { allowMessageToCustomer } from "./policy.js";
 import {
   executeTool,
@@ -26,6 +37,7 @@ import {
   keyMaker,
   type ToolContext,
   tellBookingResults,
+  toolActs,
   toolsFor,
 } from "./tools.js";
 import { Trace } from "./trace.js";
@@ -33,10 +45,14 @@ import { Trace } from "./trace.js";
 export interface RunnerDeps {
   db: Db;
   model: ModelClient;
-  /** Model names by kind of run, so each can be changed without touching code. */
-  models: { main: string; routine: string };
-  /** Reasoning effort by kind of run. Left out, no effort is sent and the provider's default applies. */
-  efforts?: { main: ReasoningEffort; routine: ReasoningEffort };
+  /**
+   * Model names by the work they do, so each can be changed without touching code: `talk`
+   * is where a run started by her text begins, `act` decides anything that acts, and
+   * `outside` reads a business's words.
+   */
+  models: { talk: string; act: string; outside: string };
+  /** Reasoning effort for each. Left out, no effort is sent and the provider's default applies. */
+  efforts?: { talk: ReasoningEffort; act: ReasoningEffort; outside: ReasoningEffort };
   outbox: Outbox;
   approvals: Approvals;
   /** Asks connected businesses what is open. Tools reach booking platforms only through it. */
@@ -61,6 +77,11 @@ export interface RunnerDeps {
     | (PictureMakeSettings & { start(customerId: string, actionId: string): void })
     | undefined;
   clock: Clock;
+  /**
+   * False leaves out the fixed line sent when her text got no answer. On unless a test
+   * with a scripted model that says nothing turns it off.
+   */
+  nothingSaidLine?: boolean;
   /** The most model turns one event may take. */
   maxSteps?: number;
   /** The most tool calls one event may make, across all its turns. */
@@ -72,6 +93,8 @@ export interface RunSummary {
   steps: number;
   toolsUsed: string[];
   replied: boolean;
+  /** Set when the run told her nothing and code wrote down a fixed line for her. */
+  fixedLine?: true;
 }
 
 type EventRow = typeof events.$inferSelect;
@@ -84,6 +107,20 @@ const GIVE_UP_TEXT: Record<string, string> = {
   "call.ended":
     "A call I made for you has ended, but I hit a problem reading the result. Please check with them directly.",
 };
+
+/**
+ * What she is sent when a run her own text started ends with nothing said to her: no text
+ * the model wrote and none code wrote. The first run on the real model (2026-11-15) ended
+ * that way whenever a tool failed and the model stopped. Fixed wording, like the give-up
+ * text above.
+ */
+/**
+ * What she is sent instead when the run did call tools and every one of them worked: it
+ * saved her name or a note, say, and then stopped. "I could not do that" would not be
+ * true. It does not say what was done, because code cannot put that in words.
+ */
+export const DONE_TEXT = "Got it, that is done.";
+export const NOTHING_SAID_TEXT = "Sorry, I could not do that. Could you say it again another way?";
 
 /**
  * The most events one job runs for a customer before it stops. Every event has a job of
@@ -335,16 +372,49 @@ export class Runner {
               createdAt: this.deps.clock.now(),
             })
             .onConflictDoNothing({ target: [messages.customerId, messages.externalId] });
-          return { id, herWords: await herRecentWords(tx, id) };
+          if (message.chatId) {
+            // The provider's id for this chat, kept for sharing the contact card into it.
+            await tx
+              .update(conversations)
+              .set({ providerChatId: message.chatId })
+              .where(eq(conversations.id, id));
+          }
+          // Her first text is the only one of hers stored so far. A retry of this event
+          // finds the same, so the welcome is asked for again and not lost.
+          const hers = await tx
+            .select({ id: messages.id })
+            .from(messages)
+            .where(eq(messages.direction, "in"))
+            .limit(2);
+          return { id, herWords: await herRecentWords(tx, id), first: hers.length <= 1 };
         });
-        return this.runModel(scope, {
+        const summary = await this.runModel(scope, {
           eventId: event.id,
           trust: event.trust,
           conversationId: thread.id,
-          model: this.deps.models.main,
-          effort: this.deps.efforts?.main,
+          model: this.deps.models.talk,
+          effort: this.deps.efforts?.talk,
+          // With one model named for both, there is nothing to move to.
+          ...(this.deps.models.act === this.deps.models.talk
+            ? {}
+            : { actor: { model: this.deps.models.act, effort: this.deps.efforts?.act } }),
           herWords: thread.herWords,
+          firstMessage: thread.first,
+          herText: true,
         });
+        // After the run, so the reply to her text has gone first: the provider shares a
+        // card only into a chat the line has written in. The outbox checks everything
+        // else, and does it once for a customer.
+        // Not in a run that needed a fixed line: she would get that line and then the
+        // card's line, two texts from code and none that answers her. Nothing is put on
+        // record for the card here, so her next text brings it.
+        if (!summary.fixedLine) {
+          await this.deps.outbox.shareContactCard(scope, {
+            trust: event.trust,
+            conversationId: thread.id,
+          });
+        }
+        return summary;
       }
       case "call.ended": {
         const ended = CallEnded.parse(payload);
@@ -369,8 +439,10 @@ export class Runner {
           eventId: event.id,
           trust: event.trust,
           conversationId: report.conversationId,
-          model: this.deps.models.routine,
-          effort: this.deps.efforts?.routine,
+          // A business's words are read by the model least likely to act on them. The run
+          // is offered no tool that acts, so it has no acting model to move to.
+          model: this.deps.models.outside,
+          effort: this.deps.efforts?.outside,
           eventNote,
           herWords: [],
         });
@@ -395,8 +467,17 @@ export class Runner {
       conversationId: string;
       model: string;
       effort?: ReasoningEffort | undefined;
+      /**
+       * The model that decides anything that acts, when it is not the one the run starts
+       * on. Left out, the run stays on its first model whatever it asks for.
+       */
+      actor?: { model: string; effort?: ReasoningEffort | undefined } | undefined;
       herWords: string[];
       eventNote?: string | undefined;
+      /** True when this is the first text she has ever sent. */
+      firstMessage?: boolean | undefined;
+      /** True when her own text started this run, so it must not end with nothing said. */
+      herText?: boolean | undefined;
     },
   ): Promise<RunSummary> {
     const { clock } = this.deps;
@@ -464,6 +545,7 @@ export class Runner {
       clock,
       conversationId: input.conversationId,
       eventNote: input.eventNote,
+      firstMessage: input.firstMessage,
       resultsSent: toolContext.resultsSent,
       picturesShown: this.deps.picturesShown,
     });
@@ -483,29 +565,81 @@ export class Runner {
 
     const transcript: ModelMessage[] = [...context.messages];
     const toolsUsed: string[] = [];
-    const usage = { inputTokens: 0, outputTokens: 0 };
-    const maxSteps = this.deps.maxSteps ?? 6;
-    const maxToolCalls = this.deps.maxToolCalls ?? 12;
-    let steps = 0;
-    let finalText: string | undefined;
-
-    while (steps < maxSteps) {
-      steps += 1;
+    const usage: Required<RunUsage> = {
+      inputTokens: 0,
+      outputTokens: 0,
+      // An object with no prototype, so that every model name is an ordinary key. On a
+      // plain object, writing to "__proto__" changes the prototype and stores nothing.
+      byModel: Object.create(null) as Record<string, TokenCounts>,
+    };
+    // Which model answers the next step. It changes at most once, to the acting model.
+    let answering: { model: string; effort?: ReasoningEffort | undefined } = {
+      model: input.model,
+      effort: input.effort,
+    };
+    const ask = async (): Promise<ModelResponse> => {
       const response = await this.deps.model.respond({
-        model: input.model,
+        model: answering.model,
         system: context.system,
         messages: transcript,
         tools,
         // No key at all when there is no effort, so a request without one is unchanged.
-        ...(input.effort ? { effort: input.effort } : {}),
+        ...(answering.effort ? { effort: answering.effort } : {}),
+        // Her pictures go to whichever model is asked, the first and the acting one alike.
         ...(shown ? { pictures: shown } : {}),
       });
-      usage.inputTokens += response.usage?.inputTokens ?? 0;
-      usage.outputTokens += response.usage?.outputTokens ?? 0;
-      await trace.record("model", {
-        text: response.text ?? null,
-        toolCalls: response.toolCalls,
-      });
+      const spent = {
+        inputTokens: response.usage?.inputTokens ?? 0,
+        outputTokens: response.usage?.outputTokens ?? 0,
+      };
+      const sofar = usage.byModel[answering.model];
+      usage.byModel[answering.model] = {
+        inputTokens: (sofar?.inputTokens ?? 0) + spent.inputTokens,
+        outputTokens: (sofar?.outputTokens ?? 0) + spent.outputTokens,
+      };
+      usage.inputTokens += spent.inputTokens;
+      usage.outputTokens += spent.outputTokens;
+      return response;
+    };
+    const maxSteps = this.deps.maxSteps ?? 6;
+    const maxToolCalls = this.deps.maxToolCalls ?? 12;
+    let steps = 0;
+    let finalText: string | undefined;
+    // The tool calls this run carried out, and whether any was refused or failed. The
+    // calls of an answer that was set aside are not among them: none was carried out.
+    const called = { count: 0, failed: false };
+
+    while (steps < maxSteps) {
+      steps += 1;
+      let response = await ask();
+      if (
+        input.actor &&
+        answering.model !== input.actor.model &&
+        response.toolCalls.some((toolCall) => toolActs(toolCall.name))
+      ) {
+        // The first model asked to book, cancel, call or pay. That is the acting model's
+        // decision, so this whole answer is set aside: none of its calls is carried out,
+        // even ones that do not act, and its text is not sent. The same step is asked
+        // again with the transcript exactly as the first model had it. Earlier steps are
+        // in that transcript with their results, so nothing that happened is repeated.
+        // Whether a call acts is read from the tool's declaration (toolActs), never from
+        // anything the model said. The step was counted once, above.
+        await trace.record(
+          "model_set_aside",
+          { text: response.text ?? null, toolCalls: response.toolCalls },
+          undefined,
+          { model: answering.model },
+        );
+        answering = input.actor;
+        // If the acting model's answer does not act, that is its decision and stands.
+        response = await ask();
+      }
+      await trace.record(
+        "model",
+        { text: response.text ?? null, toolCalls: response.toolCalls },
+        undefined,
+        { model: answering.model },
+      );
       if (response.toolCalls.length === 0) {
         finalText = response.text;
         break;
@@ -521,6 +655,8 @@ export class Runner {
           toolsUsed.push(toolCall.name);
           deletedHers ||= toolCall.name === "delete_my_pictures";
         }
+        called.count += 1;
+        called.failed ||= output.ok !== true;
         transcript.push({ role: "tool", callId: toolCall.id, content: JSON.stringify(output) });
         await trace.record("tool_result", { callId: toolCall.id, output }, toolCall.name);
       }
@@ -545,9 +681,22 @@ export class Runner {
       );
     }
 
+    // She texted, so she is owed an answer. A report from outside or a timer is not: a
+    // run of those may rightly end with nothing to tell her.
+    const saidNothing =
+      input.herText === true && input.trust === "customer" && this.deps.nothingSaidLine !== false
+        ? await this.neverSilent(
+            scope,
+            toolContext,
+            run.id,
+            called.count > 0 && !called.failed ? DONE_TEXT : NOTHING_SAID_TEXT,
+          )
+        : false;
+
     // Tool failures were hidden from the model. They are kept here for a person to read.
     const outcome = [
       toolsUsed.join(", ") || "no action",
+      ...(saidNothing ? ["nothing was said to her, so a fixed line was sent"] : []),
       ...toolContext.toolErrors.map((error) => `error in ${error}`),
       ...(trace.failed ? ["a step of the trace could not be stored"] : []),
     ]
@@ -556,9 +705,75 @@ export class Runner {
     await scope.run((tx) =>
       tx
         .update(runs)
-        .set({ steps, usage, outcome, finishedAt: clock.now() })
+        // The model the run ended on. The models it used along the way are in usage.byModel.
+        .set({ model: answering.model, steps, usage, outcome, finishedAt: clock.now() })
         .where(eq(runs.id, run.id)),
     );
-    return { status: "done", steps, toolsUsed, replied: toolContext.replied };
+    return {
+      status: "done",
+      steps,
+      toolsUsed,
+      replied: toolContext.replied,
+      ...(saidNothing ? { fixedLine: true as const } : {}),
+    };
+  }
+
+  /**
+   * Sends a fixed line when a run her text started has told her nothing: DONE_TEXT when
+   * every tool it called worked, NOTHING_SAID_TEXT otherwise. Returns whether the line was
+   * written down.
+   *
+   * It stays quiet whenever anything may have reached her for this event: a text this run
+   * sent or found already sent, one whose outcome is unknown, and any text a run of this
+   * event has on record, whatever became of it. A text that failed is among those: the
+   * next run is told of it, and a second text sent into a failing provider would only
+   * fail too. A run that was replaced never gets here, because its next write throws.
+   *
+   * It stays quiet too when a run of this event recorded a request for pictures. Neither
+   * line is true of that: nothing is done yet, and nothing failed. Whoever settles the
+   * request writes her the one text that says how it went, so she is not left unanswered.
+   */
+  private async neverSilent(
+    scope: Scope,
+    ctx: ToolContext,
+    runId: string,
+    body: string,
+  ): Promise<boolean> {
+    if (ctx.replied || ctx.textUnconfirmed) {
+      return false;
+    }
+    const notice = await scope.run(async (tx) => {
+      const texts = await tx
+        .select({ id: actions.id })
+        .from(actions)
+        .innerJoin(runs, eq(actions.runId, runs.id))
+        .where(
+          and(
+            eq(runs.eventId, ctx.eventId),
+            inArray(actions.kind, ["message.send", "picture.make"]),
+          ),
+        )
+        .limit(1);
+      if (texts.length > 0) {
+        return undefined;
+      }
+      // One key for the event, so a re-run cannot send the line twice.
+      const { action } = await this.deps.outbox.record(tx, {
+        customerId: scope.customerId,
+        runId,
+        kind: "message.send",
+        idempotencyKey: idempotencyKey("nothing-said", ctx.eventId),
+        payload: { conversationId: ctx.conversationId, body, notice: true },
+        status: "approved",
+        grant: allowMessageToCustomer("a notice that a run ended with nothing said to her"),
+      });
+      return action;
+    });
+    if (!notice) {
+      return false;
+    }
+    const sent = await this.deps.outbox.dispatch(scope, notice.id);
+    ctx.replied = sent.status === "sent";
+    return true;
   }
 }

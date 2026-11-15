@@ -117,6 +117,84 @@ describe("removing what must not be stored", () => {
     expect(redactInbound("amex 378282246310005.")).toBe("amex [card number removed].");
   });
 
+  it("removes a pasted sign-in link wherever it stands in her text", () => {
+    for (let i = 0; i < 50; i += 1) {
+      const token = newToken();
+      expect(token).toHaveLength(43);
+      const link = `https://metis.test/sign-in-link/${token}`;
+      const gone = "https://metis.test/sign-in-link/[link removed]";
+      for (const [before, after] of [
+        ["", ""],
+        ["", " is this safe?"],
+        ["is this safe? ", ""],
+        ["look ", " thanks"],
+        ["(", ")"],
+        ["", "."],
+        ["", ","],
+        ["", "!"],
+        ['"', '"'],
+        ["'", "'"],
+        ["<", ">"],
+        ["", "?x=1"],
+        ["", "#top"],
+        ["", "/"],
+        ["first line\n", "\nnext line"],
+        ["", "\r\nnext line"],
+      ] as const) {
+        const text = `${before}${link}${after}`;
+        expect(redactInbound(text), text).toBe(`${before}${gone}${after}`);
+      }
+      // Twice in one text, and without the site in front of it.
+      const other = newToken();
+      expect(redactInbound(`${link} and /sign-in-link/${other}`)).toBe(
+        `${gone} and /sign-in-link/[link removed]`,
+      );
+    }
+  });
+
+  it("takes nothing but a whole token after /sign-in-link/ for a sign-in link", () => {
+    for (const text of [
+      `https://metis.test/sign-in-link/${"a".repeat(42)}`,
+      `https://metis.test/sign-in-link/${"a".repeat(44)}`,
+      `https://metis.test/sign-in-link/${newToken()}A`,
+      "https://metis.test/sign-in-link/",
+      `https://metis.test/sign-in-links/${"a".repeat(43)}`,
+    ]) {
+      expect(redactInbound(text), text).toBe(text);
+    }
+  });
+
+  it("leaves a shop's address with /s/ in it whole, whatever its length", () => {
+    for (const address of [
+      // The slug a review found: an ordinary one that is exactly as long as a token.
+      "https://shop.example/s/blue-linen-midi-dress-with-pockets-and-belt",
+      "https://www.amazon.com/s/ref=nb_sb_noss_2?url=search-alias%3Daps&field-keywords=black+dress",
+      "https://shop.example/s/black-linen-midi-dress-with-pockets-and-belt-size-small-1234567",
+      "https://shop.example/s/black-linen-midi-dress",
+      "https://shop.example/s/womens_clothing_dresses_midi_black_linen_2026/item/99",
+      `https://shop.example/s/${"a".repeat(42)}`,
+      `https://shop.example/s/${"a".repeat(43)}`,
+      `https://shop.example/s/${"a".repeat(44)}`,
+      `https://shop.example/s/${newToken()}`,
+      `https://shop.example/s/${newToken()} `,
+    ]) {
+      expect(redactInbound(`look at ${address} please`), address).toBe(`look at ${address} please`);
+    }
+    expect("blue-linen-midi-dress-with-pockets-and-belt").toHaveLength(43);
+  });
+
+  it("still removes an approval link of any length from 20 characters", () => {
+    expect(redactInbound(`https://metis.test/a/${"x".repeat(20)}`)).toBe(
+      "https://metis.test/a/[link removed]",
+    );
+    expect(redactInbound(`https://metis.test/a/${"x".repeat(60)} ok`)).toBe(
+      "https://metis.test/a/[link removed] ok",
+    );
+    expect(redactInbound(`https://metis.test/a/${"x".repeat(19)}`)).toBe(
+      `https://metis.test/a/${"x".repeat(19)}`,
+    );
+  });
+
   it("leaves phone numbers, prices and other digit runs alone", () => {
     const text = "call +1 555 010 0199 at 5:30, order 1234 5678 9012 3456, total $45";
     expect(redactInbound(text)).toBe(text);
@@ -1158,7 +1236,7 @@ describe("ids and config", () => {
     expect(() => loadConfig({ METIS_ENV: "production" } as NodeJS.ProcessEnv)).toThrow(
       /DATABASE_URL, METIS_VAULT_KEY, OPENAI_API_KEY/,
     );
-    expect(loadConfig({} as NodeJS.ProcessEnv).MODEL_MAIN).toBe("gpt-6.1-sol");
+    expect(loadConfig({} as NodeJS.ProcessEnv).MODEL_ACT).toBe("gpt-6.1-sol");
   });
 });
 

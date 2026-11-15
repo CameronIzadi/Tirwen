@@ -44,6 +44,13 @@ export interface MessagingAdapter {
    * Errors carry fixed wording only.
    */
   forgetMedia?(ref: string): Promise<void>;
+  /**
+   * Shares the line's contact card (its name and picture) into one chat, named by the
+   * provider's own id for it. The card itself is set up for the line outside this code.
+   * One request and never a second: the provider documents no key for a repeat. A
+   * DefiniteFailure means the provider clearly refused. Any other error means "unknown".
+   */
+  shareContactCard(chatId: string): Promise<void>;
 }
 
 /** Everything the voice agent is given for one call. Built by code, not by the model. */
