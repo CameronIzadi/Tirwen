@@ -7,6 +7,7 @@ Decided by the user on 2026-11-15:
 - The setting that stops her conversations being used to improve Metis lives on a website she signs in to, not in the chat.
 - She signs in with her phone number and a one-time link that Metis texts her. There is no password.
 - She signs up on the website and gives her name there, before her first text. She can tell Metis later to call her something else.
+- Metis serves only people who have signed up. A text from a number that has not is turned away.
 - Her first text is answered with a welcome, and Metis sends its contact card for her to save, as OpenAI's Dots does. The picture for the card comes later.
 
 Everything else here is the lead's design and is listed again at the end as choices the user has not reviewed.
@@ -47,11 +48,18 @@ The same server that takes the webhooks serves them. There is no separate site a
 
 13. **Signing up asks for her name and nothing else.** No phone number is typed into a form: her number is the one her first text comes from. So the form cannot be used to put a name on someone else's number, or to make Metis text anyone.
 14. **A sign-up is a name and a short code, kept for a day.** The code is random, written in letters and digits that cannot be mistaken for one another, in one fixed shape (two groups of four). Only its hash is stored. The text the button prepares is fixed wording that ends with the code.
-15. **Her first text that holds a live code gives her the name.** Code looks in an incoming text for that one fixed shape and nothing looser, looks the code up by its hash, and if it is live and unused, puts the name on her card and marks the code used. A name already on her card is not replaced this way. A text with no code, a wrong one or a stale one is an ordinary text: she is still a customer, and Metis does not yet know what to call her. The name is cleaned and cut to a set length when it is taken, and it is data wherever it is shown: to the model, to a business, on a page.
+15. **Her first text that holds a live code gives her the name.** Code looks in an incoming text for that one fixed shape and nothing looser, looks the code up by its hash, and if it is live and unused, puts the name on her card and marks the code used. A name already on her card is not replaced this way. A text from a number that is not a customer's, with no code, a wrong one or a stale one, is turned away under rule 20. The name is cleaned and cut to a set length when it is taken, and it is data wherever it is shown: to the model, to a business, on a page.
 16. **A code never signs a browser in.** The browser that filled in the form gets nothing when the text arrives. If it did, someone could fill in the form, talk another person into sending the code, and be handed that person's account. Signing in is always the texted link.
 17. **She can change what Metis calls her by telling it,** through the tool that already writes her card. The website does not need to be visited again for that.
 18. **Sign-ups are limited** for one address on the network and in all, counted in the database, and old ones are swept away. Over the limit the form answers with one fixed page.
 19. **The welcome.** On a customer's first text, the model is told that it is her first and, if a sign-up gave one, her name. It answers what she said and says in a line who it is. Then code shares the line's contact card into the chat and sends one fixed line after it. The card goes out once for a customer, only over iMessage, only when a card has been set up for the line, and only after the reply has been sent, because the provider lets a card be shared only into a chat the line has already written in. It is an outgoing action like any other: recorded once before it is sent, and never retried when the outcome is unknown (rule 4 of `AGENTS.md`). If the card cannot be shared, the fixed line is not sent.
+
+20. **A number that has not signed up is turned away.** A text from a number that is not a customer's and holds no live code makes no customer, starts no model run and is not kept: its words are not stored. Code answers it with one fixed text that says Metis talks only with people who have signed up on its website. That text holds no web address, because the texting provider refuses a link in the first message of a chat. The same number is answered at most once in a day, however often it writes, and the answer is recorded with its key before it is sent, as any send is. What is kept about such a number is the number, when it was last answered and a count, for thirty days. Someone who is already a customer is never turned away, whether or not she signed up on the website: customers from before this rule keep their accounts.
+21. **The rule can be switched off for development and for tests** with one setting, off only when it is set so. In production it cannot be switched off.
+
+The fixed text to a number that has not signed up:
+
+> Hi, this is Metis. I can only chat with people who have signed up. Sign up on the Metis website, then text me from the button there.
 
 The fixed line after the card:
 
@@ -97,6 +105,8 @@ The link is built from `PUBLIC_BASE_URL`. While that is `http://localhost:3000`,
 - Signing up asks for a name and no phone number, and her name reaches her account through a code in her first text.
 - The browser that signed up is not signed in when her text arrives.
 - A sign-up lasts a day.
-- Someone who texts without signing up is still a customer, with no name until she gives one.
+- The fixed text to a number that has not signed up names no web address, and such a number is answered once a day.
+- The words of a text from a number that has not signed up are not kept, and the number is kept for thirty days.
+- Customers who existed before sign-up was required keep their accounts.
 - The model writes the welcome, and code writes only the line after the contact card.
 - The wording of the prepared text and of the line after the card.
