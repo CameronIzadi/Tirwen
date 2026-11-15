@@ -227,8 +227,8 @@ function removeCards(text: string): string {
         a.digits.length === 3 &&
         b.digits.length === 3 &&
         c.digits.length === 4 &&
-        joined(a, b) &&
-        joined(b, c)
+        BASE_CARD_GAP.test(text.slice(a.end, b.start)) &&
+        BASE_CARD_GAP.test(text.slice(b.end, c.start))
       );
     };
     let cardStart = index;
@@ -269,7 +269,9 @@ function removeCards(text: string): string {
     // digits. It goes whatever else it looks like: an amount, the start of a phone number
     // written 3-7. One thing it does not override: a phone number written 3-3-4, which has
     // always been left whole after a card.
-    const phoneInThrees = following[0] === 3 && following[1] === 3 && following[2] === 4;
+    // It is a phone number only when the separators between its groups are ones a card
+    // could always have. "128" then an en dash is not the start of one.
+    const phoneInThrees = cardEnd + 3 <= chainEnd && beginsPhone(cardEnd + 1);
     const longerCard =
       after !== undefined &&
       cardEnd + 1 <= chainEnd &&

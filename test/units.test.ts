@@ -943,6 +943,19 @@ describe("removing what must not be stored", () => {
     expect(redactInbound("4111 \u2013 1111 \u2013 1111 \u2013 1111")).toBe("[card number removed]");
   });
 
+  it("Y3: takes three groups for a phone number only with the long accepted separators between them", () => {
+    expect(redactInbound("Card 4111 1111 1111 1111 128\u2013555 2671")).toBe(
+      "Card [card number removed]\u2013555 2671",
+    );
+    // As it always has, the plain layout keeps the 128.
+    expect(redactInbound("4111 1111 1111 1111 128 555 2671")).toBe(
+      "[card number removed] 128 555 2671",
+    );
+    expect(redactInbound("exp 2029 4384-2602-7692-5201 555 010 0199")).toBe(
+      "exp 2029 [card number removed] 555 010 0199",
+    );
+  });
+
   it("scrubs a date of birth in the forms an office would write or read back", () => {
     const secrets = ["1999-04-02", "Acme Health 12345"];
     for (const said of [
