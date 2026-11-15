@@ -1,6 +1,6 @@
 // The seams to the outside world. Each provider (Linq or Sendblue for texts, Retell or Vapi
-// for calls) gets one adapter behind these interfaces. Linq has one, in linq.ts, which has
-// not met the live service yet. Voice has none.
+// for calls) gets one adapter behind these interfaces. Linq has one, in linq.ts, which met
+// the live service once, in part, on 2026-11-15. Voice has none.
 
 export interface OutboundMessage {
   to: string;
