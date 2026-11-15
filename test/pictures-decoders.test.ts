@@ -5,10 +5,10 @@
 // The first test must stay first: it needs a process in which no decoder has started.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { decodeAvif } from "../src/pictures/avif.js";
+import { avifDecoderIsKept, decodeAvif } from "../src/pictures/avif.js";
 import { AVIF_MAX_PIXELS, checkPicture, NotAPhoto } from "../src/pictures/check.js";
 import { inTurn } from "../src/pictures/decoders.js";
-import { avif, avifWithSequenceBrand } from "./pictures-helpers.js";
+import { avif, avifStatingSize, avifWithSequenceBrand } from "./pictures-helpers.js";
 
 const LIMITS = { maxBytes: 15_000_000 };
 const MARK = "PRIVATE_TEST_DETAIL";
@@ -130,6 +130,22 @@ describe("an AVIF decoder's answer", () => {
       throw new Error(MARK);
     });
     expect(thrown).toEqual({ refused: "unreadable" });
+  });
+
+  it("costs the decoder its program when the real decoder disagrees with the boxes", async () => {
+    // A program's memory grows to its largest picture and is never given back, and a
+    // file whose boxes understate its size was decoded at its true size before it was
+    // refused. So the program is let go, and the next picture starts a fresh one.
+    const still = await avif(64, 48);
+    expect(await decodeAvif(still, AVIF_MAX_PIXELS)).toMatchObject({ width: 64, height: 48 });
+    expect(avifDecoderIsKept()).toBe(true);
+
+    const understated = avifStatingSize(still, 32, 24);
+    expect(await decodeAvif(understated, AVIF_MAX_PIXELS)).toEqual({ refused: "unreadable" });
+    expect(avifDecoderIsKept()).toBe(false);
+
+    expect(await decodeAvif(still, AVIF_MAX_PIXELS)).toMatchObject({ width: 64, height: 48 });
+    expect(avifDecoderIsKept()).toBe(true);
   });
 
   it("is never asked for when the boxes already refuse the file", async () => {

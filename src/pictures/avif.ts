@@ -278,12 +278,32 @@ async function start(): Promise<AvifProgram> {
 const decodeWithLibavif: DecodePixels = async (bytes) => {
   try {
     running ??= start();
-    return (await running).decode(bytes, 8);
+    const decoded = (await running).decode(bytes, 8);
+    if (!decoded) {
+      // No picture came out. Treated as a failure, so that the program is let go below.
+      throw new Error("no picture");
+    }
+    return decoded;
   } catch {
     running = undefined;
     throw new Error("the AVIF decoder failed");
   }
 };
+
+/**
+ * Lets the decoder's program go, so that the next picture starts a fresh one. A program's
+ * memory only ever grows, to what its largest picture needed, and a file that was refused
+ * after it was decoded may have been far larger than its boxes said: keeping the program
+ * would keep that memory for as long as the process lives.
+ */
+function letDecoderGo(): void {
+  running = undefined;
+}
+
+/** Whether a decoder's program is being kept for the next picture. For tests. */
+export function avifDecoderIsKept(): boolean {
+  return running !== undefined;
+}
 
 /**
  * Decodes an AVIF still to raw pixels, or says why not. Never throws, and none of a
@@ -309,6 +329,9 @@ export async function decodeAvif(
       decoded.height !== header.height ||
       decoded.data.length !== header.width * header.height * 4
     ) {
+      if (decodePixels === decodeWithLibavif) {
+        letDecoderGo();
+      }
       return { refused: "unreadable" };
     }
     return {
