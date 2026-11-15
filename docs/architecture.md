@@ -225,7 +225,7 @@ It was run on the local dev server on 14 November 2026. What that showed:
 - **Her name goes to the business cleaned the way a platform's names are,** and cut to 80 characters.
 - **Her first text creates her account**, with the number treated as verified because the provider delivered from it.
 - **A message's id is stored with its provider's name,** so two providers that hand out the same id do not collide.
-- **The trace keeps the context of every run in full,** up to 20,000 characters of JSON a step. Over that the step is replaced by a marker and its length. A context with long messages in it is over the cap and is then not kept at all, which a higher cap or a cap for the context alone would change.
+- **The trace keeps the context of every run in full,** up to 200,000 characters of JSON for that step and 20,000 for any other. Over its limit a step is replaced by a marker and its length.
 - **A step that cannot be stored is skipped,** the rest of that run's steps are not tried, and the run goes on and answers her. The run's outcome says so. The one exception is a run that was replaced, which stops as at any other write.
 - **The trace has no limit of age.** Nothing deletes `run_steps` rows, and the run role cannot.
 - **The use of her conversations to improve Metis is on by default,** and she switches it off. The switch exists in the database and has no page yet, so today nothing a customer can do changes it. It will live on a website she signs in to, not in the chat: there is no tool for the model, and the model is told to say where the setting is, without a web address.

@@ -9,6 +9,13 @@ import { ClaimLost, type Scope } from "../db/scope.js";
  */
 export const MAX_STEP_CHARS = 20_000;
 
+/**
+ * The same limit for the one step that holds what the model was given. It is the step a
+ * reader needs most, and thirty messages with her card, her businesses and her open
+ * times run well past the limit for an ordinary step, so it has a larger one of its own.
+ */
+export const MAX_CONTEXT_CHARS = 200_000;
+
 /** What stands in for a step that was too long to keep. */
 export const TOO_LONG_MARKER = "[not kept: this step was too long to store]";
 
@@ -41,12 +48,15 @@ function storable(value: unknown): unknown {
  * of a surrogate pair, so each becomes U+FFFD, as readLinqEvent does for an incoming
  * text. Content over the cap becomes the fixed marker and its length.
  */
-export function fitToStore(content: Record<string, unknown>): Record<string, unknown> {
+export function fitToStore(
+  content: Record<string, unknown>,
+  maxChars: number = MAX_STEP_CHARS,
+): Record<string, unknown> {
   // Through JSON first, so that what is measured and stored is what JSON can carry: a
   // value JSON leaves out (undefined, a function) is gone before the walk.
   const plain = storable(JSON.parse(JSON.stringify(content))) as Record<string, unknown>;
   const length = JSON.stringify(plain).length;
-  return length > MAX_STEP_CHARS ? { omitted: TOO_LONG_MARKER, length } : plain;
+  return length > maxChars ? { omitted: TOO_LONG_MARKER, length } : plain;
 }
 
 /**
@@ -85,7 +95,10 @@ export class Trace {
     }
     this.step += 1;
     try {
-      const fitted = fitToStore(content);
+      const fitted = fitToStore(
+        content,
+        kind === "context" ? MAX_CONTEXT_CHARS : MAX_STEP_CHARS,
+      );
       await this.scope.run((tx) =>
         tx.insert(runSteps).values({
           customerId: this.scope.customerId,

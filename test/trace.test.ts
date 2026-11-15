@@ -8,7 +8,13 @@ import { asc, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ModelRequest, ModelResponse } from "../src/agent/model.js";
 import { call, ScriptedModel } from "../src/agent/models/scripted.js";
-import { fitToStore, MAX_STEP_CHARS, TOO_LONG_MARKER, Trace } from "../src/agent/trace.js";
+import {
+  fitToStore,
+  MAX_CONTEXT_CHARS,
+  MAX_STEP_CHARS,
+  TOO_LONG_MARKER,
+  Trace,
+} from "../src/agent/trace.js";
 import { createMetis } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { ManualClock } from "../src/core/clock.js";
@@ -226,7 +232,17 @@ describe("the trace of a run", () => {
     const small = { text: "x".repeat(MAX_STEP_CHARS - 20) };
     expect(fitToStore(small)).toEqual(small);
 
-    // And in a run: her long text makes the context too long to keep.
+    // The step that holds what the model was given has a larger limit of its own.
+    const wide = { text: "x".repeat(MAX_STEP_CHARS) };
+    expect(fitToStore(wide, MAX_CONTEXT_CHARS)).toEqual(wide);
+    const tooWide = { text: "x".repeat(MAX_CONTEXT_CHARS) };
+    expect(fitToStore(tooWide, MAX_CONTEXT_CHARS)).toEqual({
+      omitted: TOO_LONG_MARKER,
+      length: JSON.stringify(tooWide).length,
+    });
+
+    // And in a run: three long texts are past an ordinary step's limit, and the context
+    // that holds them is still kept whole.
     const h = harness(database, { script: replyOnce("ok") });
     const phone = newPhone();
     await h.text(phone, "y".repeat(9_000));
@@ -234,9 +250,9 @@ describe("the trace of a run", () => {
     await h.text(phone, "w".repeat(9_000));
     const steps = await stepsOf(await h.scopeFor(phone));
     const last = steps.filter((step) => step.kind === "context").at(-1);
-    expect(last?.content.omitted).toBe(TOO_LONG_MARKER);
-    expect(typeof last?.content.length).toBe("number");
-    expect(JSON.stringify(last?.content)).not.toContain("www");
+    expect(last?.content.omitted).toBeUndefined();
+    expect(JSON.stringify(last?.content).length).toBeGreaterThan(MAX_STEP_CHARS);
+    expect(JSON.stringify(last?.content)).toContain("www");
   });
 
   it("lets a failed write pass without stopping the run, and writes nothing more", async () => {
