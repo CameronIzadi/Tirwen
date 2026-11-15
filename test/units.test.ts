@@ -1342,6 +1342,17 @@ describe("what a check of her own words accepts", () => {
     expect(wroteNumber("(555)-010-0199", wanted)).toBe(true);
   });
 
+  it("X2: refuses a reading joined to a group that has its own plus sign, complete number or not", () => {
+    const wanted = "+15550100199";
+    expect(wroteNumber("+12125550000 5550100199@shop.test", wanted)).toBe(false);
+    expect(wroteNumber("+12125550000 5550100199 (order number)", wanted)).toBe(false);
+    expect(wroteNumber("+12125550000\n555 010 0199", wanted)).toBe(false);
+    // With the plus sign several groups back, a complete +1 number still ends.
+    expect(wroteNumber("+1 212 555 0000\n650 555 0100\n415 555 2671", "+14155552671")).toBe(true);
+    expect(wroteNumber("+1 212 555 0000 415 555 2671", "+14155552671")).toBe(true);
+    expect(wroteNumber("+12125550000, 555 010 0199", wanted)).toBe(true);
+  });
+
   it("finds the number in 900 generated texts, with other numbers on both sides", () => {
     const random = seededRandom(7);
     const pick = (n: number) => Math.floor(random() * n);
@@ -1436,6 +1447,9 @@ describe("what a check of her own words accepts", () => {
         `see https://shop.test/o/${a}-${b}-${c} thanks`,
         `http://${a}${b}${c}/`,
         `orders/${a}${b}${c}`,
+        // Straight after a number that is one run with its own plus sign.
+        `+12125550000 ${a}${b}${c}@shop.test`,
+        `+12125550000 ${a}${b}${c} (order number)`,
         // A closing bracket at the end of a line.
         `Order items:\n${a})\n${b}${c} units`,
         `Order (${a})\n${b} ${c}`,

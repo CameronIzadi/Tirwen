@@ -242,7 +242,10 @@ export function wroteNumber(text: string, wanted: string): boolean {
             break;
           }
         }
-        afterForeignCode = !(between.startsWith("1") && complete);
+        // A plus sign on the group directly before the reading always refuses it, as it
+        // always has: +12125550000 5550100199 is one number and something else, and the
+        // something else is as likely an address or an order number as a second number.
+        afterForeignCode = back === first - 1 || !(between.startsWith("1") && complete);
         break;
       }
     }
