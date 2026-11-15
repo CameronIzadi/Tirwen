@@ -49,12 +49,13 @@ describe("boundaries in the code", () => {
 
   it("opens the vault only where something is sent or matched, never where the model is fed", () => {
     const openers = files
-      .filter((file) => /\bvault\.open\(|insertSecrets\(/.test(file.text))
+      .filter((file) => /\bvault\.open(Bytes)?\(|insertSecrets\(/.test(file.text))
       .map((file) => file.name);
     expect(openers.sort()).toEqual([
       "src/actions/outbox.ts", // at send time
       "src/booking/desk.ts", // opens a business's platform credentials at the moment of a request
       "src/events/router.ts", // to remove her details from a call report before it is stored
+      "src/pictures/blobs.ts", // opens a kept picture's bytes on their way out of the blob store, so the store itself holds only ciphertext
       "src/secrets/vault.ts", // where it is defined
     ]);
   });

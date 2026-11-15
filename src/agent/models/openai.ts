@@ -10,12 +10,26 @@ export interface OpenAIModelOptions {
    * well as what the model writes. Left out, the API's own limit applies.
    */
   maxOutputTokens?: number;
+  /**
+   * How closely the model looks at a picture: OpenAI's `detail` on an image part. Left
+   * out, "high". Their own default, "auto", sends a large photo at full size, which costs
+   * several times as many tokens.
+   */
+  pictureDetail?: PictureDetail;
   /** What requests are sent with. Tests pass their own, so nothing reaches the network. */
   fetch?: typeof fetch;
 }
 
+/** The values OpenAI's reference lists for an image part's `detail`. */
+export type PictureDetail = "low" | "high" | "auto" | "original";
+
+type ContentPart =
+  | { type: "input_text"; text: string }
+  | { type: "input_image"; image_url: string; detail: PictureDetail };
+
 type InputItem =
   | { role: "user" | "assistant"; content: string }
+  | { role: "user"; content: ContentPart[] }
   | { type: "function_call"; call_id: string; name: string; arguments: string }
   | { type: "function_call_output"; call_id: string; output: string };
 
@@ -45,6 +59,15 @@ const KNOWN_STATUSES = ["completed", "failed", "in_progress", "cancelled", "queu
  *
  * The effort and output cap parameters (`reasoning.effort`, `max_output_tokens`) and the
  * `incomplete` status follow OpenAI's reference as read on 2026-11-14.
+ *
+ * SENDING A PICTURE HAS NEVER BEEN RUN AGAINST THE LIVE API. A user message with pictures
+ * is sent as a list of parts (`input_text`, and `input_image` with a base64 data address
+ * and a `detail`), as OpenAI's vision guide and Responses reference described it on
+ * 2026-11-15. Not on the pages that were read: how `gpt-6.1-sol` and `gpt-6.1-terra`
+ * count a picture's tokens (the guide's table has no row for either), and so what a
+ * picture costs. Whether both accept `detail: "original"` is not known either. Read
+ * `usage` on the first real call. A user message without pictures is sent exactly as it
+ * was on the day of the live run.
  */
 export class OpenAIModel implements ModelClient {
   private readonly baseUrl: string;
@@ -99,7 +122,9 @@ export class OpenAIModel implements ModelClient {
       body: JSON.stringify({
         model: request.model,
         instructions: request.system,
-        input: request.messages.flatMap(toInputItems),
+        input: request.messages.flatMap((message) =>
+          toInputItems(message, request.pictures, this.options.pictureDetail ?? "high"),
+        ),
         tools: request.tools.map((tool) => ({
           type: "function",
           name: tool.name,
@@ -276,9 +301,51 @@ function count(value: unknown): number {
   return value;
 }
 
-function toInputItems(message: ModelMessage): InputItem[] {
+/**
+ * A user message that names pictures, as a list of parts: her words, then each picture
+ * after a line that gives its id, so that the model can name the picture in a tool call.
+ * A picture whose bytes are not at hand is a line of text that says so.
+ */
+function withPictures(
+  content: string,
+  ids: readonly string[],
+  pictures: ModelRequest["pictures"],
+  detail: PictureDetail,
+): ContentPart[] {
+  const parts: ContentPart[] = [{ type: "input_text", text: content }];
+  for (const id of ids) {
+    const picture = pictures?.get(id);
+    if (!picture) {
+      parts.push({ type: "input_text", text: `[picture ${id}: no longer kept]` });
+      continue;
+    }
+    parts.push({ type: "input_text", text: `[picture ${id}]` });
+    parts.push({
+      type: "input_image",
+      image_url: `data:${picture.mediaType};base64,${Buffer.from(picture.bytes).toString("base64")}`,
+      detail,
+    });
+  }
+  return parts;
+}
+
+function toInputItems(
+  message: ModelMessage,
+  pictures: ModelRequest["pictures"],
+  detail: PictureDetail,
+): InputItem[] {
   switch (message.role) {
     case "user":
+      // Without pictures the message goes exactly as it always has: a plain string.
+      if (message.pictures && message.pictures.length > 0) {
+        return [
+          {
+            role: "user",
+            content: withPictures(message.content, message.pictures, pictures, detail),
+          },
+        ];
+      }
+      return [{ role: "user", content: message.content }];
     case "assistant":
       return [{ role: message.role, content: message.content }];
     case "assistant_tool_calls":

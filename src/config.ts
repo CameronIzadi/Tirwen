@@ -120,9 +120,54 @@ const Env = z.object({
    * terms question at the top of src/places/google.ts has been answered.
    */
   GOOGLE_PLACES_API_KEY: headerSafeKey().optional(),
+  /**
+   * Folder for the pictures she sends, sealed. Left unset, they are kept in memory outside
+   * production, and not kept at all in production unless R2 is set. See docs/pictures.md.
+   */
+  PICTURES_DIR: z.string().min(1).optional(),
+  /** How many days a picture is kept from its arrival. */
+  PICTURE_KEEP_DAYS: z.coerce.number().int().min(1).max(90).default(7),
+  /** The most bytes one attachment may have. Linq's own limit on a file is 100 MB. */
+  PICTURE_MAX_BYTES: z.coerce.number().int().min(1000).max(100_000_000).default(15_000_000),
+  /** The most pictures taken from one text. The rest are counted as not kept. */
+  PICTURES_PER_TEXT_MAX: z.coerce.number().int().min(0).max(20).default(6),
+  /** The most of her recent pictures the model is shown in one run. */
+  PICTURES_SHOWN_MAX: z.coerce.number().int().min(0).max(20).default(8),
+  /** How many hours back a picture of hers is still shown to the model. */
+  PICTURES_SHOWN_HOURS: z.coerce.number().int().min(1).max(2160).default(48),
+  /** How closely the model looks at a picture: OpenAI's `detail`. */
+  MODEL_PICTURE_DETAIL: z.enum(["low", "high", "auto", "original"]).default("high"),
+  /** Whether Linq is asked to delete its own copy of a picture once Metis has kept it. */
+  LINQ_FORGET_MEDIA: z
+    .enum(["true", "false"])
+    .default("true")
+    .transform((value) => value === "true"),
+  /** Cloudflare R2, for the pictures. Set all four or none. Never run: see src/pictures/blobs-r2.ts. */
+  R2_ACCOUNT_ID: z
+    .string()
+    .regex(/^[A-Za-z0-9]{1,64}$/)
+    .optional(),
+  R2_ACCESS_KEY_ID: headerSafeKey().optional(),
+  R2_SECRET_ACCESS_KEY: headerSafeKey().optional(),
+  /** The bucket's name: lower-case letters, digits and hyphens, as Cloudflare allows. */
+  R2_BUCKET: z
+    .string()
+    .regex(/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/)
+    .optional(),
+  /** Where the bucket is reached, for one in a jurisdiction. Signed requests go here, so it must be https. */
+  R2_ENDPOINT: z
+    .string()
+    .refine((value) => value.startsWith("https://") && URL.canParse(value))
+    .optional(),
 });
 
 const LINQ_TOGETHER = ["LINQ_API_KEY", "LINQ_WEBHOOK_SECRET", "LINQ_FROM_NUMBER"] as const;
+const R2_TOGETHER = [
+  "R2_ACCOUNT_ID",
+  "R2_ACCESS_KEY_ID",
+  "R2_SECRET_ACCESS_KEY",
+  "R2_BUCKET",
+] as const;
 
 export type Config = z.infer<typeof Env>;
 
@@ -254,6 +299,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     throw new SettingsError(
       `Linq needs all of its settings together. Missing: ${linqMissing.join(", ")}`,
     );
+  }
+  const r2Missing = R2_TOGETHER.filter((name) => !config[name]);
+  if (r2Missing.length > 0 && r2Missing.length < R2_TOGETHER.length) {
+    // Half a store would be found out only when her first photo could not be kept.
+    throw new SettingsError(
+      `Cloudflare R2 needs all of its settings together. Missing: ${r2Missing.join(", ")}`,
+    );
+  }
+  if (config.R2_ENDPOINT && r2Missing.length > 0) {
+    throw new SettingsError("R2_ENDPOINT is set without the other R2 settings");
   }
   if (config.LINQ_WEBHOOK_SECRET) {
     // Found at start. Otherwise every webhook would be turned away later, and Linq does

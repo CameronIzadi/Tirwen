@@ -1100,6 +1100,7 @@ describe("tools offered by kind of run", () => {
       "cancel_booking",
       "change_own_entry",
       "create_task",
+      "delete_my_pictures",
       "find_open_times",
       "find_places",
       "her_bookings",

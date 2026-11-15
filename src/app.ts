@@ -10,13 +10,18 @@ import { Directory } from "./booking/directory.js";
 import { FakeBooking } from "./booking/fake.js";
 import type { BookingAdapters } from "./booking/types.js";
 import { FakeMessaging, FakeVoice } from "./channels/fake.js";
-import { LinqMessaging } from "./channels/linq.js";
+import { LINQ_MEDIA_HOSTS, LinqMessaging } from "./channels/linq.js";
 import type { Adapters } from "./channels/types.js";
 import { type Config, SettingsError } from "./config.js";
 import { type Clock, systemClock } from "./core/clock.js";
 import { createDatabase, type Database, type Db } from "./db/client.js";
 import { Router } from "./events/router.js";
 import { createHttpApp } from "./http/app.js";
+import { DiskBlobs, MemoryBlobs, SealedBlobs } from "./pictures/blobs.js";
+import { R2Blobs } from "./pictures/blobs-r2.js";
+import { PictureIntake } from "./pictures/intake.js";
+import { PictureKeeper } from "./pictures/keeper.js";
+import type { BlobStore } from "./pictures/types.js";
 import { PlaceDesk } from "./places/desk.js";
 import { FakePlaces } from "./places/fake.js";
 import { GooglePlaces } from "./places/google.js";
@@ -48,6 +53,10 @@ export interface Overrides {
   inlineQueueMode?: "immediate" | "manual";
   /** What the Linq adapter and the OpenAI client send their requests with. Tests pass their own, so nothing reaches the network. */
   fetch?: typeof fetch;
+  /** Where pictures are kept, in place of the store the settings name. It is still sealed with the vault. */
+  blobs?: BlobStore;
+  /** Builds the picture intake although Linq is not connected. For tests. */
+  pictureIntake?: boolean;
 }
 
 export interface Metis {
@@ -69,6 +78,12 @@ export interface Metis {
   inlineQueue: InlineQueue | undefined;
   /** The stand-in providers, when no real ones are connected. */
   fakes: { messaging: FakeMessaging; voice: FakeVoice } | undefined;
+  /** Keeps her pictures. Undefined where there is nowhere to keep them. */
+  pictures: PictureKeeper | undefined;
+  /** The sealed store her pictures are kept in. Undefined where there is none. */
+  blobs: BlobStore | undefined;
+  /** Takes the photos of an incoming text. Undefined unless Linq is connected or a test asked. */
+  pictureIntake: PictureIntake | undefined;
   /**
    * Recovers what a crash left half done: actions stuck mid-send, actions approved but
    * never sent, and events that never finished. Safe to run at any time, and often.
@@ -77,6 +92,8 @@ export interface Metis {
    */
   housekeeping(): Promise<{
     timers: { planned: number; polled: number; raised: number };
+    /** Blobs removed by age: incoming ones no run claimed, and kept ones a day past their time. */
+    pictures: { incoming: number; kept: number };
     stuck: number;
     released: number;
     requeued: number;
@@ -147,6 +164,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
           apiKey: config.OPENAI_API_KEY,
           baseUrl: config.OPENAI_BASE_URL,
           maxOutputTokens: config.MODEL_MAX_OUTPUT_TOKENS,
+          pictureDetail: config.MODEL_PICTURE_DETAIL,
           ...(overrides.fetch ? { fetch: overrides.fetch } : {}),
         })
       : new DemoModel());
@@ -191,6 +209,58 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
       : { readTimeoutMs: overrides.placeReadTimeoutMs }),
   });
 
+  // Where her pictures are kept (docs/pictures.md). R2 when its settings are given, else a
+  // folder when one is named, else memory outside production. Production with neither
+  // keeps no pictures: a text's attachments are then counted as not kept. Whatever the
+  // store, it only ever sees bytes sealed with the vault's key.
+  // loadConfig lets the four R2 settings through only together.
+  const rawBlobs: BlobStore | undefined =
+    overrides.blobs ??
+    (config.R2_ACCOUNT_ID &&
+    config.R2_ACCESS_KEY_ID &&
+    config.R2_SECRET_ACCESS_KEY &&
+    config.R2_BUCKET
+      ? new R2Blobs({
+          accountId: config.R2_ACCOUNT_ID,
+          accessKeyId: config.R2_ACCESS_KEY_ID,
+          secretAccessKey: config.R2_SECRET_ACCESS_KEY,
+          bucket: config.R2_BUCKET,
+          ...(config.R2_ENDPOINT ? { endpoint: config.R2_ENDPOINT } : {}),
+          ...(overrides.fetch ? { fetch: overrides.fetch } : {}),
+        })
+      : config.PICTURES_DIR
+        ? new DiskBlobs({ dir: config.PICTURES_DIR })
+        : config.METIS_ENV === "production"
+          ? undefined
+          : new MemoryBlobs(() => clock.now()));
+  const blobs = rawBlobs ? new SealedBlobs(rawBlobs, vault) : undefined;
+  // Asks the texting provider to delete its own copy of a picture, where it keeps one.
+  const messaging = adapters.messaging;
+  const forgetMedia =
+    config.LINQ_FORGET_MEDIA && messaging.forgetMedia
+      ? (ref: string) => messaging.forgetMedia?.(ref) ?? Promise.resolve()
+      : undefined;
+  const pictures = blobs
+    ? new PictureKeeper({
+        blobs,
+        clock,
+        keepDays: config.PICTURE_KEEP_DAYS,
+        forget: forgetMedia,
+      })
+    : undefined;
+  // The intake fetches from Linq's own host, so it exists only where Linq delivers.
+  const pictureIntake =
+    blobs && (linq || overrides.pictureIntake)
+      ? new PictureIntake({
+          blobs,
+          hosts: LINQ_MEDIA_HOSTS,
+          maxBytes: config.PICTURE_MAX_BYTES,
+          maxPerText: config.PICTURES_PER_TEXT_MAX,
+          forget: forgetMedia,
+          ...(overrides.fetch ? { fetch: overrides.fetch } : {}),
+        })
+      : undefined;
+
   const outbox = new Outbox({ db, adapters, booking, vault, clock });
   const approvals = new Approvals({
     db,
@@ -211,6 +281,8 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     places,
     timers: new TimerHandlers({ outbox, clock, more: watchHandlers({ outbox, clock, booking }) }),
     timerSettings,
+    pictures,
+    picturesShown: { max: config.PICTURES_SHOWN_MAX, hours: config.PICTURES_SHOWN_HOURS },
     clock,
   });
 
@@ -228,9 +300,27 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
       return router.ingest(event);
     },
   });
+  // Blobs go by age alone: an incoming picture that no run claimed within the hour, and a
+  // kept one a day past its time, whose row a run of hers has not yet marked. A store
+  // that cannot be swept now is tried again at the next pass.
+  const sweepPictures = async () => {
+    const ago = (ms: number) => new Date(clock.now().getTime() - ms);
+    const swept = { incoming: 0, kept: 0 };
+    if (!blobs) {
+      return swept;
+    }
+    try {
+      swept.incoming = await blobs.sweep("incoming", ago(3_600_000));
+      swept.kept = await blobs.sweep("kept", ago((config.PICTURE_KEEP_DAYS + 1) * 86_400_000));
+    } catch {
+      console.warn("pictures: the blob store could not be swept in this pass");
+    }
+    return swept;
+  };
   const housekeeping = async () => ({
     // First, so that a text a timer wrote down in this pass is seen by the sweeps below.
     timers: await timerSweep.run(),
+    pictures: await sweepPictures(),
     stuck: await outbox.sweepStuck(),
     released: await outbox.sweepApproved(),
     requeued: router ? await router.requeueStale() : 0,
@@ -277,6 +367,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     devViewer: config.METIS_ENV === "development" ? { db } : undefined,
     linq: linq ? { webhookSecret: linq.webhookSecret, ourNumber: linq.fromNumber } : undefined,
     onDeliveryFailed: (providerRef) => outbox.markUndelivered("linq", providerRef),
+    pictures: pictureIntake,
     now: () => clock.now(),
     inngestHandler,
   });
@@ -295,6 +386,9 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     fakePlaces,
     inlineQueue,
     fakes,
+    pictures,
+    blobs,
+    pictureIntake,
     housekeeping,
     timerSweep,
     migrate: () => database.migrate(),
