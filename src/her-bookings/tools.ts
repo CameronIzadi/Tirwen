@@ -191,7 +191,7 @@ export function herBookingTools(
   const herBookings = tool({
     name: "her_bookings",
     description:
-      "Read what she has coming up: bookings Metis made, things she booked herself and told you about, and bookings made by phone as the business reported them. Set send_to_her to true when she asks what she has coming up: code then texts her the list in its own words, and you must not repeat it.",
+      "Read what she has coming up: bookings Tirwen made, things she booked herself and told you about, and bookings made by phone as the business reported them. Set send_to_her to true when she asks what she has coming up: code then texts her the list in its own words, and you must not repeat it.",
     // Strict: the model asks for the list. It cannot hand over words for it.
     args: z.strictObject({ send_to_her: z.boolean() }),
     trust: kit.ANY_RUN,
@@ -490,7 +490,7 @@ export function herBookingTools(
   const cancelBooking = tool({
     name: "cancel_booking",
     description:
-      "Cancel one of the bookings Metis made straight into a business's calendar, when she asks in her own message. Give its appointment_id from her_appointments, and nothing else. Code checks her words against it, or asks her to approve on a page, and tells her the result itself. It cannot cancel a booking made by phone or something she booked herself. To move a booking to another time, do not use this: use find_open_times with moving_appointment_id.",
+      "Cancel one of the bookings Tirwen made straight into a business's calendar, when she asks in her own message. Give its appointment_id from her_appointments, and nothing else. Code checks her words against it, or asks her to approve on a page, and tells her the result itself. It cannot cancel a booking made by phone or something she booked herself. To move a booking to another time, do not use this: use find_open_times with moving_appointment_id.",
     // Strict: the model names one stored booking. It cannot describe a cancellation.
     args: z.strictObject({ appointment_id: z.uuid() }),
     trust: kit.HER_WORDS_ONLY,

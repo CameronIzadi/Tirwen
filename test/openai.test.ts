@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ModelRequest } from "../src/agent/model.js";
 import { OpenAIModel } from "../src/agent/models/openai.js";
-import { createMetis, type Metis } from "../src/app.js";
+import { createTirwen, type Tirwen } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { ManualClock } from "../src/core/clock.js";
 import type { Database } from "../src/db/client.js";
@@ -78,7 +78,7 @@ function toolBody(name: string, args: Json): Json {
 
 const request: ModelRequest = {
   model: "gpt-6.1-sol",
-  system: "You are Metis.",
+  system: "You are Tirwen.",
   messages: [{ role: "user", content: "hello" }],
   tools: [{ name: "reply_to_customer", description: "Text her.", parameters: { type: "object" } }],
 };
@@ -103,7 +103,7 @@ describe("the OpenAI client", () => {
     });
     expect(sent[0]?.json).toEqual({
       model: "gpt-6.1-sol",
-      instructions: "You are Metis.",
+      instructions: "You are Tirwen.",
       input: [{ role: "user", content: "hello" }],
       tools: [
         {
@@ -332,16 +332,16 @@ function bookingAnswers(sent: Sent): Json {
   return textBody("Done.");
 }
 
-function appOn(fetchFn: typeof fetch, settings: Record<string, string> = {}): Metis {
+function appOn(fetchFn: typeof fetch, settings: Record<string, string> = {}): Tirwen {
   const config = loadConfig({
     TIRWEN_ENV: "test",
-    PUBLIC_BASE_URL: "https://metis.test",
+    PUBLIC_BASE_URL: "https://tirwen.test",
     SIGNUP_REQUIRED: "off",
     OPENAI_API_KEY: DUMMY_KEY,
     ...settings,
   } as NodeJS.ProcessEnv);
   // No model is passed, so the app builds the real OpenAI client on the test's fetch.
-  return createMetis(config, {
+  return createTirwen(config, {
     database,
     clock: new ManualClock(),
     vault: Vault.ephemeral(),
@@ -350,9 +350,9 @@ function appOn(fetchFn: typeof fetch, settings: Record<string, string> = {}): Me
 }
 
 let textCounter = 0;
-function text(metis: Metis, from: string, body: string) {
+function text(tirwen: Tirwen, from: string, body: string) {
   textCounter += 1;
-  return metis.router.ingestExternal({
+  return tirwen.router.ingestExternal({
     type: "message.received",
     source: "openai-test",
     externalId: `text-${textCounter}`,
@@ -363,14 +363,14 @@ function text(metis: Metis, from: string, body: string) {
 }
 
 /** Her text, the call it leads to, and that call's report: a run she started and a run a business's words started. */
-async function bookAndReport(metis: Metis): Promise<void> {
-  await text(metis, newPhone(), ASK);
-  const voice = metis.fakes?.voice;
+async function bookAndReport(tirwen: Tirwen): Promise<void> {
+  await text(tirwen, newPhone(), ASK);
+  const voice = tirwen.fakes?.voice;
   const callId = voice?.calls.at(-1)?.brief.callId;
   if (!callId) {
     throw new Error("the booking did not place a call");
   }
-  await metis.router.ingestExternal({
+  await tirwen.router.ingestExternal({
     type: "call.ended",
     source: "openai-test",
     externalId: `ended-${callId}`,
@@ -386,8 +386,8 @@ function isReport(sent: Sent): boolean {
 describe("effort and cap through the whole app", () => {
   it("sends each request to the model for its work, with the default effort and the cap", async () => {
     const { fn, sent } = fakeFetch(bookingAnswers);
-    const metis = appOn(fn);
-    await bookAndReport(metis);
+    const tirwen = appOn(fn);
+    await bookAndReport(tirwen);
 
     const hers = sent.filter((one) => !isReport(one));
     const report = sent.filter(isReport);
@@ -401,7 +401,7 @@ describe("effort and cap through the whole app", () => {
       "gpt-6.1-sol",
     ]);
     expect(hers[2]?.json.input).toEqual(hers[1]?.json.input);
-    expect(metis.fakes?.voice.calls).toHaveLength(1);
+    expect(tirwen.fakes?.voice.calls).toHaveLength(1);
     expect(report.length).toBeGreaterThanOrEqual(1);
     for (const one of report) {
       expect(one.json.model).toBe("gpt-6.1-sol");
@@ -415,7 +415,7 @@ describe("effort and cap through the whole app", () => {
       expect(one.json.store).toBe(false);
       expect("temperature" in one.json).toBe(false);
     }
-    expect(metis.fakes?.messaging.bodies()).toEqual([
+    expect(tirwen.fakes?.messaging.bodies()).toEqual([
       "On it. Calling Halo Nails now.",
       "Booked. Thursday at 5:30 with Kim.",
     ]);
@@ -423,7 +423,7 @@ describe("effort and cap through the whole app", () => {
 
   it("carries settings that are not the defaults to the request", async () => {
     const { fn, sent } = fakeFetch(bookingAnswers);
-    const metis = appOn(fn, {
+    const tirwen = appOn(fn, {
       MODEL_TALK_EFFORT: "none",
       MODEL_ACT_EFFORT: "high",
       MODEL_OUTSIDE: "gpt-6.1-terra",
@@ -431,7 +431,7 @@ describe("effort and cap through the whole app", () => {
       MODEL_MAX_OUTPUT_TOKENS: "1234",
       OPENAI_BASE_URL: "https://openai.test/v1",
     });
-    await bookAndReport(metis);
+    await bookAndReport(tirwen);
 
     const hers = sent.filter((one) => !isReport(one));
     const report = sent.filter(isReport);
@@ -459,11 +459,11 @@ describe("effort and cap through the whole app", () => {
       status: "incomplete",
       incomplete_details: { reason: "max_output_tokens" },
     }));
-    const metis = appOn(fn);
+    const tirwen = appOn(fn);
     // The in-process queue hands the run's error back to whoever delivered the text.
-    await text(metis, newPhone(), "hi").catch(() => undefined);
+    await text(tirwen, newPhone(), "hi").catch(() => undefined);
     expect(sent.length).toBeGreaterThanOrEqual(1);
-    expect(metis.fakes?.messaging.bodies() ?? []).not.toContain("This must not be sent.");
+    expect(tirwen.fakes?.messaging.bodies() ?? []).not.toContain("This must not be sent.");
   });
 });
 
@@ -508,18 +508,18 @@ async function whatItSays(work: Promise<unknown>): Promise<{ said: string; error
 }
 
 /** The stored state of an event and everything the queue kept about its failure. */
-async function afterText(metis: Metis, body = "hi") {
-  const result = await text(metis, newPhone(), body);
+async function afterText(tirwen: Tirwen, body = "hi") {
+  const result = await text(tirwen, newPhone(), body);
   if (result.status !== "accepted") {
     throw new Error("the text was not accepted");
   }
-  const [row] = await systemRun(metis.db, (tx) =>
+  const [row] = await systemRun(tirwen.db, (tx) =>
     tx
       .select({ status: events.status, error: events.error })
       .from(events)
       .where(eq(events.id, result.eventId)),
   );
-  const failures = (metis.inlineQueue?.failures ?? []).map(({ error }) =>
+  const failures = (tirwen.inlineQueue?.failures ?? []).map(({ error }) =>
     error instanceof Error ? `${error.message}\n${error.stack}\n${String(error.cause)}` : "",
   );
   return { status: row?.status, error: row?.error ?? "", failures: failures.join("\n") };
@@ -582,10 +582,10 @@ describe("a response that is not a completed one", () => {
 
   it("sends her nothing through the whole app and leaves the event failed", async () => {
     const { fn, sent } = fakeFetch(() => FAILED_WITH_TOOL_CALL);
-    const metis = appOn(fn);
-    const after = await afterText(metis);
+    const tirwen = appOn(fn);
+    const after = await afterText(tirwen);
     expect(sent).toHaveLength(1);
-    expect(metis.fakes?.messaging.bodies()).toEqual([]);
+    expect(tirwen.fakes?.messaging.bodies()).toEqual([]);
     expect(after.status).toBe("failed");
     expect(after.error).toContain("not a completed one (status: failed)");
     expect(after.error + after.failures).not.toContain("PRIVATE42");
@@ -658,31 +658,31 @@ describe("errors from the transport and the parser", () => {
     const { fn, tried } = headerCheckingFetch();
     const config = loadConfig({
       TIRWEN_ENV: "test",
-      PUBLIC_BASE_URL: "https://metis.test",
+      PUBLIC_BASE_URL: "https://tirwen.test",
       SIGNUP_REQUIRED: "off",
     } as NodeJS.ProcessEnv);
     // Set past loadConfig, which may refuse such a key at start. The client must hold alone.
-    const metis = createMetis(
+    const tirwen = createTirwen(
       { ...config, OPENAI_API_KEY: KEY_WITH_BREAK },
       { database, clock: new ManualClock(), vault: Vault.ephemeral(), fetch: fn },
     );
-    const after = await afterText(metis);
+    const after = await afterText(tirwen);
     expect(tried()).toBe(1);
     expect(after.status).toBe("failed");
     expect(after.error).toContain("the model request could not be completed");
     expect(after.error + after.failures).not.toContain(KEY_PART);
-    expect(metis.fakes?.messaging.bodies()).toEqual([]);
+    expect(tirwen.fakes?.messaging.bodies()).toEqual([]);
   });
 
   it("keeps an unreadable body out of the stored event through the whole app", async () => {
     const { fn, tried } = rawFetch("PRIVATE42");
-    const metis = appOn(fn);
-    const after = await afterText(metis);
+    const tirwen = appOn(fn);
+    const after = await afterText(tirwen);
     expect(tried()).toBe(1);
     expect(after.status).toBe("failed");
     expect(after.error).toContain("the model's answer was not JSON");
     expect(after.error + after.failures).not.toContain("PRIVATE42");
-    expect(metis.fakes?.messaging.bodies()).toEqual([]);
+    expect(tirwen.fakes?.messaging.bodies()).toEqual([]);
   });
 });
 
@@ -788,10 +788,10 @@ describe("the items of a completed response", () => {
       const { fn, sent } = fakeFetch(() =>
         completed([call({ status, arguments: '{"text":"from incomplete call"}' })]),
       );
-      const metis = appOn(fn);
-      const after = await afterText(metis);
+      const tirwen = appOn(fn);
+      const after = await afterText(tirwen);
       expect(sent).toHaveLength(1);
-      expect(metis.fakes?.messaging.bodies()).toEqual([]);
+      expect(tirwen.fakes?.messaging.bodies()).toEqual([]);
       expect(after.status).toBe("failed");
       expect(after.error).toContain(ITEM_ERROR);
     }
@@ -870,17 +870,17 @@ describe("the token counts of a completed response", () => {
     }) as typeof fetch;
     const config = loadConfig({
       TIRWEN_ENV: "test",
-      PUBLIC_BASE_URL: "https://metis.test",
+      PUBLIC_BASE_URL: "https://tirwen.test",
       SIGNUP_REQUIRED: "off",
       OPENAI_API_KEY: KEY_PART,
     } as NodeJS.ProcessEnv);
-    const metis = createMetis(config, {
+    const tirwen = createTirwen(config, {
       database,
       clock: new ManualClock(),
       vault: Vault.ephemeral(),
       fetch: fn,
     });
-    const after = await afterText(metis);
+    const after = await afterText(tirwen);
     expect(after.status).toBe("failed");
     expect(after.error).toBe(USAGE_ERROR);
     expect(after.error + after.failures).not.toContain("DUMMY-SECRET");
@@ -1000,10 +1000,10 @@ describe("names, ids and roles in a completed response", () => {
         turn += 1;
         return turn === 1 ? completed(output) : completed([]);
       });
-      const metis = appOn(fn);
-      const after = await afterText(metis);
+      const tirwen = appOn(fn);
+      const after = await afterText(tirwen);
       expect(turn).toBe(1);
-      expect(metis.fakes?.messaging.bodies()).toEqual([]);
+      expect(tirwen.fakes?.messaging.bodies()).toEqual([]);
       expect(after.status).toBe("failed");
       expect(after.error).toBe(ITEM_ERROR);
       expect(after.error + after.failures).not.toContain("PLACEHOLDER-KEY");

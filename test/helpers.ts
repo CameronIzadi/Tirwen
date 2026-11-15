@@ -4,7 +4,7 @@ import postgres from "postgres";
 import type { ModelRequest, ModelResponse } from "../src/agent/model.js";
 import { type Script, ScriptedModel } from "../src/agent/models/scripted.js";
 import { decideCall, type Grant } from "../src/agent/policy.js";
-import { createMetis, type Metis } from "../src/app.js";
+import { createTirwen, type Tirwen } from "../src/app.js";
 import type { BookingAdapters } from "../src/booking/types.js";
 import type { FakeMessaging, FakeVoice } from "../src/channels/fake.js";
 import { loadConfig } from "../src/config.js";
@@ -90,7 +90,7 @@ export function testDatabaseUrl(serverUrl: string, name: string): string {
 }
 
 async function freshServerDatabase(serverUrl: string): Promise<Database> {
-  const name = `metis_test_${randomUUID().replaceAll("-", "")}`;
+  const name = `tirwen_test_${randomUUID().replaceAll("-", "")}`;
   const url = testDatabaseUrl(serverUrl, name);
   // One connection, because a session lock belongs to the connection that took it.
   const admin = postgres(serverUrl, { max: 1, onnotice: () => {} });
@@ -146,7 +146,7 @@ export function newPhone(): string {
 }
 
 export interface Harness {
-  metis: Metis;
+  tirwen: Tirwen;
   clock: ManualClock;
   model: ScriptedModel;
   messaging: FakeMessaging;
@@ -174,19 +174,19 @@ export function harness(
   options: {
     script?: Script;
     queueMode?: "immediate" | "manual";
-    /** Booking platforms to wire in, in place of the one stand-in. `metis.fakeBooking` is then undefined. */
+    /** Booking platforms to wire in, in place of the one stand-in. `tirwen.fakeBooking` is then undefined. */
     bookingAdapters?: BookingAdapters;
     /** How long a booking platform may take to say what is open. */
     bookingReadTimeoutMs?: number;
-    /** Place-search providers to wire in, in place of the one stand-in. `metis.fakePlaces` is then undefined. */
+    /** Place-search providers to wire in, in place of the one stand-in. `tirwen.fakePlaces` is then undefined. */
     placeProviders?: readonly PlaceProvider[];
     /** How long a place search may take. */
     placeReadTimeoutMs?: number;
-    /** Product catalogues to wire in, in place of the one stand-in. `metis.fakeCatalogue` is then undefined. */
+    /** Product catalogues to wire in, in place of the one stand-in. `tirwen.fakeCatalogue` is then undefined. */
     productProviders?: readonly ProductProvider[];
     /** Settings on top of the harness's own. The same as `settings`, and applied after it. */
     env?: Record<string, string>;
-    /** "manual" holds the making of pictures until the test calls metis.pictureWork.drain(). */
+    /** "manual" holds the making of pictures until the test calls tirwen.pictureWork.drain(). */
     pictureWorkMode?: "immediate" | "manual";
     /** Settings on top of the harness's own, such as different models for talking and acting. */
     settings?: Record<string, string>;
@@ -205,7 +205,7 @@ export function harness(
   const model = new ScriptedModel(options.script ?? []);
   const config = loadConfig({
     TIRWEN_ENV: "test",
-    PUBLIC_BASE_URL: "https://metis.test",
+    PUBLIC_BASE_URL: "https://tirwen.test",
     // Nearly every test makes its customer by texting. The rule that turns away a number
     // that has not signed up is switched on by the tests that are about it.
     SIGNUP_REQUIRED: options.signUpRequired ? "on" : "off",
@@ -217,7 +217,7 @@ export function harness(
     ...options.settings,
     ...options.env,
   } as NodeJS.ProcessEnv);
-  const metis = createMetis(config, {
+  const tirwen = createTirwen(config, {
     ...(options.pictureWorkMode ? { pictureWorkMode: options.pictureWorkMode } : {}),
     database,
     model,
@@ -235,19 +235,19 @@ export function harness(
       : { placeReadTimeoutMs: options.placeReadTimeoutMs }),
     ...(options.productProviders ? { productProviders: options.productProviders } : {}),
   });
-  if (!metis.fakes) {
+  if (!tirwen.fakes) {
     throw new Error("the test harness expects the stand-in providers");
   }
-  const { messaging, voice } = metis.fakes;
+  const { messaging, voice } = tirwen.fakes;
   return {
-    metis,
+    tirwen,
     clock,
     model,
     messaging,
     voice,
     text(from, body, textOptions = {}) {
       textCounter += 1;
-      return metis.router.ingestExternal({
+      return tirwen.router.ingestExternal({
         type: "message.received",
         source: "test",
         externalId: textOptions.externalId ?? `text-${textCounter}`,
@@ -258,7 +258,7 @@ export function harness(
       });
     },
     async scopeFor(phone) {
-      const [identity] = await systemRun(metis.db, (tx) =>
+      const [identity] = await systemRun(tirwen.db, (tx) =>
         tx
           .select({ customerId: customerIdentities.customerId })
           .from(customerIdentities)
@@ -268,7 +268,7 @@ export function harness(
       if (!identity) {
         throw new Error(`no customer has the phone number ${phone}`);
       }
-      return customerScope(metis.db, identity.customerId);
+      return customerScope(tirwen.db, identity.customerId);
     },
     async addNamedSalon(scope, name = "Halo Nails") {
       const [salon] = await scope.run((tx) =>
@@ -298,7 +298,7 @@ export function harness(
       throw new Error("no text with an approval link was sent");
     },
     async eventStatus(eventId) {
-      const [row] = await systemRun(metis.db, (tx) =>
+      const [row] = await systemRun(tirwen.db, (tx) =>
         tx.select({ status: events.status }).from(events).where(eq(events.id, eventId)),
       );
       return row?.status;

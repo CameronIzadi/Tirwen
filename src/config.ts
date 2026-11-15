@@ -52,7 +52,7 @@ const RETIRED_MODEL_SETTINGS: Readonly<Record<string, string>> = {
 };
 
 /**
- * The names two settings had before 2026-11-15, when the product was called Metis. These
+ * The names two settings had before 2026-11-15, when the product was called Tirwen. These
  * two old names are fixed values kept so that they can be refused: a server started with
  * an old settings file would otherwise ignore both in silence, run as "development" and
  * seal everything with a fresh vault key that is gone at the next restart.
@@ -102,7 +102,7 @@ const Env = z.object({
     .regex(/^[a-z][a-z0-9-]{0,63}$/)
     .optional(),
   /**
-   * Whether Metis talks only with people who have signed up on its website. On unless it
+   * Whether Tirwen talks only with people who have signed up on its website. On unless it
    * is set to "off", and production refuses to start with it off. With it off, a first
    * text from any number makes a customer, as it did before the website existed: that is
    * for development and for tests.
@@ -217,7 +217,7 @@ const Env = z.object({
   PICTURES_SHOWN_HOURS: z.coerce.number().int().min(1).max(2160).default(48),
   /** How closely the model looks at a picture: OpenAI's `detail`. */
   MODEL_PICTURE_DETAIL: z.enum(["low", "high", "auto", "original"]).default("high"),
-  /** Whether Linq is asked to delete its own copy of a picture once Metis has kept it. */
+  /** Whether Linq is asked to delete its own copy of a picture once Tirwen has kept it. */
   LINQ_FORGET_MEDIA: z
     .enum(["true", "false"])
     .default("true")

@@ -195,7 +195,7 @@ export class OpenAIImageMaker implements ImageMaker {
       n: 1,
       size: request.size,
       quality: request.quality,
-      // A JPEG is what Metis keeps and what the texting provider takes.
+      // A JPEG is what Tirwen keeps and what the texting provider takes.
       output_format: "jpeg",
       // Written out so that a changed default at OpenAI cannot loosen the filter.
       moderation: "auto",

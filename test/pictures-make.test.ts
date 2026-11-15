@@ -1,4 +1,4 @@
-// Pictures Metis makes for her, end to end on the stand-ins (docs/pictures.md, "Making
+// Pictures Tirwen makes for her, end to end on the stand-ins (docs/pictures.md, "Making
 // pictures"): the tool that records the request, the background work that asks the maker
 // once for each picture, and the one text in fixed wording that carries what was made.
 // Nothing here reaches the network or a paid API.
@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { MessagePayload } from "../src/actions/payloads.js";
 import { call } from "../src/agent/models/scripted.js";
 import { executeTool, type ToolContext, toolsFor } from "../src/agent/tools.js";
-import { createMetis } from "../src/app.js";
+import { createTirwen } from "../src/app.js";
 import { loadConfig, SettingsError } from "../src/config.js";
 import type { Database } from "../src/db/client.js";
 import { setImprovementUse } from "../src/db/queries.js";
@@ -110,7 +110,7 @@ function week(s: Pick<Started, "her" | "clothes">, days: readonly string[] = DAY
 }
 
 /**
- * A customer who has had a reply from Metis and has sent four photos: three of clothes
+ * A customer who has had a reply from Tirwen and has sent four photos: three of clothes
  * and one of herself. The scripted model asks for pictures on the texts in `asks`, then
  * tells her they are on the way.
  */
@@ -141,7 +141,7 @@ async function start(
     ...(options.env ? { env: options.env } : {}),
     ...(options.manual ? { pictureWorkMode: "manual" as const } : {}),
   });
-  const maker = h.metis.fakeImageMaker;
+  const maker = h.tirwen.fakeImageMaker;
   if (!maker) {
     throw new Error("these tests expect the stand-in image maker");
   }
@@ -194,7 +194,7 @@ async function latestMakes(scope: Scope) {
 async function sheAsks(s: Started, body = DRESS): Promise<string> {
   s.h.clock.advanceMinutes(1);
   const eventId = accepted(await s.h.text(s.phone, body));
-  await s.h.metis.pictureWork.idle();
+  await s.h.tirwen.pictureWork.idle();
   return eventId;
 }
 
@@ -210,7 +210,7 @@ function lastText(s: Started) {
 /** Everything stored for her that words could be in, as one string. */
 async function everythingStored(s: Started): Promise<string> {
   const id = s.scope.customerId;
-  const rows = await systemRun(s.h.metis.db, async (tx) => ({
+  const rows = await systemRun(s.h.tirwen.db, async (tx) => ({
     actions: await tx.select().from(actions).where(eq(actions.customerId, id)),
     makes: await tx.select().from(pictureMakes).where(eq(pictureMakes.customerId, id)),
     steps: await tx.select().from(runSteps).where(eq(runSteps.customerId, id)),
@@ -229,7 +229,7 @@ describe("dress me for the week, on the stand-ins", () => {
     const before = s.h.messaging.sent.length;
     await sheAsks(s);
     expect(s.maker.attempts).toBe(0);
-    await s.h.metis.pictureWork.drain();
+    await s.h.tirwen.pictureWork.drain();
 
     // The model's own reply, and then the one text from code.
     const texts = s.h.messaging.sent.slice(before).map((entry) => entry.message);
@@ -369,7 +369,7 @@ describe("dress me for the week, on the stand-ins", () => {
     expect(during.pictures_being_made).toEqual([
       { pictures: 2, since: expect.stringMatching(/^2026-/) },
     ]);
-    await s.h.metis.pictureWork.drain();
+    await s.h.tirwen.pictureWork.drain();
 
     s.h.clock.advanceMinutes(1);
     await s.h.text(s.phone, "Thanks");
@@ -378,7 +378,7 @@ describe("dress me for the week, on the stand-ins", () => {
     const listed = after.her_pictures as { from: string; label?: string }[];
     expect(
       listed
-        .filter((picture) => picture.from === "metis")
+        .filter((picture) => picture.from === "tirwen")
         .map((picture) => picture.label)
         .sort(),
     ).toEqual(["Monday", "Tuesday"]);
@@ -409,8 +409,8 @@ describe("when a picture is not made", () => {
     const textsBefore = s.h.messaging.sent.length;
     for (let pass = 0; pass < 12; pass += 1) {
       s.h.clock.advanceMinutes(7);
-      await s.h.metis.housekeeping();
-      await s.h.metis.pictureWork.idle();
+      await s.h.tirwen.housekeeping();
+      await s.h.tirwen.pictureWork.idle();
     }
     expect(s.maker.attempts).toBe(2);
     expect(s.h.messaging.sent.length).toBe(textsBefore);
@@ -571,7 +571,7 @@ describe("when a picture is not made", () => {
     const now = s.h.clock.now();
     const madeId = "5b0f7a52-3d0e-4c53-9f0c-7d2f6c1a9e10";
     const madeBytes = (await new FakeImageMaker().make({} as MakeRequest, "x")).bytes;
-    await s.h.metis.blobs?.put("kept", madeId, madeBytes);
+    await s.h.tirwen.blobs?.put("kept", madeId, madeBytes);
     await s.scope.run(async (tx) => {
       await tx
         .update(actions)
@@ -603,9 +603,9 @@ describe("when a picture is not made", () => {
 
     const before = s.h.messaging.sent.length;
     s.h.clock.advanceMinutes(9);
-    expect((await s.h.metis.housekeeping()).stuck).toBe(0);
+    expect((await s.h.tirwen.housekeeping()).stuck).toBe(0);
     s.h.clock.advanceMinutes(2);
-    expect((await s.h.metis.housekeeping()).stuck).toBe(1);
+    expect((await s.h.tirwen.housekeeping()).stuck).toBe(1);
 
     expect((await latestMakes(s.scope)).map((row) => [row.status, row.error])).toEqual([
       ["made", null],
@@ -627,10 +627,10 @@ describe("when a picture is not made", () => {
     expect((await actionsOfKind(s.scope, "picture.make"))[0]?.status).toBe("unknown");
 
     // The work the dead process never got to, and housekeeping again and again.
-    await s.h.metis.pictureWork.drain();
+    await s.h.tirwen.pictureWork.drain();
     for (let pass = 0; pass < 5; pass += 1) {
       s.h.clock.advanceMinutes(11);
-      await s.h.metis.housekeeping();
+      await s.h.tirwen.housekeeping();
     }
     expect(s.maker.attempts).toBe(0);
     expect(s.h.messaging.sent.length).toBe(before + 1);
@@ -642,13 +642,13 @@ describe("when a picture is not made", () => {
     await sheAsks(s);
     expect(s.maker.attempts).toBe(0);
     s.h.clock.advanceMinutes(3);
-    expect((await s.h.metis.housekeeping()).released).toBeGreaterThanOrEqual(1);
+    expect((await s.h.tirwen.housekeeping()).released).toBeGreaterThanOrEqual(1);
     // Housekeeping hands the request to the background work and does not wait for it.
     expect(s.maker.attempts).toBe(0);
     // The dead process's own start and housekeeping's: one claims it, the other finds
     // nothing left to claim.
-    expect(s.h.metis.pictureWork.waiting).toBe(2);
-    await s.h.metis.pictureWork.drain();
+    expect(s.h.tirwen.pictureWork.waiting).toBe(2);
+    await s.h.tirwen.pictureWork.drain();
     expect(s.maker.attempts).toBe(1);
     expect(lastText(s).media).toHaveLength(1);
   });
@@ -657,7 +657,7 @@ describe("when a picture is not made", () => {
     const s = await start();
     s.asks[DRESS] = () => week(s, ["Monday"]);
     // The process that recorded the request died before it started the work.
-    vi.spyOn(s.h.metis.pictureWork, "start").mockImplementationOnce(() => {});
+    vi.spyOn(s.h.tirwen.pictureWork, "start").mockImplementationOnce(() => {});
     let release: (() => void) | undefined;
     s.maker.whileMaking = () =>
       new Promise<void>((resolve) => {
@@ -670,7 +670,7 @@ describe("when a picture is not made", () => {
 
     s.h.clock.advanceMinutes(3);
     const pass = await Promise.race([
-      s.h.metis.housekeeping(),
+      s.h.tirwen.housekeeping(),
       new Promise<"waited">((resolve) => setTimeout(() => resolve("waited"), 3000)),
     ]);
     if (pass === "waited") {
@@ -685,7 +685,7 @@ describe("when a picture is not made", () => {
     expect(s.h.messaging.sent.length).toBe(before);
 
     release?.();
-    await s.h.metis.pictureWork.idle();
+    await s.h.tirwen.pictureWork.idle();
     const texts = s.h.messaging.sent.slice(before).map((entry) => entry.message);
     expect(texts.map((text) => text.body)).toEqual([
       ["Here is the picture you asked for:", "- Monday", MADE_BY_AI_LINE].join("\n"),
@@ -772,10 +772,10 @@ describe("the limits on making pictures", () => {
       error: expect.stringContaining("an earlier request for pictures is still being made"),
     });
     expect(await actionsOfKind(s.scope, "picture.make")).toHaveLength(1);
-    await s.h.metis.pictureWork.drain();
+    await s.h.tirwen.pictureWork.drain();
     // Once the first has settled, the next is taken.
     await sheAsks(s, AGAIN);
-    await s.h.metis.pictureWork.drain();
+    await s.h.tirwen.pictureWork.drain();
     expect(await actionsOfKind(s.scope, "picture.make")).toHaveLength(2);
     expect(s.maker.attempts).toBe(2);
   });
@@ -797,7 +797,7 @@ describe("the limits on making pictures", () => {
         .set({ deletedAt: s.h.clock.now() })
         .where(eq(pictures.id, gone as string)),
     );
-    await s.h.metis.pictureWork.drain();
+    await s.h.tirwen.pictureWork.drain();
     expect((await latestMakes(s.scope)).map((row) => [row.status, row.error, row.askedAt])).toEqual(
       [
         ["failed", MAKE_ERRORS.referenceGone, null],
@@ -816,7 +816,7 @@ describe("the limits on making pictures", () => {
         uses: [s.her, kept as string],
       }));
     await sheAsks(s, AGAIN);
-    await s.h.metis.pictureWork.drain();
+    await s.h.tirwen.pictureWork.drain();
     expect(lastOutputs(s.h)[0]).toMatchObject({ ok: true, status: "being_made" });
     expect(s.maker.attempts).toBe(2);
     expect(lastText(s).media).toHaveLength(2);
@@ -838,7 +838,7 @@ describe("which pictures may be worked from", () => {
     expect(s.maker.attempts + other.maker.attempts).toBe(0);
   });
 
-  it("never hands a picture Metis made back to the maker", async () => {
+  it("never hands a picture Tirwen made back to the maker", async () => {
     const s = await start();
     s.asks[DRESS] = () => week(s, ["Monday"]);
     await sheAsks(s);
@@ -895,21 +895,21 @@ describe("which pictures may be worked from", () => {
 
     // Seven days on she has not texted again, so no run of hers deletes them.
     s.h.clock.advanceMinutes(7 * 24 * 60 + 1);
-    expect((await s.h.metis.housekeeping()).pictures.expired).toBeGreaterThanOrEqual(1);
+    expect((await s.h.tirwen.housekeeping()).pictures.expired).toBeGreaterThanOrEqual(1);
     // Other tests' customers in this database may be due as well, so hers are looked for.
     expect(s.h.messaging.forgotten.slice(before)).toEqual(expect.arrayContaining(refs));
     const after = await picturesOf(s.scope);
     expect(after.every((row) => row.deletedAt !== null)).toBe(true);
     for (const row of after) {
-      expect(await s.h.metis.blobs?.get("kept", row.id)).toBeUndefined();
+      expect(await s.h.tirwen.blobs?.get("kept", row.id)).toBeUndefined();
     }
   });
 
   it("asks for no picture from a photo she deleted between the request and the making", async () => {
     const s = await start({ manual: true });
     await sheAsks(s);
-    await s.h.metis.pictures?.deleteAll(s.scope);
-    await s.h.metis.pictureWork.drain();
+    await s.h.tirwen.pictures?.deleteAll(s.scope);
+    await s.h.tirwen.pictureWork.drain();
     expect(s.maker.attempts).toBe(0);
     const rows = await latestMakes(s.scope);
     expect(rows).toHaveLength(7);
@@ -922,8 +922,8 @@ describe("which pictures may be worked from", () => {
     s.asks[DRESS] = () => week(s, ["Monday", "Tuesday"]);
     await sheAsks(s);
     // The rows of her photos stand, and the bytes of her own photo are gone from the store.
-    await s.h.metis.blobs?.delete("kept", s.her);
-    await s.h.metis.pictureWork.drain();
+    await s.h.tirwen.blobs?.delete("kept", s.her);
+    await s.h.tirwen.pictureWork.drain();
     expect(s.maker.attempts).toBe(0);
     expect((await latestMakes(s.scope)).map((row) => [row.status, row.error, row.askedAt])).toEqual(
       [
@@ -947,7 +947,7 @@ describe("which pictures may be worked from", () => {
 });
 
 describe("who may ask for pictures, and when", () => {
-  it("is refused until her thread holds a text of Metis's, and then goes ahead in the same run", async () => {
+  it("is refused until her thread holds a text of Tirwen's, and then goes ahead in the same run", async () => {
     // Her very first text is the one with the photo. No run has replied to her yet.
     const turns: Turn = (request, outputs) => {
       const [photo] = whatTheModelKnows(request).her_pictures as { picture_id: string }[];
@@ -975,7 +975,7 @@ describe("who may ask for pictures, and when", () => {
     const scope = await h.scopeFor(phone);
     expect(await actionsOfKind(scope, "picture.make")).toHaveLength(1);
     expect(await makesOf(scope)).toHaveLength(1);
-    await h.metis.pictureWork.drain();
+    await h.tirwen.pictureWork.drain();
     expect(h.messaging.sent.map((entry) => entry.message.body)).toEqual([
       "Lovely. One moment.",
       ["Here is the picture you asked for:", "- Monday", MADE_BY_AI_LINE].join("\n"),
@@ -1002,15 +1002,15 @@ describe("who may ask for pictures, and when", () => {
       return undefined;
     };
     const h = harness(database, { script: byHerText({ [DRESS]: turns }) });
-    const maker = h.metis.fakeImageMaker;
+    const maker = h.tirwen.fakeImageMaker;
     const phone = newPhone();
     const sent = await textWithPictures(h, phone, { body: DRESS, pictures: [await jpeg()] });
-    await h.metis.pictureWork.idle();
+    await h.tirwen.pictureWork.idle();
     expect(lastOutputs(h)[0]).toMatchObject({ ok: false, status: "reply_first" });
     expect(maker?.attempts).toBe(1);
 
     await runAgain(h, accepted(sent.result));
-    await h.metis.pictureWork.idle();
+    await h.tirwen.pictureWork.idle();
     const outputs = lastOutputs(h);
     expect(outputs[0]).toMatchObject({ ok: true, status: "settled" });
     expect(outputs[2]).toMatchObject({ ok: true, status: "settled" });
@@ -1059,8 +1059,8 @@ describe("who may ask for pictures, and when", () => {
     const scope = await h.scopeFor(phone);
     expect(await actionsOfKind(scope, "picture.make")).toHaveLength(1);
     expect((await makesOf(scope)).map((row) => row.label)).toEqual(["Monday"]);
-    await h.metis.pictureWork.drain();
-    expect(h.metis.fakeImageMaker?.attempts).toBe(1);
+    await h.tirwen.pictureWork.drain();
+    expect(h.tirwen.fakeImageMaker?.attempts).toBe(1);
     expect(await makesOf(scope)).toHaveLength(1);
   });
 
@@ -1129,7 +1129,7 @@ describe("who may ask for pictures, and when", () => {
             : undefined,
       }),
     });
-    expect(h.metis.fakeImageMaker).toBeUndefined();
+    expect(h.tirwen.fakeImageMaker).toBeUndefined();
     const phone = newPhone();
     await h.text(phone, DRESS);
     expect(lastOutputs(h)[0]).toMatchObject({
@@ -1145,7 +1145,7 @@ describe("who may ask for pictures, and when", () => {
     const eventId = await sheAsks(s);
     const texts = s.h.messaging.sent.length;
     await runAgain(s.h, eventId);
-    await s.h.metis.pictureWork.idle();
+    await s.h.tirwen.pictureWork.idle();
     expect(lastOutputs(s.h)[0]).toMatchObject({ ok: true, status: "settled" });
     expect(await actionsOfKind(s.scope, "picture.make")).toHaveLength(1);
     expect(await makesOf(s.scope)).toHaveLength(2);
@@ -1187,7 +1187,7 @@ describe("what never leaves, and what her switch changes", () => {
 
   it("still makes and sends her pictures with her switch off, and writes no trace", async () => {
     const s = await start();
-    await systemRun(s.h.metis.db, (tx) =>
+    await systemRun(s.h.tirwen.db, (tx) =>
       setImprovementUse(tx, s.scope.customerId, false, s.h.clock.now()),
     );
     const stepsBefore = (await s.scope.run((tx) => tx.select().from(runSteps))).length;
@@ -1205,7 +1205,7 @@ describe("what never leaves, and what her switch changes", () => {
     const made = (await picturesOf(s.scope)).filter((row) => row.source === "made");
     expect(made).toHaveLength(2);
     for (const picture of made) {
-      expect(await s.h.metis.blobs?.get("kept", picture.id)).toBeInstanceOf(Uint8Array);
+      expect(await s.h.tirwen.blobs?.get("kept", picture.id)).toBeInstanceOf(Uint8Array);
     }
     s.h.clock.advanceMinutes(1);
     await s.h.text(s.phone, DELETE);
@@ -1215,7 +1215,7 @@ describe("what never leaves, and what her switch changes", () => {
     expect(after).toHaveLength(6);
     expect(after.every((row) => row.deletedAt !== null)).toBe(true);
     for (const picture of made) {
-      expect(await s.h.metis.blobs?.get("kept", picture.id)).toBeUndefined();
+      expect(await s.h.tirwen.blobs?.get("kept", picture.id)).toBeUndefined();
     }
     s.h.clock.advanceMinutes(1);
     await s.h.text(s.phone, "Thanks");
@@ -1224,14 +1224,14 @@ describe("what never leaves, and what her switch changes", () => {
 });
 
 describe("the settings for making pictures", () => {
-  const base = { TIRWEN_ENV: "test", PUBLIC_BASE_URL: "https://metis.test" };
+  const base = { TIRWEN_ENV: "test", PUBLIC_BASE_URL: "https://tirwen.test" };
   const production = {
     TIRWEN_ENV: "production",
-    DATABASE_URL: "postgres://example.invalid/metis",
+    DATABASE_URL: "postgres://example.invalid/tirwen",
     TIRWEN_VAULT_KEY: Buffer.alloc(32, 3).toString("base64"),
     OPENAI_API_KEY: "sk-test-not-a-real-key",
     // Production takes only an https address for the website.
-    PUBLIC_BASE_URL: "https://metis.test",
+    PUBLIC_BASE_URL: "https://tirwen.test",
   };
   const load = (env: Record<string, string>) => loadConfig(env as NodeJS.ProcessEnv);
 
@@ -1283,20 +1283,20 @@ describe("the settings for making pictures", () => {
     const reached = vi.fn(() => {
       throw new Error("a test reached the network");
     });
-    const openai = createMetis(
+    const openai = createTirwen(
       load({ ...base, PICTURE_MAKER: "openai", OPENAI_API_KEY: "sk-test-not-a-real-key" }),
       { database, fetch: reached as unknown as typeof fetch },
     );
     expect(openai.fakeImageMaker).toBeUndefined();
-    const standIn = createMetis(load({ ...base, OPENAI_API_KEY: "sk-test-not-a-real-key" }), {
+    const standIn = createTirwen(load({ ...base, OPENAI_API_KEY: "sk-test-not-a-real-key" }), {
       database,
       fetch: reached as unknown as typeof fetch,
     });
     expect(standIn.fakeImageMaker).toBeInstanceOf(FakeImageMaker);
-    expect(createMetis(load({ ...base, PICTURE_MAKER: "off" }), { database }).fakeImageMaker).toBe(
+    expect(createTirwen(load({ ...base, PICTURE_MAKER: "off" }), { database }).fakeImageMaker).toBe(
       undefined,
     );
-    expect(() => createMetis(load({ ...base, PICTURE_SIZE: "512x512" }), { database })).toThrow(
+    expect(() => createTirwen(load({ ...base, PICTURE_SIZE: "512x512" }), { database })).toThrow(
       "PICTURE_SIZE is not a size the image maker takes",
     );
     expect(reached).not.toHaveBeenCalled();

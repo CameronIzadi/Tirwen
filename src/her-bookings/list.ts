@@ -220,7 +220,7 @@ export function herListForModel(list: HerList, now: Date): Record<string, unknow
     ...list.timed.map((item) =>
       item.kind === "direct"
         ? {
-            source: "booked_by_metis",
+            source: "booked_by_tirwen",
             appointment_id: item.appointmentId,
             business: item.businessName,
             service: item.serviceName,

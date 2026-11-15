@@ -53,13 +53,13 @@ export const SATURDAY = new Date("2026-11-14T17:00:00Z");
 export const ASK_HAIRCUT = "Can you get me a haircut this Saturday?";
 export const LIST = "What do I have coming up?";
 export const CALL_ASK = "Book a gel mani at Halo Nails this week. Their number is +1 555 010 0199";
-/** The concert she tells Metis about: Friday 20 November 2026 at 8 PM in New York. */
+/** The concert she tells Tirwen about: Friday 20 November 2026 at 8 PM in New York. */
 export const CONCERT_AT = "2026-11-20T20:00:00-05:00";
 export const LUNA_LINE =
   "- Sat, Nov 14 at 11:00 AM: Haircut with Dana at Luna Salon. Booked by me.";
 
 export function calendarOf(h: Harness): FakeBooking {
-  const calendar = h.metis.fakeBooking;
+  const calendar = h.tirwen.fakeBooking;
   if (!calendar) {
     throw new Error("this harness has no stand-in calendar");
   }
@@ -80,13 +80,13 @@ export async function start(database: Database, turns: Record<string, Turn>, oth
     h.clock.advanceMinutes(1 / 60);
     return text(from, body, textOptions);
   };
-  await h.metis.directory.connect({
+  await h.tirwen.directory.connect({
     platform: "fake",
     externalRef: "luna-salon",
     name: "Luna Salon",
     alsoCalled: "Luna",
   });
-  await h.metis.directory.connect({
+  await h.tirwen.directory.connect({
     platform: "fake",
     externalRef: "studio-nine",
     name: "Studio Nine",
@@ -144,7 +144,7 @@ export const phoneHalo: Turn = (_request, outputs) => {
   return undefined;
 };
 
-/** The model tells Metis about the concert, in whatever words the test gives it. */
+/** The model tells Tirwen about the concert, in whatever words the test gives it. */
 export const addConcert = (
   args: Record<string, unknown> = {
     title: "Concert",
@@ -180,7 +180,7 @@ export async function endCall(
   if (!callId) {
     throw new Error("no call has been placed");
   }
-  const report = await h.metis.router.ingestExternal({
+  const report = await h.tirwen.router.ingestExternal({
     type: "call.ended",
     source: "test",
     externalId: `ended-${callId}`,
@@ -200,10 +200,10 @@ export function accepted(result: IngestResult): string {
 
 /** Runs an event a second time, as the queue would after a crash before it was marked done. */
 export async function runAgain(h: Harness, eventId: string): Promise<void> {
-  await systemRun(h.metis.db, (tx) =>
+  await systemRun(h.tirwen.db, (tx) =>
     tx.update(events).set({ status: "received" }).where(eq(events.id, eventId)),
   );
-  await h.metis.runner.processEvent(eventId);
+  await h.tirwen.runner.processEvent(eventId);
 }
 
 /** What the tools told the model in the most recent run. */
@@ -280,7 +280,7 @@ export const actionsOfKind = (scope: Scope, kind: ActionKind) =>
 
 /** Her tap on an approval page. */
 export const tap = (h: Harness, token: string) =>
-  h.metis.http.request(`/a/${token}`, { method: "POST" });
+  h.tirwen.http.request(`/a/${token}`, { method: "POST" });
 
 /**
  * A customer who has the demo Saturday's first haircut booked: Luna Salon at 11:00 AM with
@@ -307,7 +307,7 @@ export async function startBooked(
 
 /** Sets the cancellation fee of a stored appointment, as a business with such a fee would have. */
 export async function setFee(h: Harness, appointmentId: string, cents: number): Promise<void> {
-  await systemRun(h.metis.db, (tx) =>
+  await systemRun(h.tirwen.db, (tx) =>
     tx
       .update(appointments)
       .set({ cancellationFeeCents: cents })

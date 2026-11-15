@@ -10,7 +10,7 @@
  *
  * DO NOT CONNECT THIS FOR REAL CUSTOMERS YET. Google's Maps Platform terms (section
  * 3.2.3) bar saving business names, addresses and other content outside its services,
- * apart from the place id. Metis stores a place's name, address and number for the day a
+ * apart from the place id. Tirwen stores a place's name, address and number for the day a
  * list stands, and keeps the number she picks. The terms also leave open whether a model
  * may read the results and whether an AI voice may speak a name taken from Google. Those
  * questions have to be put to Google or a lawyer first. Keep this notice until someone has.

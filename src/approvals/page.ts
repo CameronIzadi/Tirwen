@@ -53,7 +53,7 @@ export function renderApprovalPage(view: ApprovalView): string {
   if (view.state === "expired") {
     return shell(
       "Link expired",
-      `${details}<p>This link has expired. Text Metis and it will send a new one.</p>`,
+      `${details}<p>This link has expired. Text Tirwen and it will send a new one.</p>`,
     );
   }
   return shell(
@@ -67,14 +67,14 @@ export function renderResultPage(
   outcome: "approved" | "not_found" | "used" | "expired" | "no_longer_waiting" | "changed",
 ): string {
   const text: Record<typeof outcome, [string, string]> = {
-    approved: ["Approved", "Done. Metis will take it from here and text you what happens."],
-    not_found: ["Link not found", "This link is not valid. Text Metis for a new one."],
+    approved: ["Approved", "Done. Tirwen will take it from here and text you what happens."],
+    not_found: ["Link not found", "This link is not valid. Text Tirwen for a new one."],
     used: ["Already approved", "This was already approved. Nothing more to do."],
-    expired: ["Link expired", "This link has expired. Text Metis and it will send a new one."],
+    expired: ["Link expired", "This link has expired. Text Tirwen and it will send a new one."],
     no_longer_waiting: ["No longer needed", "This request is no longer waiting for approval."],
     changed: [
       "Something changed",
-      "The details changed since this link was sent, so nothing was approved. Text Metis to ask again.",
+      "The details changed since this link was sent, so nothing was approved. Text Tirwen to ask again.",
     ],
   };
   const [title, message] = text[outcome];

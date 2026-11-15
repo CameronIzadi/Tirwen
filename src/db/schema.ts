@@ -44,12 +44,12 @@ export type ActionStatus =
 export type EventStatus = "received" | "processing" | "done" | "failed" | "dropped";
 export type BasisRef = { type: "message" | "action" | "event" | "call"; id: string };
 
-/** One person who texts Metis. */
+/** One person who texts Tirwen. */
 export const customers = pgTable("customers", {
   id: id(),
   timezone: text("timezone").notNull().default("America/New_York"),
   /**
-   * When she switched off the use of her conversations to improve Metis. Null means it
+   * When she switched off the use of her conversations to improve Tirwen. Null means it
    * is on. While it is set, no run_steps rows are written for her runs.
    */
   improvementOffAt: ts("improvement_off_at"),
@@ -72,7 +72,7 @@ export const customerIdentities = pgTable(
   (t) => [uniqueIndex("customer_identities_kind_value").on(t.kind, t.value)],
 );
 
-/** What she has told Metis about herself. Only her own words change it. */
+/** What she has told Tirwen about herself. Only her own words change it. */
 export const customerCards = pgTable("customer_cards", {
   customerId: uuid("customer_id")
     .primaryKey()
@@ -110,7 +110,7 @@ export const businesses = pgTable(
     notes: text("notes"),
     /**
      * Set by code only when the business's name was found in her own messages.
-     * Metis contacts no business without it.
+     * Tirwen contacts no business without it.
      */
     namedByCustomerAt: ts("named_by_customer_at"),
     /** Set on the approval page when she allows her health details to go to this office. */
@@ -138,7 +138,7 @@ export const upkeepItems = pgTable(
   (t) => [index("upkeep_items_customer_due").on(t.customerId, t.nextDueAt)],
 );
 
-/** The thread between Metis and the customer, one per channel she uses. */
+/** The thread between Tirwen and the customer, one per channel she uses. */
 export const conversations = pgTable(
   "conversations",
   {
@@ -465,7 +465,7 @@ export type AppointmentStatus =
   | "cancel_unknown";
 
 /**
- * The directory of businesses that approved Metis on their booking platform. Not customer
+ * The directory of businesses that approved Tirwen on their booking platform. Not customer
  * data: it has no customer_id and is the same for everyone. Runs read it and never write it.
  */
 export const connectedBusinesses = pgTable(
@@ -583,7 +583,7 @@ export const appointments = pgTable(
 export type OwnEntryStatus = "pending" | "confirmed" | "replaced" | "removed";
 
 /**
- * Something she booked herself and told Metis about. What it says never changes once it is
+ * Something she booked herself and told Tirwen about. What it says never changes once it is
  * written: a correction is a new row that names the one it replaces. It counts as on her
  * list only from the moment the text that read it back to her is recorded as sent.
  */
@@ -913,7 +913,7 @@ export const pictureMakes = pgTable(
 export type PictureSource = "hers" | "made";
 
 /**
- * A picture Metis keeps for her: one she sent, or one it made for her. This row holds no
+ * A picture Tirwen keeps for her: one she sent, or one it made for her. This row holds no
  * bytes and no address. The bytes are in the blob store, sealed, under this row's id.
  */
 export const pictures = pgTable(
@@ -925,7 +925,7 @@ export const pictures = pgTable(
       .notNull()
       .references(() => customers.id),
     source: text("source").$type<PictureSource>().notNull(),
-    /** For one Metis made: the row in picture_makes that made it. */
+    /** For one Tirwen made: the row in picture_makes that made it. */
     makeId: uuid("make_id").references(() => pictureMakes.id),
     mediaType: text("media_type").notNull(),
     bytes: integer("bytes").notNull(),

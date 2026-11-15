@@ -141,7 +141,7 @@ function picture(n: number, over: Record<string, unknown> = {}): OutboundMedia {
   return {
     bytes: JPEG,
     mediaType: "image/jpeg",
-    filename: `metis-picture-${n}.jpg`,
+    filename: `tirwen-picture-${n}.jpg`,
     pictureId: `picture-${n}`,
     ...over,
   } as OutboundMedia;
@@ -178,8 +178,8 @@ describe("a picture by address", () => {
     const linq = fakeLinq();
     const result = await adapter(linq.fn).send(
       message([
-        { url: "https://img.metis.test/p/a.jpg" },
-        { url: "https://img.metis.test/p/b.png" },
+        { url: "https://img.tirwen.test/p/a.jpg" },
+        { url: "https://img.tirwen.test/p/b.png" },
       ]),
       KEY,
     );
@@ -191,8 +191,8 @@ describe("a picture by address", () => {
       message: {
         parts: [
           { type: "text", value: "Here they are." },
-          { type: "media", url: "https://img.metis.test/p/a.jpg" },
-          { type: "media", url: "https://img.metis.test/p/b.png" },
+          { type: "media", url: "https://img.tirwen.test/p/a.jpg" },
+          { type: "media", url: "https://img.tirwen.test/p/b.png" },
         ],
         idempotency_key: KEY,
       },
@@ -202,10 +202,12 @@ describe("a picture by address", () => {
   it("refuses an address that is not https, and more than forty, before anything is sent", async () => {
     const linq = fakeLinq();
     const plain = await failure(
-      adapter(linq.fn).send(message([{ url: "http://img.metis.test/p/a.jpg" }]), KEY),
+      adapter(linq.fn).send(message([{ url: "http://img.tirwen.test/p/a.jpg" }]), KEY),
     );
     expect(plain).toBeInstanceOf(DefiniteFailure);
-    const many = Array.from({ length: 41 }, (_, i) => ({ url: `https://img.metis.test/${i}.jpg` }));
+    const many = Array.from({ length: 41 }, (_, i) => ({
+      url: `https://img.tirwen.test/${i}.jpg`,
+    }));
     expect(await failure(adapter(linq.fn).send(message(many), KEY))).toBeInstanceOf(
       DefiniteFailure,
     );
@@ -233,7 +235,7 @@ describe("a picture handed over as bytes", () => {
       "Content-Type": "application/json",
     });
     expect(ask?.body).toEqual({
-      filename: "metis-picture-1.jpg",
+      filename: "tirwen-picture-1.jpg",
       content_type: "image/jpeg",
       size_bytes: JPEG.length,
     });
@@ -283,14 +285,14 @@ describe("a picture handed over as bytes", () => {
     const result = await adapter(linq.fn).send(
       message([
         picture(1),
-        { url: "https://img.metis.test/p/a.jpg" },
-        picture(2, { bytes: PNG, mediaType: "image/png", filename: "metis-picture-2.png" }),
+        { url: "https://img.tirwen.test/p/a.jpg" },
+        picture(2, { bytes: PNG, mediaType: "image/png", filename: "tirwen-picture-2.png" }),
       ]),
       KEY,
     );
     expect(linq.calls.map((call) => call.method)).toEqual(["POST", "PUT", "POST", "PUT", "POST"]);
     expect(linq.calls[2]?.body).toEqual({
-      filename: "metis-picture-2.png",
+      filename: "tirwen-picture-2.png",
       content_type: "image/png",
       size_bytes: PNG.length,
     });
@@ -301,7 +303,7 @@ describe("a picture handed over as bytes", () => {
     expect(parts).toEqual([
       { type: "text", value: "Here they are." },
       { type: "media", attachment_id: attachmentId(1) },
-      { type: "media", url: "https://img.metis.test/p/a.jpg" },
+      { type: "media", url: "https://img.tirwen.test/p/a.jpg" },
       { type: "media", attachment_id: attachmentId(2) },
     ]);
     expect(result.mediaRefs).toEqual([
@@ -544,10 +546,10 @@ describe("a picture handed over as bytes", () => {
 describe("the texting stand-in", () => {
   it("names a copy for each picture given as bytes, and records what it is asked to forget", async () => {
     const stand = new FakeMessaging();
-    const plain = await stand.send(message([{ url: "https://img.metis.test/p/a.jpg" }]), KEY);
+    const plain = await stand.send(message([{ url: "https://img.tirwen.test/p/a.jpg" }]), KEY);
     expect(plain.mediaRefs).toBeUndefined();
     const result = await stand.send(
-      message([picture(1), { url: "https://img.metis.test/p/a.jpg" }, picture(2)]),
+      message([picture(1), { url: "https://img.tirwen.test/p/a.jpg" }, picture(2)]),
       KEY,
     );
     expect(result.mediaRefs?.map((held) => held.pictureId)).toEqual(["picture-1", "picture-2"]);

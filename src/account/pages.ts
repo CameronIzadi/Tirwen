@@ -44,7 +44,7 @@ function page(title: string, body: string): string {
 <style>${STYLE}</style>
 </head>
 <body><main>
-<p class="brand">Metis</p>
+<p class="brand">Tirwen</p>
 ${body}
 </main></body>
 </html>`;
@@ -52,29 +52,29 @@ ${body}
 
 export function startPage(): string {
   return page(
-    "Metis",
+    "Tirwen",
     `<h1>An assistant you text.</h1>
-<p>Metis books your appointments, keeps track of what you have coming up, finds things you want to buy and remembers what you like.</p>
+<p>Tirwen books your appointments, keeps track of what you have coming up, finds things you want to buy and remembers what you like.</p>
 <p><a class="button" href="/signup">Sign up</a></p>
-<p>Already texting Metis? <a href="/signin">Sign in</a></p>`,
+<p>Already texting Tirwen? <a href="/signin">Sign in</a></p>`,
   );
 }
 
 export function signUpForm(problem?: "name"): string {
   const error =
     problem === "name"
-      ? '<p class="error">Please type a name using letters, so Metis knows what to call you.</p>'
+      ? '<p class="error">Please type a name using letters, so Tirwen knows what to call you.</p>'
       : "";
   return page(
     "Sign up",
     `<h1>Sign up</h1>
-<p>What should Metis call you?</p>
+<p>What should Tirwen call you?</p>
 ${error}<form method="post" action="/signup">
 <label for="name">Your name</label>
 <input type="text" id="name" name="name" maxlength="40" autocomplete="given-name" required>
 <button type="submit">Continue</button>
 </form>
-<p class="small">That is all we ask here. You do not type your phone number: Metis learns it from your first text.</p>`,
+<p class="small">That is all we ask here. You do not type your phone number: Tirwen learns it from your first text.</p>`,
   );
 }
 
@@ -98,7 +98,7 @@ export interface SignUpDone {
  */
 function withLine(line: NonNullable<SignUpDone["line"]>, text: string, onPhone: boolean): string {
   const code = qrSvg(line.scan);
-  const button = `<a class="button" href="${escapeHtml(line.href)}">Text Metis</a>`;
+  const button = `<a class="button" href="${escapeHtml(line.href)}">Text Tirwen</a>`;
   const written = `<p>If that does not open your messages, send this yourself:</p>
 <div class="box">
 <p>To: <span class="value">${escapeHtml(line.number)}</span></p>
@@ -113,7 +113,7 @@ ${code}
 </div>`
     : `<div class="scan">
 ${code}
-<p>Scan this with your phone's camera. It opens your messages with the text to Metis ready to send.</p>
+<p>Scan this with your phone's camera. It opens your messages with the text to Tirwen ready to send.</p>
 </div>
 <p>Already on your phone?</p>
 <p>${button}</p>
@@ -128,9 +128,9 @@ export function signUpDonePage(done: SignUpDone): string {
 <p><span class="value">${escapeHtml(done.text)}</span></p>
 </div>`;
   return page(
-    "Text Metis to start",
+    "Text Tirwen to start",
     `<h1>Nice to meet you, ${escapeHtml(done.name)}.</h1>
-<p>One step left: send Metis your first text. The code in it tells Metis that the name you gave here is yours.</p>
+<p>One step left: send Tirwen your first text. The code in it tells Tirwen that the name you gave here is yours.</p>
 ${start}
 <p class="small">The code works once and for one day. Sending it does not sign this browser in.</p>`,
   );
@@ -148,7 +148,7 @@ export function signInForm(): string {
   return page(
     "Sign in",
     `<h1>Sign in</h1>
-<p>Type the phone number you text Metis from. Metis will text you a link that signs you in.</p>
+<p>Type the phone number you text Tirwen from. Tirwen will text you a link that signs you in.</p>
 <form method="post" action="/signin">
 <label for="phone">Your phone number</label>
 <input type="tel" id="phone" name="phone" maxlength="40" autocomplete="tel" required>
@@ -163,7 +163,7 @@ export function signInAskedPage(): string {
   return page(
     "Check your texts",
     `<h1>Check your texts</h1>
-<p>If that number has texted Metis, a sign-in link is on its way to it. The link works once and for 10 minutes.</p>
+<p>If that number has texted Tirwen, a sign-in link is on its way to it. The link works once and for 10 minutes.</p>
 <p class="small">Nothing arrived? Check the number, and remember that only a few links can be sent in an hour. <a href="/signin">Try again</a></p>`,
   );
 }
@@ -171,8 +171,8 @@ export function signInAskedPage(): string {
 /** The page a texted link opens. Opening it does nothing: only the button signs her in. */
 export function linkPage(): string {
   return page(
-    "Sign in to Metis",
-    `<h1>Sign in to Metis</h1>
+    "Sign in to Tirwen",
+    `<h1>Sign in to Tirwen</h1>
 <p>Tap the button to sign in on this device.</p>
 <form method="post"><button type="submit">Sign in</button></form>
 <p class="small">The link works once. Anyone who has it can sign in as you, so do not forward it.</p>`,
@@ -206,8 +206,8 @@ export interface AccountView {
 export function accountPage(view: AccountView): string {
   const token = escapeHtml(view.formToken);
   const state = view.improvementOn
-    ? "On: your conversations may be used to improve Metis."
-    : "Off: your conversations are not used to improve Metis.";
+    ? "On: your conversations may be used to improve Tirwen."
+    : "Off: your conversations are not used to improve Tirwen.";
   return page(
     "Your settings",
     `<h1>Your settings</h1>
@@ -215,9 +215,9 @@ export function accountPage(view: AccountView): string {
 <p>Signed in as <span class="value">${escapeHtml(view.maskedPhone ?? "(no number on file)")}</span></p>
 </div>
 <div class="box">
-<p><span class="value">Using your conversations to improve Metis</span></p>
+<p><span class="value">Using your conversations to improve Tirwen</span></p>
 <p>${state}</p>
-<p>Your messages are kept either way, because they are your conversation and what Metis remembers. Turning this off stops the record of how Metis worked on them from being written, and keeps your conversations out of anything read to improve Metis.</p>
+<p>Your messages are kept either way, because they are your conversation and what Tirwen remembers. Turning this off stops the record of how Tirwen worked on them from being written, and keeps your conversations out of anything read to improve Tirwen.</p>
 <form method="post" action="/account/improve">
 <input type="hidden" name="form" value="${token}">
 <input type="hidden" name="use" value="${view.improvementOn ? "off" : "on"}">

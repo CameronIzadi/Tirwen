@@ -8,7 +8,7 @@ import type { CallBrief } from "./types.js";
  * only be checked against a real voice provider, which is not connected yet.
  */
 export const OPENING_LINE =
-  "Hi, this is Metis, an AI assistant. I'm calling to book an appointment for a client.";
+  "Hi, this is Tirwen, an AI assistant. I'm calling to book an appointment for a client.";
 export const OPENING_LINE_VERSION = "2026-11-13.1";
 
 /** Fixed rules given to the voice agent on every call. */

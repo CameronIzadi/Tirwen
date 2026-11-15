@@ -3,12 +3,12 @@ import { serve } from "inngest/hono";
 import { SettingsError } from "../config.js";
 import type { EventQueue, Job } from "./queue.js";
 
-export const EVENT_RECEIVED = "metis/event.received";
+export const EVENT_RECEIVED = "tirwen/event.received";
 
 export interface WorkflowDeps {
   /** Runs a customer's unfinished events, oldest first. See Runner.processWaiting. */
   processWaiting(customerId: string): Promise<unknown>;
-  /** Recovers anything a crash left half done. See Metis.housekeeping in app.ts. */
+  /** Recovers anything a crash left half done. See Tirwen.housekeeping in app.ts. */
   housekeeping(): Promise<unknown>;
 }
 
@@ -99,7 +99,7 @@ export function createWorkflows(deps: WorkflowDeps, options: WorkflowOptions) {
     }
   }
   const inngest = new Inngest({
-    id: "metis",
+    id: "tirwen",
     isDev: options.isDev,
     ...(options.eventKey ? { eventKey: options.eventKey } : {}),
     ...(options.signingKey ? { signingKey: options.signingKey } : {}),

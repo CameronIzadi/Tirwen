@@ -67,7 +67,7 @@ function stubApi(
 }
 
 function setUp(stub?: Stub, env: NodeJS.ProcessEnv = {}) {
-  const out = mkdtempSync(join(tmpdir(), "metis-eval-"));
+  const out = mkdtempSync(join(tmpdir(), "tirwen-eval-"));
   const lines: string[] = [];
   const deps: EvalDeps = {
     env,
@@ -166,7 +166,7 @@ describe("the eval refuses to start", () => {
       const { out, lines, deps } = setUp(undefined, SPEND);
       const file = join(out, "profiles.json");
       writeFileSync(file, JSON.stringify(profile));
-      const results = mkdtempSync(join(tmpdir(), "metis-eval-"));
+      const results = mkdtempSync(join(tmpdir(), "tirwen-eval-"));
       const outcome = await runEval(
         ["--budget", "1", "--max-calls", "5", "--profiles-file", file, "--out", results],
         deps,
@@ -200,7 +200,7 @@ describe("the eval refuses to start", () => {
           ...env,
         },
       });
-    const out = mkdtempSync(join(tmpdir(), "metis-eval-"));
+    const out = mkdtempSync(join(tmpdir(), "tirwen-eval-"));
     for (const [argv, env, says] of [
       [["--budget", "1", "--max-calls", "5"], {}, /EVAL_ALLOW_SPEND/],
       [["--max-calls", "5"], { EVAL_ALLOW_SPEND: "yes" }, /--budget/],

@@ -93,7 +93,7 @@ function refusedToShow(reason: NotShown): ToolOutput {
         ok: false,
         status: "reply_first",
         error:
-          "pictures and web addresses cannot be the first text she gets from Metis. Reply to her in words first with reply_to_customer, then call show_products again with the same ids.",
+          "pictures and web addresses cannot be the first text she gets from Tirwen. Reply to her in words first with reply_to_customer, then call show_products again with the same ids.",
       }
     : {
         ok: false,

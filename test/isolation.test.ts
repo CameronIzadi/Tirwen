@@ -104,7 +104,7 @@ describe("per-customer isolation, enforced by the database", () => {
   it("cannot rewrite an action after it is recorded, only move it along", async () => {
     const { h, a } = await twoCustomers();
     const { action } = await a.run(async (tx) =>
-      h.metis.outbox.record(tx, {
+      h.tirwen.outbox.record(tx, {
         customerId: a.customerId,
         kind: "message.send",
         idempotencyKey: `fixed-${a.customerId}`,

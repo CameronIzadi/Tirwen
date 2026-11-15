@@ -79,7 +79,7 @@ describe("boundaries in the code", () => {
       .map((name) => readFileSync(join(root, "drizzle", name), "utf8"))
       .join("\n");
     // The one table that is not a customer's: the directory of businesses that approved
-    // Metis. It is the same for every customer, read by runs and written only by the owner
+    // Tirwen. It is the same for every customer, read by runs and written only by the owner
     // role. So it has no customer_id, and its rule is "read, never write" instead.
     // This test reads SQL text, which can be spelled in ways it misses. The rights that are
     // actually in force are asked of a migrated database in test/direct-db.test.ts.

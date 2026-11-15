@@ -17,7 +17,7 @@ import {
   TOO_LONG_MARKER,
   Trace,
 } from "../src/agent/trace.js";
-import { createMetis } from "../src/app.js";
+import { createTirwen } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { ManualClock } from "../src/core/clock.js";
 import { createDatabase, type Database } from "../src/db/client.js";
@@ -177,17 +177,17 @@ describe("the trace of a run", () => {
         {
           customerId: scope.customerId,
           kind: "date_of_birth",
-          ciphertext: h.metis.vault.seal("1999-04-02"),
+          ciphertext: h.tirwen.vault.seal("1999-04-02"),
         },
         {
           customerId: scope.customerId,
           kind: "insurance",
-          ciphertext: h.metis.vault.seal("Acme Health 12345"),
+          ciphertext: h.tirwen.vault.seal("Acme Health 12345"),
         },
         {
           customerId: scope.customerId,
           kind: "payment",
-          ciphertext: h.metis.vault.seal("card-on-file-7781"),
+          ciphertext: h.tirwen.vault.seal("card-on-file-7781"),
         },
       ]);
     });
@@ -200,7 +200,7 @@ describe("the trace of a run", () => {
     const kept = JSON.stringify(steps);
     expect(kept).not.toContain(token);
     expect(kept).not.toContain("/a/");
-    expect(kept).not.toContain("metis.test");
+    expect(kept).not.toContain("tirwen.test");
     expect(kept).not.toContain("1999-04-02");
     expect(kept).not.toContain("Acme Health 12345");
     expect(kept).not.toContain("card-on-file-7781");
@@ -294,12 +294,12 @@ describe("the trace of a run", () => {
     const result = await h.text(phone, "hi");
     const scope = await h.scopeFor(phone);
     const [run] = await scope.run((tx) => tx.select().from(runs));
-    const [event] = await systemRun(h.metis.db, (tx) =>
+    const [event] = await systemRun(h.tirwen.db, (tx) =>
       tx.select().from(events).where(eq(events.customerId, scope.customerId)),
     );
     expect(result.status).toBe("accepted");
     // The event is finished, so no run holds it: a scope that claims to is refused.
-    const stale = customerScope(h.metis.db, scope.customerId, {
+    const stale = customerScope(h.tirwen.db, scope.customerId, {
       eventId: event?.id ?? "",
       attempt: 1,
       now: () => h.clock.now(),
@@ -397,22 +397,22 @@ describe("her switch for the use of her conversations", () => {
 
     const first = h.clock.now();
     expect(
-      await systemRun(h.metis.db, (tx) => setImprovementUse(tx, scope.customerId, false, first)),
+      await systemRun(h.tirwen.db, (tx) => setImprovementUse(tx, scope.customerId, false, first)),
     ).toBe(true);
     expect(await offAt(scope)).toEqual(first);
     h.clock.advanceMinutes(5);
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       setImprovementUse(tx, scope.customerId, false, h.clock.now()),
     );
     expect(await offAt(scope)).toEqual(first);
 
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       setImprovementUse(tx, scope.customerId, true, h.clock.now()),
     );
     expect(await offAt(scope)).toBeNull();
     // No such customer: nothing changes and the caller is told.
     expect(
-      await systemRun(h.metis.db, (tx) =>
+      await systemRun(h.tirwen.db, (tx) =>
         setImprovementUse(tx, "00000000-0000-4000-8000-00000000abcd", false, h.clock.now()),
       ),
     ).toBe(false);
@@ -426,7 +426,7 @@ describe("her switch for the use of her conversations", () => {
     const before = await stepsOf(scope);
     expect(before.length).toBeGreaterThan(0);
 
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       setImprovementUse(tx, scope.customerId, false, h.clock.now()),
     );
     await h.text(phone, "second");
@@ -438,7 +438,7 @@ describe("her switch for the use of her conversations", () => {
     // The rows from before are kept as they were, and none was added.
     expect(await stepsOf(scope)).toEqual(before);
 
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       setImprovementUse(tx, scope.customerId, true, h.clock.now()),
     );
     await h.text(phone, "third");
@@ -458,7 +458,7 @@ describe("her switch for the use of her conversations", () => {
     expect(
       await refusal(scope.run((tx) => setImprovementUse(tx, scope.customerId, false, new Date()))),
     ).toContain("permission denied");
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       setImprovementUse(tx, scope.customerId, false, h.clock.now()),
     );
     expect(
@@ -470,10 +470,10 @@ describe("her switch for the use of her conversations", () => {
   it("offers no run a tool that changes it, and tells the model where the setting is", async () => {
     const h = harness(database, { script: replyOnce("ok") });
     const phone = newPhone();
-    await h.text(phone, "Stop using my conversations to improve Metis");
+    await h.text(phone, "Stop using my conversations to improve Tirwen");
     const request = h.model.requests[0];
     expect(request?.tools.map((tool) => tool.name).join(" ")).not.toMatch(/improv|trace|data/);
-    expect(request?.system).toContain("a setting on the Metis website");
+    expect(request?.system).toContain("a setting on the Tirwen website");
     expect(request?.system).not.toMatch(/https?:\/\//);
   });
 });
@@ -538,21 +538,21 @@ describe("what a run was for", () => {
 describe("the development pages for reading conversations", () => {
   const devEnv = {
     TIRWEN_ENV: "development",
-    PUBLIC_BASE_URL: "https://metis.test",
+    PUBLIC_BASE_URL: "https://tirwen.test",
     SIGNUP_REQUIRED: "off",
   };
   function devApp(script: ConstructorParameters<typeof ScriptedModel>[0], env = devEnv) {
     const clock = new ManualClock();
-    const metis = createMetis(loadConfig(env as NodeJS.ProcessEnv), {
+    const tirwen = createTirwen(loadConfig(env as NodeJS.ProcessEnv), {
       database,
       model: new ScriptedModel(script),
       clock,
       vault: Vault.ephemeral(),
     });
-    return { metis, clock };
+    return { tirwen, clock };
   }
-  async function devText(metis: ReturnType<typeof devApp>["metis"], from: string, body: string) {
-    const response = await metis.http.request("/dev/text", {
+  async function devText(tirwen: ReturnType<typeof devApp>["tirwen"], from: string, body: string) {
+    const response = await tirwen.http.request("/dev/text", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ from, body }),
@@ -561,8 +561,8 @@ describe("the development pages for reading conversations", () => {
   }
   // Asked of the database, not read off the list: the list shows three digits of a
   // number, which two customers in one test database can share.
-  async function customerIdOf(metis: ReturnType<typeof devApp>["metis"], phone: string) {
-    const [identity] = await systemRun(metis.db, (tx) =>
+  async function customerIdOf(tirwen: ReturnType<typeof devApp>["tirwen"], phone: string) {
+    const [identity] = await systemRun(tirwen.db, (tx) =>
       tx
         .select({ customerId: customerIdentities.customerId })
         .from(customerIdentities)
@@ -572,11 +572,11 @@ describe("the development pages for reading conversations", () => {
   }
 
   it("lists customers with the number masked, and shows a conversation with its runs", async () => {
-    const { metis } = devApp(cardThenReply("7", "Saved your size."));
+    const { tirwen } = devApp(cardThenReply("7", "Saved your size."));
     const phone = `+1555${String(Date.now()).slice(-7)}`;
-    await devText(metis, phone, "My shoe size is 7");
+    await devText(tirwen, phone, "My shoe size is 7");
 
-    const list = await metis.http.request("/dev/conversations");
+    const list = await tirwen.http.request("/dev/conversations");
     expect(list.status).toBe(200);
     expect(list.headers.get("content-security-policy")).toBe(
       "default-src 'none'; style-src 'unsafe-inline'",
@@ -584,12 +584,12 @@ describe("the development pages for reading conversations", () => {
     expect(list.headers.get("x-content-type-options")).toBe("nosniff");
     expect(list.headers.get("cache-control")).toBe("no-store");
     const listed = await list.text();
-    const id = await customerIdOf(metis, phone);
+    const id = await customerIdOf(tirwen, phone);
     expect(listed).toContain(`<a href="/dev/conversations/${id}">${maskPhone(phone)}</a>`);
     expect(listed).not.toContain(phone);
     expect(listed).not.toContain(phone.slice(1));
 
-    const page = await metis.http.request(`/dev/conversations/${id}`);
+    const page = await tirwen.http.request(`/dev/conversations/${id}`);
     expect(page.status).toBe(200);
     expect(page.headers.get("content-security-policy")).toBe(
       "default-src 'none'; style-src 'unsafe-inline'",
@@ -612,16 +612,16 @@ describe("the development pages for reading conversations", () => {
 
   it("escapes her words, a tool's arguments and the model's words", async () => {
     const nasty = `<script>alert("x")</script> it's <b>`;
-    const { metis } = devApp((request) => {
+    const { tirwen } = devApp((request) => {
       const done = request.messages.filter((message) => message.role === "tool").length;
       return done === 0
         ? { toolCalls: [call("update_card", { field: "note", value: `<img src=x onerror="1">` })] }
         : { text: `<i>fine</i> & "done"`, toolCalls: [] };
     });
     const phone = `+1556${String(Date.now()).slice(-7)}`;
-    await devText(metis, phone, nasty);
+    await devText(tirwen, phone, nasty);
     const html = await (
-      await metis.http.request(`/dev/conversations/${await customerIdOf(metis, phone)}`)
+      await tirwen.http.request(`/dev/conversations/${await customerIdOf(tirwen, phone)}`)
     ).text();
     expect(html).not.toContain("<script");
     expect(html).not.toContain("<img");
@@ -634,63 +634,63 @@ describe("the development pages for reading conversations", () => {
   });
 
   it("does not list a customer who switched the use off, and answers 404 for her page", async () => {
-    const { metis, clock } = devApp(replyOnce("ok"));
+    const { tirwen, clock } = devApp(replyOnce("ok"));
     const phone = `+1557${String(Date.now()).slice(-7)}`;
-    await devText(metis, phone, "hello");
-    const id = await customerIdOf(metis, phone);
+    await devText(tirwen, phone, "hello");
+    const id = await customerIdOf(tirwen, phone);
     expect(id).not.toBe("");
-    await systemRun(metis.db, (tx) => setImprovementUse(tx, id, false, clock.now()));
+    await systemRun(tirwen.db, (tx) => setImprovementUse(tx, id, false, clock.now()));
 
-    expect(await (await metis.http.request("/dev/conversations")).text()).not.toContain(id);
-    const page = await metis.http.request(`/dev/conversations/${id}`);
+    expect(await (await tirwen.http.request("/dev/conversations")).text()).not.toContain(id);
+    const page = await tirwen.http.request(`/dev/conversations/${id}`);
     expect(page.status).toBe(404);
     expect(page.headers.get("cache-control")).toBe("no-store");
     expect(await page.text()).not.toContain("hello");
 
-    await systemRun(metis.db, (tx) => setImprovementUse(tx, id, true, clock.now()));
-    expect((await metis.http.request(`/dev/conversations/${id}`)).status).toBe(200);
+    await systemRun(tirwen.db, (tx) => setImprovementUse(tx, id, true, clock.now()));
+    expect((await tirwen.http.request(`/dev/conversations/${id}`)).status).toBe(200);
   });
 
   it("answers 404 for an id that is not one, or is nobody's", async () => {
-    const { metis } = devApp(replyOnce("ok"));
-    expect((await metis.http.request("/dev/conversations/not-an-id")).status).toBe(404);
+    const { tirwen } = devApp(replyOnce("ok"));
+    expect((await tirwen.http.request("/dev/conversations/not-an-id")).status).toBe(404);
     expect(
-      (await metis.http.request("/dev/conversations/00000000-0000-4000-8000-000000000000")).status,
+      (await tirwen.http.request("/dev/conversations/00000000-0000-4000-8000-000000000000")).status,
     ).toBe(404);
   });
 
   it("is there in development with Linq connected, where /dev/text is not", async () => {
-    const { metis } = devApp(replyOnce("ok"), {
+    const { tirwen } = devApp(replyOnce("ok"), {
       ...devEnv,
       LINQ_API_KEY: "linq-test-key",
       LINQ_WEBHOOK_SECRET: `whsec_${Buffer.alloc(24, 3).toString("base64")}`,
       LINQ_FROM_NUMBER: "+15550100100",
     } as typeof devEnv);
-    expect((await metis.http.request("/dev/conversations")).status).toBe(200);
-    expect((await metis.http.request("/dev/text", { method: "POST", body: "{}" })).status).toBe(
+    expect((await tirwen.http.request("/dev/conversations")).status).toBe(200);
+    expect((await tirwen.http.request("/dev/text", { method: "POST", body: "{}" })).status).toBe(
       404,
     );
   });
 
   it("is not registered in production or in the test setting", async () => {
-    const production = createMetis(
+    const production = createTirwen(
       loadConfig({
         TIRWEN_ENV: "production",
         DATABASE_URL: "postgres://unused",
         TIRWEN_VAULT_KEY: Buffer.alloc(32, 7).toString("base64"),
         OPENAI_API_KEY: "unused",
-        PUBLIC_BASE_URL: "https://metis.test",
+        PUBLIC_BASE_URL: "https://tirwen.test",
       } as NodeJS.ProcessEnv),
       {
         database,
         model: new ScriptedModel([]),
-        adapters: harness(database).metis.fakes as never,
+        adapters: harness(database).tirwen.fakes as never,
       },
     );
     const id = "00000000-0000-4000-8000-000000000000";
-    for (const metis of [production, harness(database).metis]) {
-      expect((await metis.http.request("/dev/conversations")).status).toBe(404);
-      const page = await metis.http.request(`/dev/conversations/${id}`);
+    for (const tirwen of [production, harness(database).tirwen]) {
+      expect((await tirwen.http.request("/dev/conversations")).status).toBe(404);
+      const page = await tirwen.http.request(`/dev/conversations/${id}`);
       expect(page.status).toBe(404);
       // Hono's own "not found", not this file's page.
       expect(page.headers.get("content-security-policy")).toBeNull();
@@ -700,7 +700,7 @@ describe("the development pages for reading conversations", () => {
 
 describe("the folder for the in-process database", () => {
   it("is made, with the folders above it, when PGLITE_DATA_DIR names one that is not there", async () => {
-    const base = mkdtempSync(join(tmpdir(), "metis-pglite-"));
+    const base = mkdtempSync(join(tmpdir(), "tirwen-pglite-"));
     const dir = join(base, ".data", "pglite");
     try {
       expect(existsSync(join(base, ".data"))).toBe(false);
@@ -806,10 +806,10 @@ describe("an answer that was set aside", () => {
   });
 
   it("is shown on the development page with the model that gave each answer", async () => {
-    const metis = createMetis(
+    const tirwen = createTirwen(
       loadConfig({
         TIRWEN_ENV: "development",
-        PUBLIC_BASE_URL: "https://metis.test",
+        PUBLIC_BASE_URL: "https://tirwen.test",
         // Her number has not signed up on the website: this test is about the page.
         SIGNUP_REQUIRED: "off",
       } as NodeJS.ProcessEnv),
@@ -821,19 +821,19 @@ describe("an answer that was set aside", () => {
       },
     );
     const phone = newPhone();
-    const sent = await metis.http.request("/dev/text", {
+    const sent = await tirwen.http.request("/dev/text", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ from: phone, body: ASK }),
     });
     expect(sent.status).toBe(200);
-    const [identity] = await systemRun(metis.db, (tx) =>
+    const [identity] = await systemRun(tirwen.db, (tx) =>
       tx
         .select({ customerId: customerIdentities.customerId })
         .from(customerIdentities)
         .where(eq(customerIdentities.value, phone)),
     );
-    const page = await metis.http.request(`/dev/conversations/${identity?.customerId}`);
+    const page = await tirwen.http.request(`/dev/conversations/${identity?.customerId}`);
     const html = await page.text();
 
     expect(html).toContain("step 2: model by gpt-6.1-terra");
@@ -849,7 +849,7 @@ describe("an answer that was set aside", () => {
     expect(html).toContain("gpt-6.1-sol: 0 in, 0 out");
     // The call was asked for and never made, so the run is not labelled as a booking.
     expect(html).not.toContain("tool call: book_by_phone");
-    expect(metis.fakes?.voice.calls).toHaveLength(0);
-    expect(metis.fakes?.messaging.bodies()).toEqual(["Which day suits you?"]);
+    expect(tirwen.fakes?.voice.calls).toHaveLength(0);
+    expect(tirwen.fakes?.messaging.bodies()).toEqual(["Which day suits you?"]);
   });
 });

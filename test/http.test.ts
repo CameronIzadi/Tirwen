@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createMetis } from "../src/app.js";
+import { createTirwen } from "../src/app.js";
 import { FakeMessaging, FakeVoice } from "../src/channels/fake.js";
 import { loadConfig } from "../src/config.js";
 import type { Database } from "../src/db/client.js";
@@ -21,21 +21,21 @@ const productionConfig = () =>
     DATABASE_URL: "postgres://unused",
     TIRWEN_VAULT_KEY: Buffer.alloc(32, 7).toString("base64"),
     OPENAI_API_KEY: "unused",
-    PUBLIC_BASE_URL: "https://metis.test",
+    PUBLIC_BASE_URL: "https://tirwen.test",
   } as NodeJS.ProcessEnv);
 
 describe("web server", () => {
   it("answers the health check", async () => {
-    const metis = createMetis(devConfig(), { database });
-    const response = await metis.http.request("/health");
+    const tirwen = createTirwen(devConfig(), { database });
+    const response = await tirwen.http.request("/health");
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true });
   });
 
   it("runs a text end to end through the development endpoints, with the demo model", async () => {
-    const metis = createMetis(devConfig(), { database });
+    const tirwen = createTirwen(devConfig(), { database });
     const phone = newPhone();
-    const sent = await metis.http.request("/dev/text", {
+    const sent = await tirwen.http.request("/dev/text", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -46,7 +46,7 @@ describe("web server", () => {
     expect(sent.status).toBe(200);
     expect(((await sent.json()) as { status: string }).status).toBe("accepted");
 
-    const outbox = (await (await metis.http.request("/dev/outbox")).json()) as {
+    const outbox = (await (await tirwen.http.request("/dev/outbox")).json()) as {
       texts: { to: string; body: string }[];
       calls: { callId: string; brief: { businessName: string; openingLine: string } }[];
     };
@@ -54,7 +54,7 @@ describe("web server", () => {
     expect(outbox.calls[0]?.brief.businessName).toBe("Halo Nails");
     expect(outbox.texts).toEqual([{ to: phone, channel: "imessage", body: "On it. Calling now." }]);
 
-    const ended = await metis.http.request("/dev/call-ended", {
+    const ended = await tirwen.http.request("/dev/call-ended", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -64,31 +64,31 @@ describe("web server", () => {
       }),
     });
     expect(ended.status).toBe(200);
-    const after = (await (await metis.http.request("/dev/outbox")).json()) as {
+    const after = (await (await tirwen.http.request("/dev/outbox")).json()) as {
       texts: { body: string }[];
     };
     expect(after.texts.at(-1)?.body).toBe("Booked. Thursday at 5:30 with Kim, gel manicure, $45.");
   });
 
   it("rejects a malformed development request", async () => {
-    const metis = createMetis(devConfig(), { database });
-    const response = await metis.http.request("/dev/text", { method: "POST", body: "not json" });
+    const tirwen = createTirwen(devConfig(), { database });
+    const response = await tirwen.http.request("/dev/text", { method: "POST", body: "not json" });
     expect(response.status).toBe(400);
   });
 
   it("refuses to start in production on stand-in providers", () => {
-    expect(() => createMetis(productionConfig(), { database })).toThrow(
+    expect(() => createTirwen(productionConfig(), { database })).toThrow(
       /needs real texting and voice providers/,
     );
   });
 
   it("has no development endpoints in production", async () => {
-    const metis = createMetis(productionConfig(), {
+    const tirwen = createTirwen(productionConfig(), {
       database,
       adapters: { messaging: new FakeMessaging(), voice: new FakeVoice() },
     });
-    expect((await metis.http.request("/dev/outbox")).status).toBe(404);
-    expect((await metis.http.request("/dev/text", { method: "POST" })).status).toBe(404);
-    expect((await metis.http.request("/health")).status).toBe(200);
+    expect((await tirwen.http.request("/dev/outbox")).status).toBe(404);
+    expect((await tirwen.http.request("/dev/text", { method: "POST" })).status).toBe(404);
+    expect((await tirwen.http.request("/health")).status).toBe(200);
   });
 });

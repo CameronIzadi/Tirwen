@@ -4,7 +4,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ModelRequest } from "../src/agent/model.js";
 import { OpenAIModel, type PictureDetail } from "../src/agent/models/openai.js";
-import { createMetis } from "../src/app.js";
+import { createTirwen } from "../src/app.js";
 import { loadConfig, SettingsError } from "../src/config.js";
 import { DiskBlobs, MemoryBlobs } from "../src/pictures/blobs.js";
 import { R2Blobs } from "../src/pictures/blobs-r2.js";
@@ -192,7 +192,7 @@ const R2_ENV = {
   R2_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
   R2_ACCESS_KEY_ID: "access-key-id-for-tests",
   R2_SECRET_ACCESS_KEY: "secret-for-tests-that-must-not-print",
-  R2_BUCKET: "metis-pictures",
+  R2_BUCKET: "tirwen-pictures",
 };
 
 describe("the settings for pictures", () => {
@@ -226,7 +226,7 @@ describe("the settings for pictures", () => {
   });
 
   it("takes the four R2 settings together and refuses part of them, naming what is missing and no value", () => {
-    expect(env(R2_ENV).R2_BUCKET).toBe("metis-pictures");
+    expect(env(R2_ENV).R2_BUCKET).toBe("tirwen-pictures");
     const { R2_BUCKET: _bucket, ...partial } = R2_ENV;
     const said = settingsError(partial);
     expect(said).toBe("Cloudflare R2 needs all of its settings together. Missing: R2_BUCKET");
@@ -250,7 +250,7 @@ describe("where the app keeps pictures", () => {
   const inner = (store: unknown) => (store as { inner: unknown } | undefined)?.inner;
 
   it("uses memory outside production, a folder when one is named, and R2 when its settings are given, always sealed", async () => {
-    const memory = createMetis(env({}));
+    const memory = createTirwen(env({}));
     expect(memory.blobs?.name).toBe("sealed memory");
     expect(inner(memory.blobs)).toBeInstanceOf(MemoryBlobs);
     expect(memory.pictures).toBeDefined();
@@ -258,31 +258,31 @@ describe("where the app keeps pictures", () => {
     expect(memory.pictureIntake).toBeUndefined();
     await memory.close();
 
-    const disk = createMetis(env({ PICTURES_DIR: "does-not-need-to-exist-yet" }));
+    const disk = createTirwen(env({ PICTURES_DIR: "does-not-need-to-exist-yet" }));
     expect(disk.blobs?.name).toBe("sealed disk");
     expect(inner(disk.blobs)).toBeInstanceOf(DiskBlobs);
     await disk.close();
 
-    const r2 = createMetis(env({ ...R2_ENV, PICTURES_DIR: "ignored-when-r2-is-set" }));
+    const r2 = createTirwen(env({ ...R2_ENV, PICTURES_DIR: "ignored-when-r2-is-set" }));
     expect(r2.blobs?.name).toBe("sealed r2");
     expect(inner(r2.blobs)).toBeInstanceOf(R2Blobs);
     await r2.close();
 
-    const asked = createMetis(env({}), { pictureIntake: true });
+    const asked = createTirwen(env({}), { pictureIntake: true });
     expect(asked.pictureIntake).toBeDefined();
     await asked.close();
   });
 
   it("seals whatever store a test hands it", async () => {
     const raw = new MemoryBlobs();
-    const metis = createMetis(env({}), { blobs: raw });
+    const tirwen = createTirwen(env({}), { blobs: raw });
     const id = "44444444-4444-4444-8444-444444444444";
     const picture = await jpeg();
-    await metis.blobs?.put("kept", id, picture);
+    await tirwen.blobs?.put("kept", id, picture);
     const stored = await raw.get("kept", id);
     expect(stored?.length).toBe(picture.length + 28);
     expect(Buffer.from(stored ?? []).equals(Buffer.from(picture))).toBe(false);
-    await metis.close();
+    await tirwen.close();
   });
 });
 

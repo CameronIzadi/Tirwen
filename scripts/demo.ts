@@ -13,7 +13,7 @@
 import { randomUUID } from "node:crypto";
 import sharp from "sharp";
 import { comingSaturday } from "../src/agent/models/demo.js";
-import { createMetis } from "../src/app.js";
+import { createTirwen } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import type { Clock } from "../src/core/clock.js";
 import { checkPicture } from "../src/pictures/check.js";
@@ -29,24 +29,24 @@ let clockOffsetMs = 0;
 const clock: Clock = { now: () => new Date(Date.now() + clockOffsetMs) };
 // The making of pictures is held until the demo lets it run, so that the texts print in
 // the order a real maker's minutes would give them.
-const metis = createMetis(config, { clock, pictureWorkMode: "manual" });
-await metis.migrate();
+const tirwen = createTirwen(config, { clock, pictureWorkMode: "manual" });
+await tirwen.migrate();
 if (
-  !metis.fakes ||
-  !metis.fakeBooking ||
-  !metis.fakePlaces ||
-  !metis.fakeCatalogue ||
-  !metis.fakeImageMaker ||
-  !metis.blobs
+  !tirwen.fakes ||
+  !tirwen.fakeBooking ||
+  !tirwen.fakePlaces ||
+  !tirwen.fakeCatalogue ||
+  !tirwen.fakeImageMaker ||
+  !tirwen.blobs
 ) {
   throw new Error("the demo expects the stand-in providers");
 }
-const imageMaker = metis.fakeImageMaker;
+const imageMaker = tirwen.fakeImageMaker;
 // Read through a function: the count changes while the background work runs.
 const picturesAsked = () => imageMaker.attempts;
-const blobs = metis.blobs;
-const { messaging, voice } = metis.fakes;
-const calendar = metis.fakeBooking;
+const blobs = tirwen.blobs;
+const { messaging, voice } = tirwen.fakes;
+const calendar = tirwen.fakeBooking;
 
 const HER_NUMBER = "+15550100111";
 let shown = 0;
@@ -54,7 +54,7 @@ let shown = 0;
 function showNewTexts(): void {
   for (const entry of messaging.sent.slice(shown)) {
     const [first, ...rest] = entry.message.body.split("\n");
-    console.log(`  Metis -> her:  ${first}`);
+    console.log(`  Tirwen -> her:  ${first}`);
     for (const line of rest) {
       console.log(`                 ${line}`);
     }
@@ -76,7 +76,7 @@ function showNewTexts(): void {
  */
 async function sheSendsPhotos(body: string, colours: [number, number, number][]): Promise<void> {
   console.log(
-    `  Her -> Metis:  ${body}  [${colours.length} photo${colours.length === 1 ? "" : "s"}]`,
+    `  Her -> Tirwen:  ${body}  [${colours.length} photo${colours.length === 1 ? "" : "s"}]`,
   );
   const pictures = [];
   for (const [r, g, b] of colours) {
@@ -98,7 +98,7 @@ async function sheSendsPhotos(body: string, colours: [number, number, number][])
       height: checked.height,
     });
   }
-  await metis.router.ingestExternal({
+  await tirwen.router.ingestExternal({
     type: "message.received",
     source: "demo",
     externalId: `demo-${Date.now()}-${Math.random()}`,
@@ -111,8 +111,8 @@ async function sheSendsPhotos(body: string, colours: [number, number, number][])
 }
 
 async function sheTexts(body: string): Promise<void> {
-  console.log(`  Her -> Metis:  ${body}`);
-  await metis.router.ingestExternal({
+  console.log(`  Her -> Tirwen:  ${body}`);
+  await tirwen.router.ingestExternal({
     type: "message.received",
     source: "demo",
     externalId: `demo-${Date.now()}-${Math.random()}`,
@@ -123,9 +123,9 @@ async function sheTexts(body: string): Promise<void> {
   showNewTexts();
 }
 
-// Two made-up salons that have approved Metis on their booking platform, with open times
+// Two made-up salons that have approved Tirwen on their booking platform, with open times
 // on the coming Saturday. The stand-in calendar holds them in memory.
-await metis.directory.connect({
+await tirwen.directory.connect({
   platform: calendar.platform,
   externalRef: "luna-salon",
   name: "Luna Salon",
@@ -133,7 +133,7 @@ await metis.directory.connect({
   // A place that a search finds is this salon only when it has this number.
   phone: "+12015550100",
 });
-await metis.directory.connect({
+await tirwen.directory.connect({
   platform: calendar.platform,
   externalRef: "studio-nine",
   name: "Studio Nine",
@@ -142,7 +142,7 @@ calendar.seedDemoSalons(comingSaturday(new Date(), "America/New_York").from);
 
 console.log("\nPART ONE. Booking directly, with no call.");
 
-console.log("\n1. She texts Metis for the first time. That text creates her account.\n");
+console.log("\n1. She texts Tirwen for the first time. That text creates her account.\n");
 await sheTexts("Hi, I'm Maya");
 
 console.log("\n2. She asks. Code looks in the connected salons' calendars and writes the text.\n");
@@ -176,7 +176,7 @@ const placed = voice.calls[0];
 if (!placed) {
   throw new Error("the demo expected a call to be placed");
 }
-console.log("\n2. Metis placed a call. This is what the voice agent was given:\n");
+console.log("\n2. Tirwen placed a call. This is what the voice agent was given:\n");
 console.log(`  To:            ${placed.brief.businessName} (${placed.brief.toNumber})`);
 console.log(`  Opening line:  ${placed.brief.openingLine}`);
 console.log(`  Goal:          ${placed.brief.goal}`);
@@ -185,7 +185,7 @@ for (const fact of placed.brief.facts) {
 }
 
 console.log("\n3. The call ends. The report is outside content, so that run can only tell her.\n");
-await metis.router.ingestExternal({
+await tirwen.router.ingestExternal({
   type: "call.ended",
   source: "demo",
   externalId: `ended-${placed.brief.callId}`,
@@ -208,7 +208,7 @@ const hours = timerSettings.reminderLeadMinutes / 60;
 console.log(
   "\n1. Housekeeping runs, as it does every minute, and writes the timers that are owed.\n",
 );
-const first = await metis.housekeeping();
+const first = await tirwen.housekeeping();
 console.log(`  Timers written: ${first.timers.planned}`);
 
 if (first.timers.planned === 0) {
@@ -232,7 +232,7 @@ if (first.timers.planned === 0) {
       `\n2. The clock is moved to ${clock.now().toISOString()}, the day before the appointment. Housekeeping runs again.`,
     );
     console.log("   No model is asked: code checks the stored booking and sends fixed words.\n");
-    const second = await metis.housekeeping();
+    const second = await tirwen.housekeeping();
     console.log(`  Timers raised:  ${second.timers.raised}`);
     if (messaging.sent.length === shown) {
       console.log("  No text was sent.");
@@ -245,7 +245,7 @@ console.log("\nPART FOUR. Finding a place she did not name.");
 
 // Four made-up places in the stand-in place search. One of them is Luna Salon, which is
 // connected, so it is listed first as one that needs no call.
-metis.fakePlaces.seedDemoPlaces();
+tirwen.fakePlaces.seedDemoPlaces();
 
 console.log("\n1. She asks for a kind of place. Code searches, stores what it found and");
 console.log("   writes the list.\n");
@@ -294,13 +294,13 @@ await sheSendsPhotos("And this is me", [[150, 120, 100]]);
 console.log("\n2. She asks. The model names her photos by id and describes seven outfits.");
 console.log("   Code checks her limits, records the request and answers at once.\n");
 await sheTexts("Dress me for the week");
-if (metis.pictureWork.waiting !== 1 || picturesAsked() !== 0) {
+if (tirwen.pictureWork.waiting !== 1 || picturesAsked() !== 0) {
   throw new Error("the demo expected one request for pictures, recorded and not yet made");
 }
 
 console.log("\n3. In the background, code asks the image maker once for each picture, and");
 console.log("   then texts her the ones that were made, in fixed words.\n");
-await metis.pictureWork.drain();
+await tirwen.pictureWork.drain();
 showNewTexts();
 const carried = messaging.sent.at(-1)?.message.media ?? [];
 if (carried.length !== 7 || picturesAsked() !== 7) {
@@ -312,4 +312,4 @@ console.log(`  Pictures on that one text:            ${carried.length}`);
 console.log(
   "\nNothing left this machine: the texting, voice, booking, place-search, catalogue and image-maker providers here are stand-ins.\n",
 );
-await metis.close();
+await tirwen.close();

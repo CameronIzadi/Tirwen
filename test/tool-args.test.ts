@@ -313,17 +313,17 @@ const SATURDAY_21 = new Date("2026-11-21T17:00:00Z");
 const lastOutputs = (h: Harness) => toolOutputs(h.model.requests.at(-1) as never);
 
 async function withSalons(h: Harness, lunaPhone?: string) {
-  const calendar = h.metis.fakeBooking;
+  const calendar = h.tirwen.fakeBooking;
   if (!calendar) {
     throw new Error("this harness has no stand-in calendar");
   }
-  await h.metis.directory.connect({
+  await h.tirwen.directory.connect({
     platform: calendar.platform,
     externalRef: "luna-salon",
     name: "Luna Salon",
     ...(lunaPhone ? { phone: lunaPhone } : {}),
   });
-  await h.metis.directory.connect({
+  await h.tirwen.directory.connect({
     platform: calendar.platform,
     externalRef: "studio-nine",
     name: "Studio Nine",
@@ -411,7 +411,7 @@ describe("the argument objects the real model sent, each now doing what was mean
     expect(looked).toEqual({
       ok: false,
       error:
-        "that business does not take bookings from Metis directly. If she gave its number, book_by_phone can call it.",
+        "that business does not take bookings from Tirwen directly. If she gave its number, book_by_phone can call it.",
     });
     expect(phoned).toMatchObject({ ok: true, status: "calling" });
     expect(h.voice.calls).toHaveLength(1);
@@ -444,7 +444,7 @@ describe("the argument objects the real model sent, each now doing what was mean
       }),
     });
     await withSalons(h, LUNA);
-    h.metis.fakePlaces?.seedDemoPlaces();
+    h.tirwen.fakePlaces?.seedDemoPlaces();
     const phone = newPhone();
     await h.text(phone, FIND);
     const scope = await h.scopeFor(phone);
@@ -477,7 +477,7 @@ describe("the argument objects the real model sent, each now doing what was mean
     expect(lastOutputs(h)[0]).toEqual({
       ok: false,
       error:
-        "that place does not take bookings from Metis directly. Use call_place with its place_id to phone it.",
+        "that place does not take bookings from Tirwen directly. Use call_place with its place_id to phone it.",
     });
   });
 
@@ -655,7 +655,7 @@ describe("a run her own text started never ends with nothing said to her", () =>
       scope.run((tx) => tx.select().from(actions).where(eq(actions.kind, "contact.share")));
     // Nothing is on record for it, so it is still owed.
     expect(await shares()).toEqual([]);
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     expect(h.messaging.cardAttempts).toBe(0);
 
     await h.text(phone, "thanks", { chatId: CHAT });
@@ -713,10 +713,10 @@ describe("a run her own text started never ends with nothing said to her", () =>
     if (result.status !== "accepted") {
       throw new Error("expected the text to be accepted");
     }
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx.update(events).set({ status: "received" }).where(eq(events.id, result.eventId)),
     );
-    await h.metis.runner.processEvent(result.eventId);
+    await h.tirwen.runner.processEvent(result.eventId);
     expect(h.messaging.bodies(phone)).toEqual([NOTHING_SAID_TEXT]);
   });
 
@@ -746,13 +746,13 @@ describe("a run her own text started never ends with nothing said to her", () =>
     if (result.status !== "accepted") {
       throw new Error("expected the text to be accepted");
     }
-    h.metis.inlineQueue?.pending.splice(0);
-    const stuck = h.metis.runner.processEvent(result.eventId);
+    h.tirwen.inlineQueue?.pending.splice(0);
+    const stuck = h.tirwen.runner.processEvent(result.eventId);
     while (h.model.requests.length === 0) {
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
     h.clock.advanceMinutes(11);
-    const second = await h.metis.runner.processEvent(result.eventId);
+    const second = await h.tirwen.runner.processEvent(result.eventId);
     expect(second.status).toBe("done");
     // The run that took over kept the task and said nothing, so it sent a line. One line.
     expect(h.messaging.bodies(phone)).toEqual([DONE_TEXT]);
@@ -790,7 +790,7 @@ describe("a run her own text started never ends with nothing said to her", () =>
     expect(callId).toBeDefined();
 
     // The report's run is the model's too, and here it says nothing.
-    const report = await h.metis.router.ingestExternal({
+    const report = await h.tirwen.router.ingestExternal({
       type: "call.ended",
       source: "test",
       externalId: `ended-${callId}`,

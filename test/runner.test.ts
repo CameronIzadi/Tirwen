@@ -86,7 +86,7 @@ describe("one run per event", () => {
       expect(h.model.requests).toHaveLength(2);
       expect(h.messaging.bodies()).toEqual(["Which salon?"]);
       expect(h.messaging.sent).toHaveLength(1);
-      const [event] = await systemRun(h.metis.db, (tx) =>
+      const [event] = await systemRun(h.tirwen.db, (tx) =>
         tx
           .select({ status: events.status, attempts: events.attempts })
           .from(events)
@@ -201,10 +201,10 @@ describe("one run per event", () => {
     expect(h.messaging.sent).toHaveLength(1);
 
     // Pretend the run crashed before it was marked done, and the queue retried it.
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx.update(events).set({ status: "received" }).where(eq(events.id, result.eventId)),
     );
-    await h.metis.runner.processEvent(result.eventId);
+    await h.tirwen.runner.processEvent(result.eventId);
     expect(h.messaging.sent).toHaveLength(1);
     // The second run is told she already has the reply, so it has no reason to send another.
     expect(everythingTheModelSaw(h.model)).toContain("already_sent");
@@ -217,8 +217,8 @@ describe("one run per event", () => {
       throw new Error("expected the text to be accepted");
     }
     const outcomes = await Promise.all([
-      h.metis.runner.processEvent(result.eventId),
-      h.metis.runner.processEvent(result.eventId),
+      h.tirwen.runner.processEvent(result.eventId),
+      h.tirwen.runner.processEvent(result.eventId),
     ]);
     expect(outcomes.map((outcome) => outcome.status).sort()).toEqual(["done", "skipped"]);
     expect(h.messaging.sent).toHaveLength(1);
@@ -239,16 +239,16 @@ describe("one run per event", () => {
     expect(await h.eventStatus(result.eventId)).toBe("failed");
     expect(h.messaging.sent).toHaveLength(0);
 
-    await expect(h.metis.runner.processEvent(result.eventId)).rejects.toThrow("the model is down");
+    await expect(h.tirwen.runner.processEvent(result.eventId)).rejects.toThrow("the model is down");
     expect(await h.eventStatus(result.eventId)).toBe("failed");
-    await expect(h.metis.runner.processEvent(result.eventId)).rejects.toThrow("the model is down");
+    await expect(h.tirwen.runner.processEvent(result.eventId)).rejects.toThrow("the model is down");
     expect(await h.eventStatus(result.eventId)).toBe("dropped");
     expect(h.messaging.bodies()).toEqual([
       "Sorry, I hit a problem with your last message. Could you send it again?",
     ]);
 
     // Nothing more happens to a dropped event.
-    expect((await h.metis.runner.processEvent(result.eventId)).status).toBe("skipped");
+    expect((await h.tirwen.runner.processEvent(result.eventId)).status).toBe("skipped");
   });
 
   it("tells the next run about a text to her that did not go through", async () => {
@@ -287,7 +287,7 @@ describe("one run per event", () => {
 
   it("hides a tool's failure from the model and keeps it on the run's record", async () => {
     const h = harness(database, { script: replyOnce("Got it.") });
-    h.metis.outbox.dispatch = async () => {
+    h.tirwen.outbox.dispatch = async () => {
       throw new Error("connection lost to db-internal-7");
     };
     const phone = newPhone();
@@ -310,20 +310,20 @@ describe("one run per event", () => {
     if (result.status !== "accepted") {
       throw new Error("expected the text to be accepted");
     }
-    await expect(h.metis.runner.processEvent(result.eventId)).rejects.toThrow("the model is down");
+    await expect(h.tirwen.runner.processEvent(result.eventId)).rejects.toThrow("the model is down");
     // On the third try the event is given up on, and the process dies before the text goes out.
-    const dispatch = h.metis.outbox.dispatch.bind(h.metis.outbox);
-    h.metis.outbox.dispatch = async () => {
+    const dispatch = h.tirwen.outbox.dispatch.bind(h.tirwen.outbox);
+    h.tirwen.outbox.dispatch = async () => {
       throw new Error("the process died");
     };
-    await expect(h.metis.runner.processEvent(result.eventId)).rejects.toThrow("the process died");
-    h.metis.outbox.dispatch = dispatch;
+    await expect(h.tirwen.runner.processEvent(result.eventId)).rejects.toThrow("the process died");
+    h.tirwen.outbox.dispatch = dispatch;
     expect(await h.eventStatus(result.eventId)).toBe("dropped");
     expect(h.messaging.sent).toHaveLength(0);
 
     // Dropping the event and writing the text down were one step, so the text is still there.
     h.clock.advanceMinutes(3);
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     expect(h.messaging.bodies(phone)).toEqual([
       "Sorry, I hit a problem with your last message. Could you send it again?",
     ]);
@@ -354,16 +354,16 @@ describe("one run per event", () => {
     if (result.status !== "accepted") {
       throw new Error("expected the text to be accepted");
     }
-    h.metis.inlineQueue?.pending.splice(0);
+    h.tirwen.inlineQueue?.pending.splice(0);
 
-    const stuck = h.metis.runner.processEvent(result.eventId);
+    const stuck = h.tirwen.runner.processEvent(result.eventId);
     while (h.model.requests.length === 0) {
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
 
     // Its hold on the event goes stale. A second worker takes the event over and finishes it.
     h.clock.advanceMinutes(11);
-    const second = await h.metis.runner.processEvent(result.eventId);
+    const second = await h.tirwen.runner.processEvent(result.eventId);
     expect(second.status).toBe("done");
 
     // The first run wakes up, finds its hold gone at its first write, and stops.
@@ -383,7 +383,7 @@ describe("one run per event", () => {
         // Each model turn takes four minutes, and the run writes between turns.
         h.clock.advanceMinutes(4);
         // A second worker tries to take the event over at every turn.
-        secondWorker.push((await h.metis.runner.processEvent(eventId)).status);
+        secondWorker.push((await h.tirwen.runner.processEvent(eventId)).status);
         return toolOutputs(request).length < 4
           ? { toolCalls: [call("remember_observation", { content: "still working" })] }
           : { toolCalls: [] };
@@ -394,9 +394,9 @@ describe("one run per event", () => {
       throw new Error("expected the text to be accepted");
     }
     eventId = result.eventId;
-    h.metis.inlineQueue?.pending.splice(0);
+    h.tirwen.inlineQueue?.pending.splice(0);
 
-    const done = await h.metis.runner.processEvent(eventId);
+    const done = await h.tirwen.runner.processEvent(eventId);
     expect(done.status).toBe("done");
     // Twenty minutes passed on the clock, twice what a silent run is allowed.
     expect(secondWorker).toEqual(["skipped", "skipped", "skipped", "skipped", "skipped"]);
@@ -451,10 +451,10 @@ describe("one customer's events in the order they arrived", () => {
     await h.text(phone, "saturday");
     await h.text(phone, "after 2 if possible");
     // The queue hands the jobs over backwards, as Inngest's dev server did.
-    h.metis.inlineQueue?.pending.reverse();
-    await h.metis.inlineQueue?.drain();
+    h.tirwen.inlineQueue?.pending.reverse();
+    await h.tirwen.inlineQueue?.drain();
 
-    expect(h.metis.inlineQueue?.failures).toEqual([]);
+    expect(h.tirwen.inlineQueue?.failures).toEqual([]);
     expect(await handledOrder(h, phone)).toEqual([
       "can you book me a haircut",
       "saturday",
@@ -475,7 +475,7 @@ describe("one customer's events in the order they arrived", () => {
     const first = accepted(await h.text(phone, "hello"));
     const asked = h.model.requests.length;
 
-    expect(await h.metis.runner.processWaiting(first.customerId)).toEqual({ ran: 0 });
+    expect(await h.tirwen.runner.processWaiting(first.customerId)).toEqual({ ran: 0 });
     expect(h.model.requests).toHaveLength(asked);
     expect(h.messaging.bodies(phone)).toEqual(["ok"]);
     expect(await herEvents(h, phone)).toEqual([["done", 1]]);
@@ -514,12 +514,12 @@ describe("one customer's events in the order they arrived", () => {
       ["received", 0],
     ]);
     // They failed in fixed words, so the queue brings them back after its own delay.
-    const said = h.metis.inlineQueue?.failures.map((failure) => (failure.error as Error).message);
+    const said = h.tirwen.inlineQueue?.failures.map((failure) => (failure.error as Error).message);
     expect(said).toEqual(["the model is down", RETRY_TOO_SOON, RETRY_TOO_SOON]);
 
     // Just inside the wait it is still held back.
     h.clock.advanceMinutes(9 / 60);
-    await expect(h.metis.runner.processWaiting(first.customerId)).rejects.toThrow(RETRY_TOO_SOON);
+    await expect(h.tirwen.runner.processWaiting(first.customerId)).rejects.toThrow(RETRY_TOO_SOON);
     expect(await herEvents(h, phone)).toEqual([
       ["failed", 1],
       ["received", 0],
@@ -528,10 +528,10 @@ describe("one customer's events in the order they arrived", () => {
 
     // Past it, the next job runs it. The wait is then counted from that try.
     h.clock.advanceMinutes(2 / 60);
-    await expect(h.metis.runner.processWaiting(first.customerId)).rejects.toThrow(
+    await expect(h.tirwen.runner.processWaiting(first.customerId)).rejects.toThrow(
       "the model is down",
     );
-    await expect(h.metis.runner.processWaiting(first.customerId)).rejects.toThrow(RETRY_TOO_SOON);
+    await expect(h.tirwen.runner.processWaiting(first.customerId)).rejects.toThrow(RETRY_TOO_SOON);
     expect(await herEvents(h, phone)).toEqual([
       ["failed", 2],
       ["received", 0],
@@ -543,12 +543,12 @@ describe("one customer's events in the order they arrived", () => {
     const h = harness(database, { queueMode: "manual", script: replyOnce("ok") });
     const phone = newPhone();
     const first = accepted(await h.text(phone, "hello"));
-    h.metis.inlineQueue?.pending.splice(0);
+    h.tirwen.inlineQueue?.pending.splice(0);
     // A hold written this instant, on an event no run has failed.
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx.update(events).set({ claimedAt: h.clock.now() }).where(eq(events.id, first.eventId)),
     );
-    expect(await h.metis.runner.processWaiting(first.customerId)).toEqual({ ran: 1 });
+    expect(await h.tirwen.runner.processWaiting(first.customerId)).toEqual({ ran: 1 });
     expect(await herEvents(h, phone)).toEqual([["done", 1]]);
   });
 
@@ -592,7 +592,7 @@ describe("one customer's events in the order they arrived", () => {
     // The first text was stored before its run failed, so it is on record too.
     expect(await handledOrder(h, phone)).toEqual(["one", "two", "three"]);
     // The job that gave up did all its work, so it is not reported as failed.
-    expect(h.metis.inlineQueue?.failures).toHaveLength(2);
+    expect(h.tirwen.inlineQueue?.failures).toHaveLength(2);
   });
 
   it("does not start a later text while another run holds an earlier one, and handles another customer meanwhile", async () => {
@@ -600,9 +600,9 @@ describe("one customer's events in the order they arrived", () => {
     const held = newPhone();
     const other = newPhone();
     const first = accepted(await h.text(held, "first"));
-    h.metis.inlineQueue?.pending.splice(0);
+    h.tirwen.inlineQueue?.pending.splice(0);
     // Pretend a run on another worker is in the middle of her first text.
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx
         .update(events)
         .set({ status: "processing", claimedAt: h.clock.now(), attempts: 1 })
@@ -610,7 +610,7 @@ describe("one customer's events in the order they arrived", () => {
     );
     await h.text(held, "second");
     await h.text(other, "hello from someone else");
-    await h.metis.inlineQueue?.drain();
+    await h.tirwen.inlineQueue?.drain();
 
     expect(await herEvents(h, held)).toEqual([
       ["processing", 1],
@@ -622,8 +622,8 @@ describe("one customer's events in the order they arrived", () => {
 
     // That run died. Housekeeping has the first text taken over, and the second follows it.
     h.clock.advanceMinutes(11);
-    await h.metis.housekeeping();
-    await h.metis.inlineQueue?.drain();
+    await h.tirwen.housekeeping();
+    await h.tirwen.inlineQueue?.drain();
     expect(await herEvents(h, held)).toEqual([
       ["done", 2],
       ["done", 1],
@@ -637,11 +637,11 @@ describe("one customer's events in the order they arrived", () => {
     const first = accepted(await h.text(phone, "one"));
     await h.text(phone, "two");
     await h.text(phone, "three");
-    h.metis.inlineQueue?.pending.splice(0);
+    h.tirwen.inlineQueue?.pending.splice(0);
 
     const outcomes = await Promise.all([
-      h.metis.runner.processWaiting(first.customerId),
-      h.metis.runner.processWaiting(first.customerId),
+      h.tirwen.runner.processWaiting(first.customerId),
+      h.tirwen.runner.processWaiting(first.customerId),
     ]);
     expect(outcomes.reduce((sum, outcome) => sum + outcome.ran, 0)).toBe(3);
     expect(await herEvents(h, phone)).toEqual([
@@ -983,7 +983,7 @@ describe("which model answers", () => {
     await h.text(phone, ASK_HALO);
     const before = h.model.requests.length;
     const callId = h.voice.calls[0]?.brief.callId;
-    await h.metis.router.ingestExternal({
+    await h.tirwen.router.ingestExternal({
       type: "call.ended",
       source: "test",
       externalId: `ended-${callId}`,
@@ -1094,7 +1094,7 @@ describe("which model answers", () => {
     // The next try starts again on the first model and does not save the business twice.
     fail = false;
     h.clock.advanceMinutes(1);
-    await h.metis.runner.processEvent(event?.id ?? "");
+    await h.tirwen.runner.processEvent(event?.id ?? "");
     expect(h.voice.calls).toHaveLength(1);
     expect(h.messaging.bodies()).toEqual(["On it. Calling Halo Nails now."]);
     const stored = await runsAndSteps(h, phone);

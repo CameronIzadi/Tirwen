@@ -1,8 +1,8 @@
 {
-  "name": "metis",
+  "name": "tirwen",
   "version": "0.1.0",
   "private": true,
-  "description": "Metis: an always-on agent that a customer texts. It books appointments by phone, finds things to buy and remembers.",
+  "description": "Tirwen: an always-on agent that a customer texts. It books appointments by phone, finds things to buy and remembers.",
   "type": "module",
   "engines": {
     "node": ">=20.19"

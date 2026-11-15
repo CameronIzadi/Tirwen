@@ -1,5 +1,5 @@
 import { serve } from "@hono/node-server";
-import { createMetis } from "./app.js";
+import { createTirwen } from "./app.js";
 import { failureText, loadConfig, loadEnvFile, runEntryPoint } from "./config.js";
 
 // Everything the server does at start is inside this one call, so that no error leaves
@@ -8,13 +8,13 @@ await runEntryPoint("Starting the server", async () => {
   // Settings come from .env when there is one. What is already in the environment wins.
   loadEnvFile();
   const config = loadConfig();
-  const metis = createMetis(config);
+  const tirwen = createTirwen(config);
   const production = config.TIRWEN_ENV === "production";
 
   if (!production) {
     // Locally the database may be brand new, so bring it up to date on start.
     // In production, run `npm run db:migrate` as a deliberate step instead.
-    await metis.migrate();
+    await tirwen.migrate();
     if (!config.OPENAI_API_KEY) {
       console.log("No OPENAI_API_KEY set: using the scripted demo model.");
     }
@@ -31,7 +31,7 @@ await runEntryPoint("Starting the server", async () => {
   if (config.QUEUE === "inline") {
     // With Inngest, housekeeping is a scheduled function. Without it, a plain timer does the job.
     setInterval(() => {
-      metis.housekeeping().catch((error: unknown) => {
+      tirwen.housekeeping().catch((error: unknown) => {
         // A database error carries the query's values, which can be her text, her number
         // or an approval link's sealed text. So only what failureText allows is printed.
         console.error(`housekeeping failed: ${failureText(error)}`);
@@ -42,8 +42,8 @@ await runEntryPoint("Starting the server", async () => {
   // Outside production the server has endpoints that can pose as any customer, so it
   // listens on this machine only.
   const hostname = production ? "0.0.0.0" : "127.0.0.1";
-  const server = serve({ fetch: metis.http.fetch, port: config.PORT, hostname }, (info) => {
-    console.log(`Metis is listening on http://${hostname}:${info.port} (${config.TIRWEN_ENV})`);
+  const server = serve({ fetch: tirwen.http.fetch, port: config.PORT, hostname }, (info) => {
+    console.log(`Tirwen is listening on http://${hostname}:${info.port} (${config.TIRWEN_ENV})`);
   });
   // serve() returns before the port is taken. A port already in use is reported later,
   // as an event, after the call above has finished. With no listener Node would print

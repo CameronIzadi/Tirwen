@@ -79,7 +79,7 @@ export interface Overrides {
   pictureWorkMode?: "immediate" | "manual";
 }
 
-export interface Metis {
+export interface Tirwen {
   config: Config;
   db: Db;
   http: Hono;
@@ -136,7 +136,7 @@ export interface Metis {
 }
 
 /** Puts the pieces together. This is the only place that knows about all of them. */
-export function createMetis(config: Config, overrides: Overrides = {}): Metis {
+export function createTirwen(config: Config, overrides: Overrides = {}): Tirwen {
   const clock = overrides.clock ?? systemClock;
   const database =
     overrides.database ??
@@ -475,7 +475,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     router,
     approvals,
     // With a real texting provider there is no way to pose as a customer: a posed first
-    // text would make Metis send a real text to a stranger's number.
+    // text would make Tirwen send a real text to a stranger's number.
     dev:
       config.TIRWEN_ENV !== "production" && fakes
         ? { messaging: linq ? undefined : fakes.messaging, voice: fakes.voice }

@@ -33,7 +33,7 @@ export interface ApprovalsDeps {
   db: Db;
   clock: Clock;
   vault: Vault;
-  /** Where the approval pages are served, such as https://metis.example. */
+  /** Where the approval pages are served, such as https://tirwen.example. */
   baseUrl: string;
   ttlMinutes: number;
 }

@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { createMetis } from "../src/app.js";
+import { createTirwen } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import type { Database } from "../src/db/client.js";
 import { PlaceDesk } from "../src/places/desk.js";
@@ -475,14 +475,14 @@ describe("wiring", () => {
       TIRWEN_ENV: "development",
       GOOGLE_PLACES_API_KEY: API_KEY,
     } as NodeJS.ProcessEnv);
-    const metis = createMetis(config, { database, fetch: fn });
-    expect(metis.fakePlaces).toBeUndefined();
+    const tirwen = createTirwen(config, { database, fetch: fn });
+    expect(tirwen.fakePlaces).toBeUndefined();
     // Nothing is asked of Google just by starting.
     expect(calls).toHaveLength(0);
   });
 
   it("keeps the stand-in when no key is set, and when providers are given by hand", () => {
-    const none = createMetis(loadConfig({ TIRWEN_ENV: "development" } as NodeJS.ProcessEnv), {
+    const none = createTirwen(loadConfig({ TIRWEN_ENV: "development" } as NodeJS.ProcessEnv), {
       database,
     });
     expect(none.fakePlaces).toBeDefined();
@@ -490,7 +490,7 @@ describe("wiring", () => {
       TIRWEN_ENV: "development",
       GOOGLE_PLACES_API_KEY: API_KEY,
     } as NodeJS.ProcessEnv);
-    const byHand = createMetis(config, { database, placeProviders: [] });
+    const byHand = createTirwen(config, { database, placeProviders: [] });
     expect(byHand.fakePlaces).toBeUndefined();
   });
 });

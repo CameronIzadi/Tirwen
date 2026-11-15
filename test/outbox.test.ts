@@ -22,7 +22,7 @@ async function withRecordedCall(h: Harness) {
   const scope = await h.scopeFor(phone);
   const businessId = await h.addNamedSalon(scope);
   const { action } = await scope.run((tx) =>
-    h.metis.outbox.record(tx, {
+    h.tirwen.outbox.record(tx, {
       customerId: scope.customerId,
       kind: "call.place",
       businessId,
@@ -53,7 +53,7 @@ describe("the action record", () => {
     const h = harness(database);
     const { scope, action } = await withRecordedCall(h);
     const again = await scope.run((tx) =>
-      h.metis.outbox.record(tx, {
+      h.tirwen.outbox.record(tx, {
         customerId: scope.customerId,
         kind: "call.place",
         idempotencyKey: action.idempotencyKey,
@@ -72,7 +72,7 @@ describe("the action record", () => {
     const { scope } = await withRecordedCall(h);
     await expect(
       scope.run((tx) =>
-        h.metis.outbox.record(tx, {
+        h.tirwen.outbox.record(tx, {
           customerId: scope.customerId,
           kind: "call.place",
           idempotencyKey: "no-grant",
@@ -88,10 +88,10 @@ describe("the action record", () => {
     const h = harness(database);
     const { scope, action, status } = await withRecordedCall(h);
     const results = await Promise.all([
-      h.metis.outbox.dispatch(scope, action.id),
-      h.metis.outbox.dispatch(scope, action.id),
+      h.tirwen.outbox.dispatch(scope, action.id),
+      h.tirwen.outbox.dispatch(scope, action.id),
     ]);
-    const third = await h.metis.outbox.dispatch(scope, action.id);
+    const third = await h.tirwen.outbox.dispatch(scope, action.id);
     expect(results.map((result) => result.status).sort()).toEqual(["sent", "skipped"]);
     expect(third.status).toBe("skipped");
     expect(h.voice.attempts).toBe(1);
@@ -109,7 +109,7 @@ describe("the action record", () => {
       );
       seenWhilePlacing = row?.status;
     };
-    await h.metis.outbox.dispatch(scope, action.id);
+    await h.tirwen.outbox.dispatch(scope, action.id);
     expect(seenWhilePlacing).toBe("queued");
   });
 
@@ -117,7 +117,7 @@ describe("the action record", () => {
     const h = harness(database);
     const { scope, action, status } = await withRecordedCall(h);
     h.voice.mode = "unknown";
-    const result = await h.metis.outbox.dispatch(scope, action.id);
+    const result = await h.tirwen.outbox.dispatch(scope, action.id);
     expect(result.status).toBe("unknown");
     expect(await status()).toBe("unknown");
     expect(h.messaging.bodies()).toEqual([
@@ -125,7 +125,7 @@ describe("the action record", () => {
     ]);
 
     h.voice.mode = "ok";
-    const retry = await h.metis.outbox.dispatch(scope, action.id);
+    const retry = await h.tirwen.outbox.dispatch(scope, action.id);
     expect(retry.status).toBe("skipped");
     expect(h.voice.attempts).toBe(1);
   });
@@ -134,7 +134,7 @@ describe("the action record", () => {
     const h = harness(database);
     const { scope, action, status } = await withRecordedCall(h);
     h.voice.mode = "refuse";
-    const result = await h.metis.outbox.dispatch(scope, action.id);
+    const result = await h.tirwen.outbox.dispatch(scope, action.id);
     expect(result.status).toBe("failed");
     expect(await status()).toBe("failed");
     expect(h.messaging.bodies()).toEqual(["I could not call Halo Nails. No call was placed."]);
@@ -150,7 +150,7 @@ describe("the action record", () => {
     );
     // A text whose secret is missing cannot be put together, so nothing can have gone out.
     const { action } = await scope.run((tx) =>
-      h.metis.outbox.record(tx, {
+      h.tirwen.outbox.record(tx, {
         customerId: scope.customerId,
         kind: "message.send",
         idempotencyKey: `missing-secret-${scope.customerId}`,
@@ -159,7 +159,7 @@ describe("the action record", () => {
         grant: allowMessageToCustomer(),
       }),
     );
-    const result = await h.metis.outbox.dispatch(scope, action.id);
+    const result = await h.tirwen.outbox.dispatch(scope, action.id);
     expect(result.status).toBe("failed");
     expect(h.messaging.attempts).toBe(0);
   });
@@ -173,7 +173,7 @@ describe("the action record", () => {
     }
     // An action that got recorded as approved some other way. The send-time check still holds.
     const { action } = await scope.run((tx) =>
-      h.metis.outbox.record(tx, {
+      h.tirwen.outbox.record(tx, {
         customerId: scope.customerId,
         kind: "call.place",
         businessId: salon.id,
@@ -189,7 +189,7 @@ describe("the action record", () => {
         grant: callGrant(),
       }),
     );
-    const result = await h.metis.outbox.dispatch(scope, action.id);
+    const result = await h.tirwen.outbox.dispatch(scope, action.id);
     expect(result.status).toBe("failed");
     expect(h.voice.attempts).toBe(0);
     expect(h.messaging.bodies()).toEqual(["I could not call Halo Nails. No call was placed."]);
@@ -200,7 +200,7 @@ describe("the action record", () => {
     const { scope, action, allActions } = await withRecordedCall(h);
     h.voice.mode = "unknown";
     h.messaging.mode = "unknown";
-    await h.metis.outbox.dispatch(scope, action.id);
+    await h.tirwen.outbox.dispatch(scope, action.id);
     const recorded = await allActions();
     expect(recorded.map((row) => `${row.kind} ${row.status}`).sort()).toEqual([
       "call.place unknown",
@@ -219,7 +219,7 @@ describe("the action record", () => {
     );
     await scope.run(async (tx) => {
       await tx.update(actions).set({ status: "unknown" }).where(eq(actions.id, action.id));
-      await h.metis.outbox.record(tx, {
+      await h.tirwen.outbox.record(tx, {
         customerId: scope.customerId,
         kind: "message.send",
         idempotencyKey: `orphan-notice-${action.id}`,
@@ -230,7 +230,7 @@ describe("the action record", () => {
     });
     expect(h.messaging.sent).toHaveLength(0);
     h.clock.advanceMinutes(3);
-    expect(await h.metis.outbox.sweepApproved(2)).toBeGreaterThanOrEqual(1);
+    expect(await h.tirwen.outbox.sweepApproved(2)).toBeGreaterThanOrEqual(1);
     expect(h.messaging.bodies()).toEqual(["I could not confirm the call."]);
   });
 
@@ -240,10 +240,10 @@ describe("the action record", () => {
     await scope.run((tx) =>
       tx.update(actions).set({ status: "awaiting_approval" }).where(eq(actions.id, action.id)),
     );
-    const result = await h.metis.outbox.dispatch(scope, action.id);
+    const result = await h.tirwen.outbox.dispatch(scope, action.id);
     expect(result.status).toBe("skipped");
     h.clock.advanceMinutes(10);
-    await h.metis.outbox.sweepApproved(2);
+    await h.tirwen.outbox.sweepApproved(2);
     expect(h.voice.attempts).toBe(0);
   });
 
@@ -251,15 +251,15 @@ describe("the action record", () => {
     const h = harness(database);
     const { action, status } = await withRecordedCall(h);
     // Pretend the process died right after claiming the action.
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx
         .update(actions)
         .set({ status: "sending", updatedAt: h.clock.now() })
         .where(eq(actions.id, action.id)),
     );
-    expect(await h.metis.outbox.sweepStuck(10)).toBe(0);
+    expect(await h.tirwen.outbox.sweepStuck(10)).toBe(0);
     h.clock.advanceMinutes(11);
-    expect(await h.metis.outbox.sweepStuck(10)).toBeGreaterThanOrEqual(1);
+    expect(await h.tirwen.outbox.sweepStuck(10)).toBeGreaterThanOrEqual(1);
     expect(await status()).toBe("unknown");
     expect(h.voice.attempts).toBe(0);
     expect(h.messaging.bodies()).toContain(
@@ -272,7 +272,7 @@ describe("the action record", () => {
     const { scope, action, status } = await withRecordedCall(h);
     // The business's number changes after the call was recorded and approved.
     await scope.run((tx) => tx.update(businesses).set({ phone: "+15550100200" }));
-    const result = await h.metis.outbox.dispatch(scope, action.id);
+    const result = await h.tirwen.outbox.dispatch(scope, action.id);
     expect(result.status).toBe("failed");
     expect(await status()).toBe("failed");
     expect(h.voice.attempts).toBe(0);
@@ -285,16 +285,16 @@ describe("the action record", () => {
     const conversationId = await scope.run((tx) =>
       ensureCustomerConversation(tx, scope.customerId),
     );
-    const link = "https://metis.test/a/SECRETTOKEN0123456789abcdefghijklmnopqrstu";
+    const link = "https://tirwen.test/a/SECRETTOKEN0123456789abcdefghijklmnopqrstu";
     const { action: text } = await scope.run((tx) =>
-      h.metis.outbox.record(tx, {
+      h.tirwen.outbox.record(tx, {
         customerId: scope.customerId,
         kind: "message.send",
         idempotencyKey: `echo-${action.id}`,
         payload: {
           conversationId,
           body: "Approve here: {{secret:approval_link}}",
-          sealed: { approval_link: h.metis.vault.seal(link) },
+          sealed: { approval_link: h.tirwen.vault.seal(link) },
         },
         status: "approved",
         grant: allowMessageToCustomer(),
@@ -303,7 +303,7 @@ describe("the action record", () => {
     h.messaging.send = async (message) => {
       throw new Error(`upstream rejected the message: ${message.body}`);
     };
-    const result = await h.metis.outbox.dispatch(scope, text.id);
+    const result = await h.tirwen.outbox.dispatch(scope, text.id);
     expect(result.status).toBe("unknown");
     const [stored] = await scope.run((tx) =>
       tx.select().from(actions).where(eq(actions.id, text.id)),
@@ -318,7 +318,7 @@ describe("the action record", () => {
     const { scope } = await withRecordedCall(h);
     const [salon] = await scope.run((tx) => tx.select().from(businesses));
     const { action } = await scope.run((tx) =>
-      h.metis.outbox.record(tx, {
+      h.tirwen.outbox.record(tx, {
         customerId: scope.customerId,
         kind: "call.place",
         businessId: salon?.id,
@@ -328,7 +328,7 @@ describe("the action record", () => {
         grant: callGrant(),
       }),
     );
-    const result = await h.metis.outbox.dispatch(scope, action.id);
+    const result = await h.tirwen.outbox.dispatch(scope, action.id);
     expect(result.status).toBe("failed");
     expect(h.voice.attempts).toBe(0);
   });
@@ -338,13 +338,13 @@ describe("the action record", () => {
     const { phone, scope, action, status } = await withRecordedCall(h);
     // Recorded as approved, then nothing ran for a day.
     h.clock.advanceMinutes(25 * 60);
-    expect(await h.metis.outbox.sweepApproved(2)).toBeGreaterThanOrEqual(1);
+    expect(await h.tirwen.outbox.sweepApproved(2)).toBeGreaterThanOrEqual(1);
     expect(await status()).toBe("failed");
     expect(h.voice.attempts).toBe(0);
     // The sweep works across customers, so look only at what went to her.
     expect(h.messaging.bodies(phone)).toEqual(["I could not call Halo Nails. No call was placed."]);
     // And it stays that way.
-    expect((await h.metis.outbox.dispatch(scope, action.id)).status).toBe("skipped");
+    expect((await h.tirwen.outbox.dispatch(scope, action.id)).status).toBe("skipped");
     expect(h.voice.attempts).toBe(0);
   });
 
@@ -352,7 +352,7 @@ describe("the action record", () => {
     const h = harness(database);
     const { status } = await withRecordedCall(h);
     h.clock.advanceMinutes(5);
-    await h.metis.outbox.sweepApproved(2);
+    await h.tirwen.outbox.sweepApproved(2);
     expect(await status()).toBe("sent");
     expect(h.voice.attempts).toBe(1);
   });
@@ -362,7 +362,7 @@ describe("the action record", () => {
     const { phone, scope, action, status } = await withRecordedCall(h);
     // Approved, then its release sat in a queue for seven hours. No housekeeping ran.
     h.clock.advanceMinutes(7 * 60);
-    const result = await h.metis.outbox.dispatch(scope, action.id);
+    const result = await h.tirwen.outbox.dispatch(scope, action.id);
     expect(result.status).toBe("failed");
     expect(await status()).toBe("failed");
     expect(h.voice.attempts).toBe(0);
@@ -377,14 +377,14 @@ describe("the action record", () => {
     );
     const token = "SECRETTOKEN0123456789abcdefghijklmnopqrstu";
     const { action: text } = await scope.run((tx) =>
-      h.metis.outbox.record(tx, {
+      h.tirwen.outbox.record(tx, {
         customerId: scope.customerId,
         kind: "message.send",
         idempotencyKey: `bare-token-${action.id}`,
         payload: {
           conversationId,
           body: "Approve here: {{secret:approval_link}}",
-          sealed: { approval_link: h.metis.vault.seal(`https://metis.test/a/${token}`) },
+          sealed: { approval_link: h.tirwen.vault.seal(`https://tirwen.test/a/${token}`) },
         },
         status: "approved",
         grant: allowMessageToCustomer(),
@@ -393,7 +393,7 @@ describe("the action record", () => {
     h.messaging.send = async () => {
       throw new Error(`URL token rejected: ${token}`);
     };
-    await h.metis.outbox.dispatch(scope, text.id);
+    await h.tirwen.outbox.dispatch(scope, text.id);
     const [stored] = await scope.run((tx) =>
       tx.select().from(actions).where(eq(actions.id, text.id)),
     );
@@ -406,7 +406,7 @@ describe("the action record", () => {
     const { scope, action } = await withRecordedCall(h);
     h.voice.mode = "unknown";
     h.messaging.mode = "unknown";
-    const result = await h.metis.outbox.dispatch(scope, action.id);
+    const result = await h.tirwen.outbox.dispatch(scope, action.id);
     expect(result).toMatchObject({ status: "unknown", notice: "unknown" });
   });
 });

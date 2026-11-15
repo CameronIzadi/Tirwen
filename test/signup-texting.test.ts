@@ -54,7 +54,7 @@ function strict(reply = "Hi!"): Harness {
 
 /** A sign-up as the website makes one. Returns its code. */
 async function signUp(h: Harness, name = "Maya"): Promise<string> {
-  const result = await h.metis.account.signUp(name, undefined);
+  const result = await h.tirwen.account.signUp(name, undefined);
   if (!result.ok) {
     throw new Error("the sign-up was refused");
   }
@@ -62,14 +62,14 @@ async function signUp(h: Harness, name = "Maya"): Promise<string> {
 }
 
 async function isCustomer(h: Harness, phone: string): Promise<boolean> {
-  const rows = await systemRun(h.metis.db, (tx) =>
+  const rows = await systemRun(h.tirwen.db, (tx) =>
     tx.select().from(customerIdentities).where(eq(customerIdentities.value, phone)),
   );
   return rows.length > 0;
 }
 
 async function turnedAwayRow(h: Harness, phone: string) {
-  const [row] = await systemRun(h.metis.db, (tx) =>
+  const [row] = await systemRun(h.tirwen.db, (tx) =>
     tx.select().from(turnedAway).where(eq(turnedAway.phone, phone)),
   );
   return row;
@@ -77,7 +77,7 @@ async function turnedAwayRow(h: Harness, phone: string) {
 
 /** How many stored events and messages hold these words, anywhere in them. */
 async function storedWith(h: Harness, words: string): Promise<number> {
-  return systemRun(h.metis.db, async (tx) => {
+  return systemRun(h.tirwen.db, async (tx) => {
     const inEvents = await tx.$count(events, sql`${events.payload}::text like ${`%${words}%`}`);
     const inMessages = await tx.$count(messages, sql`${messages.body} like ${`%${words}%`}`);
     return inEvents + inMessages;
@@ -99,7 +99,7 @@ describe("a number that has not signed up (rules 20 and 21)", () => {
   it("makes no customer, no event, no message and no run, and is answered in fixed words", async () => {
     const h = strict();
     const phone = newPhone();
-    const before = await systemRun(h.metis.db, async (tx) => ({
+    const before = await systemRun(h.tirwen.db, async (tx) => ({
       events: await tx.$count(events),
       messages: await tx.$count(messages),
     }));
@@ -107,7 +107,7 @@ describe("a number that has not signed up (rules 20 and 21)", () => {
     expect(result).toEqual({ status: "turned_away", answered: "sent" });
 
     expect(await isCustomer(h, phone)).toBe(false);
-    const after = await systemRun(h.metis.db, async (tx) => ({
+    const after = await systemRun(h.tirwen.db, async (tx) => ({
       events: await tx.$count(events),
       messages: await tx.$count(messages),
     }));
@@ -228,10 +228,10 @@ describe("a number that has not signed up (rules 20 and 21)", () => {
     const phone = newPhone();
     await h.text(phone, "hello");
     h.clock.advanceMinutes(29 * DAY_MINUTES);
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     expect(await turnedAwayRow(h, phone)).toBeDefined();
     h.clock.advanceMinutes(DAY_MINUTES + 1);
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     expect(await turnedAwayRow(h, phone)).toBeUndefined();
   });
 
@@ -244,7 +244,7 @@ describe("a number that has not signed up (rules 20 and 21)", () => {
       DATABASE_URL: "postgres://unused",
       TIRWEN_VAULT_KEY: Buffer.alloc(32, 7).toString("base64"),
       OPENAI_API_KEY: "unused",
-      PUBLIC_BASE_URL: "https://metis.test",
+      PUBLIC_BASE_URL: "https://tirwen.test",
     };
     expect(loadConfig(production as NodeJS.ProcessEnv).SIGNUP_REQUIRED).toBe("on");
     expect(() =>
@@ -266,7 +266,7 @@ describe("a sign-up code in her first text (rule 15)", () => {
     const h = strict("Welcome!");
     const code = await signUp(h, "Maya");
     const phone = newPhone();
-    const result = await h.text(phone, `Hi Metis! My sign-up code is ${code}`);
+    const result = await h.text(phone, `Hi Tirwen! My sign-up code is ${code}`);
     expect(result.status).toBe("accepted");
     expect(await cardOf(h, phone)).toEqual({ name: "Maya" });
     expect(h.messaging.bodies(phone)).toEqual(["Welcome!"]);
@@ -277,7 +277,7 @@ describe("a sign-up code in her first text (rule 15)", () => {
 
     // Used up: it cannot be claimed again, and it makes nobody else a customer.
     expect(
-      await systemRun(h.metis.db, (tx) => claimSignUp(tx, code, h.clock.now())),
+      await systemRun(h.tirwen.db, (tx) => claimSignUp(tx, code, h.clock.now())),
     ).toBeUndefined();
     const other = newPhone();
     expect((await h.text(other, `My sign-up code is ${code}`)).status).toBe("turned_away");
@@ -336,7 +336,7 @@ describe("a sign-up code in her first text (rule 15)", () => {
 
   /** Everything stored that could hold her words, as one string. */
   async function everythingStored(h: Harness): Promise<string> {
-    return systemRun(h.metis.db, async (tx) =>
+    return systemRun(h.tirwen.db, async (tx) =>
       JSON.stringify([
         await tx.select().from(events),
         await tx.select().from(messages),
@@ -350,14 +350,14 @@ describe("a sign-up code in her first text (rule 15)", () => {
     const h = strict("Welcome!");
     const code = await signUp(h, "Maya");
     const phone = newPhone();
-    await h.text(phone, `Hi Metis! My sign-up code is ${code}`);
+    await h.text(phone, `Hi Tirwen! My sign-up code is ${code}`);
     expect(await cardOf(h, phone)).toEqual({ name: "Maya" });
 
     const scope = await h.scopeFor(phone);
     const stored = await scope.run((tx) => tx.select({ body: messages.body }).from(messages));
-    expect(stored[0]?.body).toBe(`Hi Metis! My sign-up code is ${SIGNUP_CODE_REMOVED}`);
+    expect(stored[0]?.body).toBe(`Hi Tirwen! My sign-up code is ${SIGNUP_CODE_REMOVED}`);
     // The trace is on for her, so the run's steps were written.
-    expect(await systemRun(h.metis.db, (tx) => tx.$count(runSteps))).toBeGreaterThan(0);
+    expect(await systemRun(h.tirwen.db, (tx) => tx.$count(runSteps))).toBeGreaterThan(0);
     for (const written of [code, code.toLowerCase()]) {
       expect(await everythingStored(h)).not.toContain(written);
       expect(everythingTheModelSaw(h.model)).not.toContain(written);
@@ -382,7 +382,7 @@ describe("a sign-up code in her first text (rule 15)", () => {
       `is ${SIGNUP_CODE_REMOVED} mine? and whose is ${SIGNUP_CODE_REMOVED}? (${SIGNUP_CODE_REMOVED})`,
     );
     // Reading it did not use the other code up.
-    expect(await systemRun(h.metis.db, (tx) => claimSignUp(tx, live, h.clock.now()))).toEqual({
+    expect(await systemRun(h.tirwen.db, (tx) => claimSignUp(tx, live, h.clock.now()))).toEqual({
       name: "Somebody Else",
     });
   });
@@ -460,7 +460,7 @@ describe("a sign-up code in her first text (rule 15)", () => {
     await h.text(phone, `My sign-up code is ${second}`);
     expect(await cardOf(h, phone)).toEqual({ name: "Maya" });
     // The second code was not used up by a text from a customer.
-    expect(await systemRun(h.metis.db, (tx) => claimSignUp(tx, second, h.clock.now()))).toEqual({
+    expect(await systemRun(h.tirwen.db, (tx) => claimSignUp(tx, second, h.clock.now()))).toEqual({
       name: "Somebody Else",
     });
   });
@@ -469,7 +469,7 @@ describe("a sign-up code in her first text (rule 15)", () => {
     const h = harness(database, { script: replyOnce("Hi!") });
     const code = await signUp(h, "Lena");
     const phone = newPhone();
-    await h.text(phone, `Hi Metis! My sign-up code is ${code}`);
+    await h.text(phone, `Hi Tirwen! My sign-up code is ${code}`);
     expect(await cardOf(h, phone)).toEqual({ name: "Lena" });
   });
 });
@@ -562,7 +562,7 @@ describe("the contact card (rule 19)", () => {
 
     // Once for a customer: later texts bring no card and no line.
     await h.text(phone, "thanks", { chatId: CHAT });
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     expect(h.messaging.cardAttempts).toBe(1);
     expect(h.messaging.bodies(phone)).toEqual(["Hi!", CONTACT_CARD_LINE, "Hi!"]);
     expect(await cardActions(h, phone)).toHaveLength(1);
@@ -611,7 +611,7 @@ describe("the contact card (rule 19)", () => {
       h.messaging.cardMode = "ok";
       await h.text(phone, "hello again", { chatId: CHAT });
       h.clock.advanceMinutes(30);
-      await h.metis.housekeeping();
+      await h.tirwen.housekeeping();
       expect(h.messaging.cardAttempts).toBe(1);
       expect(h.messaging.cardsShared).toEqual([]);
       // No line, and no notice about the card either.
@@ -646,14 +646,14 @@ describe("the contact card (rule 19)", () => {
     await scope.run((tx) => tx.update(conversations).set({ providerChatId: CHAT }));
     const conversationId = String(thread?.id);
     for (const trust of ["third_party", "system"] as const) {
-      expect(await h.metis.outbox.shareContactCard(scope, { trust, conversationId })).toEqual({
+      expect(await h.tirwen.outbox.shareContactCard(scope, { trust, conversationId })).toEqual({
         status: "skipped",
       });
     }
     expect(h.messaging.cardAttempts).toBe(0);
     expect(await cardActions(h, phone)).toHaveLength(0);
     // Everything else was in place: her own run may.
-    const done = await h.metis.outbox.shareContactCard(scope, {
+    const done = await h.tirwen.outbox.shareContactCard(scope, {
       trust: "customer",
       conversationId,
     });

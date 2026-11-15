@@ -123,8 +123,8 @@ export class FakeCatalogue implements ProductProvider {
   readonly products: { listing: FoundProduct; words: Set<string> }[];
 
   constructor(options: { pageBase?: string; pictureBase?: string } = {}) {
-    const pageBase = (options.pageBase ?? "https://shop.metis.test").replace(/\/+$/, "");
-    const pictureBase = (options.pictureBase ?? "https://img.metis.test").replace(/\/+$/, "");
+    const pageBase = (options.pageBase ?? "https://shop.tirwen.test").replace(/\/+$/, "");
+    const pictureBase = (options.pictureBase ?? "https://img.tirwen.test").replace(/\/+$/, "");
     this.pageHosts = [new URL(pageBase).hostname];
     this.pictureHosts = [new URL(pictureBase).hostname];
     this.products = ENTRIES.map(([slug, name, shop, priceCents, options_, keywords]) => ({

@@ -47,7 +47,7 @@ async function request(h: Harness, scope: Scope): Promise<string> {
     throw new Error("expected policy to allow this request");
   }
   const { action } = await scope.run((tx) =>
-    h.metis.outbox.record(tx, {
+    h.tirwen.outbox.record(tx, {
       customerId: scope.customerId,
       kind: "picture.make",
       idempotencyKey: `test-${randomUUID()}`,

@@ -432,7 +432,7 @@ export async function textWithPictures(
   from: string,
   options: { body?: string; pictures?: Uint8Array[]; notKept?: number } = {},
 ): Promise<{ result: IngestResult; ids: string[] }> {
-  const blobs = h.metis.blobs;
+  const blobs = h.tirwen.blobs;
   if (!blobs) {
     throw new Error("this harness keeps no pictures");
   }
@@ -444,7 +444,7 @@ export async function textWithPictures(
     pictures.push({ id, bytes: bytes.length, width, height });
   }
   h.clock.advanceMinutes(1 / 60);
-  const result = await h.metis.router.ingestExternal({
+  const result = await h.tirwen.router.ingestExternal({
     type: "message.received",
     source: "test",
     externalId: `picture-text-${randomUUID()}`,

@@ -101,7 +101,7 @@ const UNCONFIRMED_LUNA =
   "I tried to book Haircut at Luna Salon for Sat, Nov 14 at 11:00 AM, but I could not confirm it went through. I have not tried again. Please check with Luna Salon before you count on it.";
 
 function calendarOf(h: Harness): FakeBooking {
-  const calendar = h.metis.fakeBooking;
+  const calendar = h.tirwen.fakeBooking;
   if (!calendar) {
     throw new Error("this harness has no stand-in calendar");
   }
@@ -110,13 +110,13 @@ function calendarOf(h: Harness): FakeBooking {
 
 /** Connects the two demo salons and puts their Saturday times in this harness's calendar. */
 async function connectDemoSalons(h: Harness, calendar = calendarOf(h)): Promise<void> {
-  await h.metis.directory.connect({
+  await h.tirwen.directory.connect({
     platform: "fake",
     externalRef: "luna-salon",
     name: "Luna Salon",
     alsoCalled: "Luna",
   });
-  await h.metis.directory.connect({
+  await h.tirwen.directory.connect({
     platform: "fake",
     externalRef: "studio-nine",
     name: "Studio Nine",
@@ -137,7 +137,7 @@ async function addPlace(
     terms?: NonNullable<FakeSlot["terms"]>;
   },
 ): Promise<string> {
-  const id = await h.metis.directory.connect({
+  const id = await h.tirwen.directory.connect({
     platform: "fake",
     externalRef: place.ref,
     name: place.name,
@@ -290,7 +290,7 @@ async function waitingForHerTap(database: Database) {
   return { ...started, token: started.h.lastApprovalToken() };
 }
 
-const tap = (h: Harness, token: string) => h.metis.http.request(`/a/${token}`, { method: "POST" });
+const tap = (h: Harness, token: string) => h.tirwen.http.request(`/a/${token}`, { method: "POST" });
 
 describe("the flow", () => {
   const db = useDatabase();
@@ -319,7 +319,7 @@ describe("the flow", () => {
     // No call was placed or tried.
     expect(h.voice.calls).toEqual([]);
     expect(h.voice.attempts).toBe(0);
-    expect(h.metis.inlineQueue?.failures).toEqual([]);
+    expect(h.tirwen.inlineQueue?.failures).toEqual([]);
   });
 
   it("books from the bare number, and from the word option with a number", async () => {
@@ -639,7 +639,7 @@ describe("the offer must be live", () => {
     const sentBefore = h.messaging.sent.length;
     // The first text is put back to "written down and not sent", as if its send had never
     // been recorded. Its times have been replaced by the second list.
-    const [stuck] = await systemRun(h.metis.db, (tx) =>
+    const [stuck] = await systemRun(h.tirwen.db, (tx) =>
       tx
         .update(actions)
         .set({ status: "approved" })
@@ -648,7 +648,7 @@ describe("the offer must be live", () => {
     );
     h.clock.advanceMinutes(5);
 
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     expect(h.messaging.sent.length).toBe(sentBefore);
     const [late] = await scope.run((tx) =>
       tx
@@ -673,7 +673,7 @@ describe("the offer must be live", () => {
     await h.text(phone, ASK);
     h.messaging.mode = "ok";
     const first = await offersOf(scope);
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx
         .update(actions)
         .set({ status: "approved" })
@@ -688,7 +688,7 @@ describe("the offer must be live", () => {
 
     // Housekeeping sends the one list there is, and she can answer it.
     h.clock.advanceMinutes(3);
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     expect(h.messaging.bodies(phone).at(-1)).toBe(OPTIONS_TEXT);
     await h.text(phone, "1");
     expect(calendar.bookings).toHaveLength(1);
@@ -872,9 +872,9 @@ describe("her words must pick it, and code and the model must agree", () => {
     expect(recorded[0]?.payload).toMatchObject({ businessName: "Studio Nine", staffName: "Jo" });
     const linkText = h.messaging.bodies(phone).at(-1) ?? "";
     expect(linkText).toContain("Book Studio Nine?");
-    expect(linkText).toMatch(/https:\/\/metis\.test\/a\/[A-Za-z0-9_-]{40,}/);
+    expect(linkText).toMatch(/https:\/\/tirwen\.test\/a\/[A-Za-z0-9_-]{40,}/);
 
-    const page = await (await h.metis.http.request(`/a/${h.lastApprovalToken()}`)).text();
+    const page = await (await h.tirwen.http.request(`/a/${h.lastApprovalToken()}`)).text();
     for (const words of [
       "Book Studio Nine?",
       "Haircut with Jo.",
@@ -902,7 +902,7 @@ describe("her words must pick it, and code and the model must agree", () => {
       const texts = h.messaging.bodies(phone);
       expect(texts).toHaveLength(2);
       expect(texts[1]).toContain("Book Luna Salon?");
-      expect(texts[1]).toMatch(/Approve here: https:\/\/metis\.test\/a\//);
+      expect(texts[1]).toMatch(/Approve here: https:\/\/tirwen\.test\/a\//);
     }
   });
 
@@ -968,7 +968,7 @@ describe("when code cannot single the offer out, she taps", () => {
       "Sat, Nov 14 at 11:00 AM.",
       "Price: $65.",
     ];
-    const page = await h.metis.http.request(`/a/${token}`);
+    const page = await h.tirwen.http.request(`/a/${token}`);
     expect(page.status).toBe(200);
     const html = await page.text();
     const linkText = h.messaging.bodies(phone).at(-1) ?? "";
@@ -976,7 +976,7 @@ describe("when code cannot single the offer out, she taps", () => {
       expect(html).toContain(part);
       expect(linkText).toContain(part);
     }
-    expect(linkText).toContain(`Approve here: https://metis.test/a/${token}`);
+    expect(linkText).toContain(`Approve here: https://tirwen.test/a/${token}`);
 
     const stored = JSON.stringify(await scope.run((tx) => tx.select().from(messages)));
     expect(stored).not.toContain(token);
@@ -1023,7 +1023,7 @@ describe("when code cannot single the offer out, she taps", () => {
       throw new Error("expected a booking waiting for her tap");
     }
     // A run cannot do this. The fingerprint is the second line of defence against whatever can.
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx
         .update(actions)
         .set({
@@ -1075,7 +1075,7 @@ describe("when code cannot single the offer out, she taps", () => {
     expect(waiting?.status).not.toBe("approved");
     // Housekeeping finds nothing of hers to send either.
     h.clock.advanceMinutes(3);
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     await expectNothingBooked(h, scope);
     expect(h.messaging.sent.length).toBe(sent);
   });
@@ -1152,7 +1152,7 @@ describe("money and fees", () => {
     expect(linkText).toContain("Book Fern Studio?");
     expect(linkText).toContain(fee);
     const token = h.lastApprovalToken();
-    const page = await (await h.metis.http.request(`/a/${token}`)).text();
+    const page = await (await h.tirwen.http.request(`/a/${token}`)).text();
     for (const words of [
       "Book Fern Studio?",
       "Haircut with Noor.",
@@ -1253,7 +1253,7 @@ describe("only her own message starts any of this", () => {
       ]);
     };
 
-    const report = await h.metis.router.ingestExternal({
+    const report = await h.tirwen.router.ingestExternal({
       type: "call.ended",
       source: "test",
       externalId: `ended-${callId}`,
@@ -1264,7 +1264,7 @@ describe("only her own message starts any of this", () => {
     refusedBoth();
 
     const runsBeforeTimer = h.model.requests.length;
-    const timer = await h.metis.router.ingest({
+    const timer = await h.tirwen.router.ingest({
       type: "timer.fired",
       source: "schedule",
       externalId: `timer-${phone}`,
@@ -1283,7 +1283,7 @@ describe("only her own message starts any of this", () => {
     expect(await offersOf(scope)).toEqual(before.offers);
     expect(h.messaging.sent.length).toBe(before.texts);
     expect(h.messaging.attempts).toBe(before.attempts);
-    expect(h.metis.inlineQueue?.failures).toEqual([]);
+    expect(h.tirwen.inlineQueue?.failures).toEqual([]);
   });
 });
 
@@ -1320,10 +1320,10 @@ describe("one record, one send", () => {
     });
 
     // Pretend the run crashed before it was marked done, and the queue retried it.
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx.update(events).set({ status: "received" }).where(eq(events.id, eventId)),
     );
-    await h.metis.runner.processEvent(eventId);
+    await h.tirwen.runner.processEvent(eventId);
     expect(lastOutputs(h)[0]).toMatchObject({ ok: true, status: "booked" });
     await expectBooked(h, scope, phone, {
       business: "Luna Salon",
@@ -1397,7 +1397,7 @@ describe("one record, one send", () => {
     expect(linkText).toContain("Book Luna Salon again?");
     expect(linkText).toContain(warning);
     const token = h.lastApprovalToken();
-    const page = await (await h.metis.http.request(`/a/${token}`)).text();
+    const page = await (await h.tirwen.http.request(`/a/${token}`)).text();
     expect(page).toContain("Book Luna Salon again?");
     expect(page).toContain(warning);
     expect(page).toContain("Sat, Nov 14 at 11:00 AM.");
@@ -1475,7 +1475,7 @@ describe("one record, one send", () => {
       // The first booking's request is still open at the business. Her next text arrives
       // and its run is handled right now, not after the first one finishes.
       const second = accepted(await h.text(phone, "3"));
-      await h.metis.runner.processEvent(second);
+      await h.tirwen.runner.processEvent(second);
       during = { told: lastOutputs(h), attempts: calendar.attempts };
     };
     await h.text(phone, "1");
@@ -1499,11 +1499,11 @@ describe("one record, one send", () => {
   it("does not send an approved booking that waited six hours unsent, and tells her", async () => {
     const { h, phone, scope, token } = await waitingForHerTap(db());
     // Her tap is saved, and then nothing runs: the release never reaches the queue.
-    expect((await h.metis.approvals.redeem(token)).ok).toBe(true);
+    expect((await h.tirwen.approvals.redeem(token)).ok).toBe(true);
     expect((await bookingActionsOf(scope)).map((action) => action.status)).toEqual(["approved"]);
 
     h.clock.advanceMinutes(6 * 60 + 1);
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     expect((await bookingActionsOf(scope)).map((action) => action.status)).toEqual(["failed"]);
     await expectNothingBooked(h, scope);
     expect(h.messaging.bodies(phone).at(-1)).toBe(
@@ -1511,33 +1511,33 @@ describe("one record, one send", () => {
     );
     // And it stays unsent, whoever asks.
     const [stale] = await bookingActionsOf(scope);
-    expect((await h.metis.outbox.dispatch(scope, stale?.id ?? "")).status).toBe("skipped");
+    expect((await h.tirwen.outbox.dispatch(scope, stale?.id ?? "")).status).toBe("skipped");
     await expectNothingBooked(h, scope);
   });
 
   it("finishes, in housekeeping, a booking that a crash left approved", async () => {
     const { h, phone, scope, token } = await waitingForHerTap(db());
-    expect((await h.metis.approvals.redeem(token)).ok).toBe(true);
+    expect((await h.tirwen.approvals.redeem(token)).ok).toBe(true);
     await expectNothingBooked(h, scope);
 
     h.clock.advanceMinutes(3);
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     await expectBooked(h, scope, phone, {
       business: "Luna Salon",
       person: "Dana",
       startsAt: LUNA_11,
       text: BOOKED_LUNA,
     });
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     expect(calendarOf(h).attempts).toBe(1);
   });
 
   it("marks a booking that a crash left mid-send as unknown and tells her, without booking again", async () => {
     const { h, phone, scope, token } = await waitingForHerTap(db());
-    expect((await h.metis.approvals.redeem(token)).ok).toBe(true);
+    expect((await h.tirwen.approvals.redeem(token)).ok).toBe(true);
     const [waiting] = await bookingActionsOf(scope);
     // Pretend the process died right after claiming the action.
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx
         .update(actions)
         .set({ status: "sending", updatedAt: h.clock.now() })
@@ -1545,11 +1545,11 @@ describe("one record, one send", () => {
     );
 
     h.clock.advanceMinutes(11);
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     expect((await bookingActionsOf(scope)).map((action) => action.status)).toEqual(["unknown"]);
     expect(h.messaging.bodies(phone).at(-1)).toBe(UNCONFIRMED_LUNA);
     h.clock.advanceMinutes(11);
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     expect(calendarOf(h).attempts).toBe(0);
     expect(calendarOf(h).bookings).toEqual([]);
     expect(
@@ -1741,7 +1741,7 @@ describe("what a platform says is outside content", () => {
         bookingReadTimeoutMs: 50,
       });
       await connectDemoSalons(h, calendar);
-      await h.metis.directory.connect({
+      await h.tirwen.directory.connect({
         platform: "slow",
         externalRef: "slow-salon",
         name: "Slow Salon",
@@ -1780,7 +1780,7 @@ describe("what a platform says is outside content", () => {
       startsAt: new Date("2026-11-14T15:00:00Z"),
       priceCents: 2000,
     });
-    await h.metis.directory.disconnect(id);
+    await h.tirwen.directory.disconnect(id);
     const services = vi.spyOn(calendar, "listServices");
     const times = vi.spyOn(calendar, "openTimes");
     await h.text(phone, ASK);
@@ -1807,12 +1807,12 @@ describe("her details", () => {
         {
           customerId: scope.customerId,
           kind: "date_of_birth",
-          ciphertext: h.metis.vault.seal("1999-04-02"),
+          ciphertext: h.tirwen.vault.seal("1999-04-02"),
         },
         {
           customerId: scope.customerId,
           kind: "insurance",
-          ciphertext: h.metis.vault.seal("Acme Health 12345"),
+          ciphertext: h.tirwen.vault.seal("Acme Health 12345"),
         },
       ]),
     );
@@ -2005,7 +2005,7 @@ describe("what the review of the flow found", () => {
     let early: Promise<unknown> | undefined;
     h.messaging.whileSending = async (message) => {
       if (!early && message.body.startsWith("Here is what I found open")) {
-        // Her "1" reaches Metis now, before she can have seen the list. Its run comes
+        // Her "1" reaches Tirwen now, before she can have seen the list. Its run comes
         // later, so it is stored after the list.
         early = h.text(phone, "1");
         await early;
@@ -2014,7 +2014,7 @@ describe("what the review of the flow found", () => {
     };
     await h.text(phone, ASK);
     h.messaging.whileSending = undefined;
-    await h.metis.inlineQueue?.drain();
+    await h.tirwen.inlineQueue?.drain();
 
     expect(early).toBeDefined();
     const [offer] = await offersOf(scope);
@@ -2048,14 +2048,14 @@ describe("what the review of the flow found", () => {
     await h.text(phone, VAGUE);
     const [waiting] = await bookingActionsOf(scope);
     // Approved in time, as by a tap whose release was then lost, and sent too late.
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx
         .update(actions)
         .set({ status: "approved" })
         .where(eq(actions.id, waiting?.id ?? "")),
     );
     h.clock.advanceMinutes(15);
-    await h.metis.outbox.dispatch(scope, waiting?.id ?? "");
+    await h.tirwen.outbox.dispatch(scope, waiting?.id ?? "");
 
     await expectNothingBooked(h, scope);
     expect((await bookingActionsOf(scope)).map((row) => row.status)).toEqual(["failed"]);
@@ -2079,7 +2079,7 @@ describe("what the review of the flow found", () => {
   it("shows only one of two times that would read the same to her, on the night the clocks go back", async () => {
     const window = { from: "2027-11-07T00:00:00-04:00", to: "2027-11-08T00:00:00-05:00" };
     const { h, phone, scope } = await start(db(), { [ASK]: look(window) });
-    await h.metis.directory.connect({
+    await h.tirwen.directory.connect({
       platform: "fake",
       externalRef: "night-owl",
       name: "Night Owl Cuts",
@@ -2160,7 +2160,7 @@ describe("what the review of the flow found", () => {
     const before = asked.mock.calls.length;
     await h.text(phone, ASK);
 
-    const connected = await systemRun(h.metis.db, (tx) => tx.select().from(connectedBusinesses));
+    const connected = await systemRun(h.tirwen.db, (tx) => tx.select().from(connectedBusinesses));
     expect(asked.mock.calls.length - before).toBe(2 * connected.length);
     const told = lastOutputs(h);
     expect(told.map((output) => output.status ?? output.error)).toEqual([
@@ -2178,14 +2178,14 @@ describe("what the review of the flow found", () => {
     const [first] = await offersOf(scope);
     // As after a crash between the provider's answer and the record of it: the text is
     // left "sending", and the event is run again.
-    await systemRun(h.metis.db, async (tx) => {
+    await systemRun(h.tirwen.db, async (tx) => {
       await tx
         .update(actions)
         .set({ status: "sending" })
         .where(eq(actions.id, first?.textActionId ?? ""));
       await tx.update(events).set({ status: "received" }).where(eq(events.id, eventId));
     });
-    await h.metis.runner.processEvent(eventId);
+    await h.tirwen.runner.processEvent(eventId);
 
     const [told] = lastOutputs(h);
     expect(told).toMatchObject({ ok: false, status: "pending" });
@@ -2204,7 +2204,7 @@ describe("what the confirming round found", () => {
     h.messaging.whileSending = async (message) => {
       if (!early && message.body.startsWith("Here is what I found open")) {
         // The clock does not move: her "1" arrives at the very time the list is sent.
-        early = h.metis.router.ingestExternal({
+        early = h.tirwen.router.ingestExternal({
           type: "message.received",
           source: "test",
           externalId: "same-instant",
@@ -2217,7 +2217,7 @@ describe("what the confirming round found", () => {
     };
     await h.text(phone, ASK);
     h.messaging.whileSending = undefined;
-    await h.metis.inlineQueue?.drain();
+    await h.tirwen.inlineQueue?.drain();
 
     expect(early).toBeDefined();
     await expectNothingBooked(h, scope);
@@ -2315,7 +2315,7 @@ describe("what the confirming round found", () => {
   it("shows two services at the same time with the same person as two offers", async () => {
     const window = day("2026-11-19");
     const { h, phone, scope } = await start(db(), { [ASK]: look(window) });
-    await h.metis.directory.connect({ platform: "fake", externalRef: "twin", name: "Twin Cuts" });
+    await h.tirwen.directory.connect({ platform: "fake", externalRef: "twin", name: "Twin Cuts" });
     const at = new Date("2026-11-19T16:00:00Z");
     calendarOf(h).addBusiness("twin", {
       services: [
@@ -2412,7 +2412,7 @@ describe("what the final review of the flow found", () => {
 
     // More than a day later, and after the appointment itself, texting still fails.
     h.clock.advanceMinutes(26 * 60);
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     await h.text(phone, "hello");
     expect(knows(h).booking_results_she_has_not_been_told).toEqual([BOOKED_LUNA]);
     expect(h.messaging.bodies(phone).some((body) => body.startsWith("Booked."))).toBe(false);
@@ -2439,7 +2439,7 @@ describe("what the final review of the flow found", () => {
       prices: [number, number],
       minutes: [number, number] = [30, 60],
     ) => {
-      await h.metis.directory.connect({ platform: "fake", externalRef: ref, name });
+      await h.tirwen.directory.connect({ platform: "fake", externalRef: ref, name });
       calendarOf(h).addBusiness(ref, {
         services: [
           {
@@ -2497,7 +2497,7 @@ describe("what the final review of the flow found", () => {
   it("keeps a platform's credentials out of what is stored, shown and told when a successful answer holds them", async () => {
     const window = day("2026-11-20");
     const { h, phone, scope, calendar } = await start(db(), { [ASK]: look(window) });
-    await h.metis.directory.connect({
+    await h.tirwen.directory.connect({
       platform: "fake",
       externalRef: "leaky",
       name: "Leaky Cuts",
@@ -2526,7 +2526,7 @@ describe("what the final review of the flow found", () => {
       await offersOf(scope),
       h.messaging.bodies(phone),
       everythingTheModelSaw(h.model),
-      await systemRun(h.metis.db, (tx) => tx.select().from(actions)),
+      await systemRun(h.tirwen.db, (tx) => tx.select().from(actions)),
     ]);
     expect(everything).not.toContain(SECRET);
     expect((await offersOf(scope)).some((offer) => offer.businessName === "Leaky Cuts")).toBe(
@@ -2540,7 +2540,7 @@ describe("what the final review of the flow found", () => {
       [ASK]: look(window),
       "1": bookOption(1),
     });
-    await h.metis.directory.connect({
+    await h.tirwen.directory.connect({
       platform: "fake",
       externalRef: "leaky-ref",
       name: "Echo Cuts",
@@ -2572,7 +2572,7 @@ describe("what the final review of the flow found", () => {
     expect(h.messaging.bodies(phone).at(-1)).toContain("could not confirm");
     const everything = JSON.stringify([
       await appointmentsOf(scope),
-      await systemRun(h.metis.db, (tx) => tx.select().from(actions)),
+      await systemRun(h.tirwen.db, (tx) => tx.select().from(actions)),
       h.messaging.bodies(phone),
       everythingTheModelSaw(h.model),
     ]);
@@ -2607,13 +2607,13 @@ describe("what the final review of the flow found", () => {
     await h.text(phone, "1");
     expect(calendar.attempts).toBe(1);
     // As after a tap whose release was lost: approved, and then sent too late.
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx
         .update(actions)
         .set({ status: "approved" })
         .where(eq(actions.id, waiting?.id ?? "")),
     );
-    await h.metis.outbox.dispatch(scope, waiting?.id ?? "");
+    await h.tirwen.outbox.dispatch(scope, waiting?.id ?? "");
 
     expect(calendar.attempts).toBe(1);
     const again = await scope.run((tx) =>
@@ -2744,7 +2744,7 @@ describe("what the confirming check of the final flow review found", () => {
   it("keeps even a three-letter credential out of what is stored and shown", async () => {
     const window = day("2026-11-22");
     const { h, phone, scope, calendar } = await start(db(), { [ASK]: look(window) });
-    await h.metis.directory.connect({
+    await h.tirwen.directory.connect({
       platform: "fake",
       externalRef: "short-secret",
       name: "Brief Cuts",
@@ -2832,7 +2832,7 @@ describe("what the review of the merged code found", () => {
         createdAt: before,
         updatedAt: before,
       }));
-      await systemRun(h.metis.db, async (tx) => {
+      await systemRun(h.tirwen.db, async (tx) => {
         await tx.insert(actions).values(bookings);
         await tx.insert(actions).values(
           bookings.map((booking, n) => ({
@@ -2978,10 +2978,10 @@ describe("what the review of the merged code found", () => {
     const eventId = accepted(await h.text(phone, "hello"));
     if (tries === 1) {
       // The queue tries the event again.
-      await systemRun(h.metis.db, (tx) =>
+      await systemRun(h.tirwen.db, (tx) =>
         tx.update(events).set({ status: "received" }).where(eq(events.id, eventId)),
       );
-      await h.metis.runner.processEvent(eventId);
+      await h.tirwen.runner.processEvent(eventId);
     }
 
     expect(tries).toBe(2);
@@ -2995,7 +2995,7 @@ describe("what the review of the merged code found", () => {
   it("finds an untold result behind fifty older bookings that only the model ever wrote about", async () => {
     const { h, phone, scope } = await bookedAndUntold({});
     const before = new Date(h.clock.now().getTime() - 30 * 86_400_000);
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx.insert(actions).values(
         Array.from({ length: 50 }, (_, n) => ({
           customerId: scope.customerId,
@@ -3022,7 +3022,7 @@ describe("what the review of the merged code found", () => {
       { body: "Notice as text", notice: "true", about: crypto.randomUUID() },
       { body: "Notice as an object", notice: {}, about: crypto.randomUUID() },
     ];
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx.insert(actions).values(
         odd.map((payload, n) => ({
           customerId: scope.customerId,
@@ -3238,10 +3238,10 @@ describe("what the review of the merged code found", () => {
     const eventId = accepted(await h.text(phone, "hello"));
     restore();
     if (tries === 1) {
-      await systemRun(h.metis.db, (tx) =>
+      await systemRun(h.tirwen.db, (tx) =>
         tx.update(events).set({ status: "received" }).where(eq(events.id, eventId)),
       );
-      await h.metis.runner.processEvent(eventId);
+      await h.tirwen.runner.processEvent(eventId);
     }
 
     expect(tries).toBe(2);
@@ -3285,7 +3285,7 @@ describe("what the review of the merged code found", () => {
   it("keeps a credential with a space in it out of a label whose spaces the cleaner closes up", async () => {
     const window = day("2026-11-22");
     const { h, phone, scope, calendar } = await start(db(), { [ASK]: look(window) });
-    await h.metis.directory.connect({
+    await h.tirwen.directory.connect({
       platform: "fake",
       externalRef: "spaced-secret",
       name: "Spaced Cuts",
@@ -3319,7 +3319,7 @@ describe("what the review of the merged code found", () => {
   it("does the same for a service whose name the cleaner turns into the credential", async () => {
     const window = day("2026-11-23");
     const { h, phone, scope, calendar } = await start(db(), { [ASK]: look(window) });
-    await h.metis.directory.connect({
+    await h.tirwen.directory.connect({
       platform: "fake",
       externalRef: "spaced-service",
       name: "Wide Cuts",
@@ -3364,7 +3364,7 @@ describe("what the review of how the two pieces fit found", () => {
     const { h, phone, scope, calendar } = await start(db(), { [ASK]: look(), "1": bookOption(1) });
     await h.text(phone, ASK);
     // The provider took the list, and then reported that it never reached her.
-    expect(await h.metis.outbox.markUndelivered(h.messaging.name, refOf(h, OPTIONS_TEXT))).toBe(
+    expect(await h.tirwen.outbox.markUndelivered(h.messaging.name, refOf(h, OPTIONS_TEXT))).toBe(
       true,
     );
     const [text] = await scope.run((tx) =>
@@ -3396,17 +3396,17 @@ describe("what the review of how the two pieces fit found", () => {
     await h.text(phone, ASK);
     await h.text(phone, "1");
     expect(h.messaging.bodies(phone).at(-1)).toBe(BOOKED_LUNA);
-    expect(await h.metis.outbox.markUndelivered(h.messaging.name, refOf(h, BOOKED_LUNA))).toBe(
+    expect(await h.tirwen.outbox.markUndelivered(h.messaging.name, refOf(h, BOOKED_LUNA))).toBe(
       true,
     );
     // A second report of the same text, and a report about no text of ours, change nothing.
-    expect(await h.metis.outbox.markUndelivered(h.messaging.name, refOf(h, BOOKED_LUNA))).toBe(
+    expect(await h.tirwen.outbox.markUndelivered(h.messaging.name, refOf(h, BOOKED_LUNA))).toBe(
       false,
     );
-    expect(await h.metis.outbox.markUndelivered(h.messaging.name, "msg_nobody")).toBe(false);
+    expect(await h.tirwen.outbox.markUndelivered(h.messaging.name, "msg_nobody")).toBe(false);
     // Nor does another provider's report that happens to use the same reference.
     await h.text(phone, "hello");
-    expect(await h.metis.outbox.markUndelivered("another-provider", refOf(h, BOOKED_LUNA))).toBe(
+    expect(await h.tirwen.outbox.markUndelivered("another-provider", refOf(h, BOOKED_LUNA))).toBe(
       false,
     );
     expect(h.messaging.bodies(phone).filter((body) => body === BOOKED_LUNA)).toHaveLength(2);
@@ -3434,17 +3434,17 @@ describe("what the review of how the two pieces fit found", () => {
       return accepted(await h.text(phone, body));
     };
     await arrives("hi");
-    await h.metis.inlineQueue?.drain();
+    await h.tirwen.inlineQueue?.drain();
     const scope = await h.scopeFor(phone);
     await setCard(scope, { name: "Maya" });
     await arrives(ASK);
-    await h.metis.inlineQueue?.drain();
+    await h.tirwen.inlineQueue?.drain();
 
     const pick = await arrives("1");
     const no = await arrives("No, do not book anything");
     // The later message is run first, and the older pick after it.
-    await h.metis.runner.processEvent(no);
-    await h.metis.runner.processEvent(pick);
+    await h.tirwen.runner.processEvent(no);
+    await h.tirwen.runner.processEvent(pick);
 
     await expectNothingBooked(h, scope);
     expect(await bookingActionsOf(scope)).toEqual([]);
@@ -3463,15 +3463,15 @@ describe("what the review of how the two pieces fit found", () => {
       return accepted(await h.text(phone, body));
     };
     await arrives("hi");
-    await h.metis.inlineQueue?.drain();
+    await h.tirwen.inlineQueue?.drain();
     const scope = await h.scopeFor(phone);
     await setCard(scope, { name: "Maya" });
     await arrives(ASK);
-    await h.metis.inlineQueue?.drain();
+    await h.tirwen.inlineQueue?.drain();
 
     const pick = await arrives("1");
     await arrives("wait", 0);
-    await h.metis.runner.processEvent(pick);
+    await h.tirwen.runner.processEvent(pick);
 
     await expectNothingBooked(h, scope);
     expect(await bookingActionsOf(scope)).toEqual([]);
@@ -3486,10 +3486,10 @@ describe("what the review of how the two pieces fit found", () => {
     await h.text(phone, ASK);
     await h.text(phone, VAGUE);
     // She taps, the release is lost, and she writes again before housekeeping sends it.
-    expect((await h.metis.approvals.redeem(h.lastApprovalToken())).ok).toBe(true);
+    expect((await h.tirwen.approvals.redeem(h.lastApprovalToken())).ok).toBe(true);
     await h.text(phone, "thanks");
     h.clock.advanceMinutes(3);
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
 
     expect(calendar.bookings).toHaveLength(1);
     expect((await appointmentsOf(scope)).map((row) => row.status)).toEqual(["booked"]);
@@ -3508,16 +3508,16 @@ describe("what the review of how the two pieces fit found", () => {
       return accepted(await h.text(phone, body));
     };
     await arrives("hi");
-    await h.metis.inlineQueue?.drain();
+    await h.tirwen.inlineQueue?.drain();
     const scope = await h.scopeFor(phone);
     await setCard(scope, { name: "Maya" });
     await arrives(ASK);
-    await h.metis.inlineQueue?.drain();
+    await h.tirwen.inlineQueue?.drain();
 
     const pick = await arrives("1");
     // A timer of hers goes off after her pick arrived and before it is handled.
     h.clock.advanceMinutes(1 / 60);
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx.insert(events).values({
         customerId: scope.customerId,
         type: "timer.fired",
@@ -3528,7 +3528,7 @@ describe("what the review of how the two pieces fit found", () => {
         receivedAt: h.clock.now(),
       }),
     );
-    await h.metis.runner.processEvent(pick);
+    await h.tirwen.runner.processEvent(pick);
 
     expect(calendar.bookings).toHaveLength(1);
   });
@@ -3539,16 +3539,16 @@ describe("what the review of how the two pieces fit found", () => {
     await h.text(phone, VAGUE);
     const [waiting] = await bookingActionsOf(scope);
     // As if her words had approved it, and the report came in before it was sent.
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx
         .update(actions)
         .set({ status: "approved" })
         .where(eq(actions.id, waiting?.id ?? "")),
     );
-    expect(await h.metis.outbox.markUndelivered(h.messaging.name, refOf(h, OPTIONS_TEXT))).toBe(
+    expect(await h.tirwen.outbox.markUndelivered(h.messaging.name, refOf(h, OPTIONS_TEXT))).toBe(
       true,
     );
-    await h.metis.outbox.dispatch(scope, waiting?.id ?? "");
+    await h.tirwen.outbox.dispatch(scope, waiting?.id ?? "");
 
     await expectNothingBooked(h, scope);
     expect((await bookingActionsOf(scope)).map((row) => row.status)).toEqual(["failed"]);
@@ -3561,12 +3561,12 @@ describe("what the review of how the two pieces fit found", () => {
     });
     await h.text(phone, ASK);
     await h.text(phone, VAGUE);
-    expect((await h.metis.approvals.redeem(h.lastApprovalToken())).ok).toBe(true);
-    expect(await h.metis.outbox.markUndelivered(h.messaging.name, refOf(h, OPTIONS_TEXT))).toBe(
+    expect((await h.tirwen.approvals.redeem(h.lastApprovalToken())).ok).toBe(true);
+    expect(await h.tirwen.outbox.markUndelivered(h.messaging.name, refOf(h, OPTIONS_TEXT))).toBe(
       true,
     );
     h.clock.advanceMinutes(3);
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
 
     expect(calendar.bookings).toHaveLength(1);
     expect((await appointmentsOf(scope)).map((row) => row.status)).toEqual(["booked"]);
@@ -3577,10 +3577,10 @@ describe("what the review of how the two pieces fit found", () => {
     await h.text(phone, ASK);
     const ref = refOf(h, OPTIONS_TEXT);
     // As if the record of the send had ended as not confirmed, with the reference kept.
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx.update(actions).set({ status: "unknown" }).where(eq(actions.providerRef, ref)),
     );
-    expect(await h.metis.outbox.markUndelivered(h.messaging.name, ref)).toBe(false);
+    expect(await h.tirwen.outbox.markUndelivered(h.messaging.name, ref)).toBe(false);
     const [text] = await scope.run((tx) =>
       tx.select().from(actions).where(eq(actions.providerRef, ref)),
     );
@@ -3597,14 +3597,14 @@ describe("what the review of how the two pieces fit found", () => {
     await h.text(phone, VAGUE);
     const [waiting] = await bookingActionsOf(scope);
     // As if her words had approved it and the send was then lost, to be picked up later.
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx
         .update(actions)
         .set({ status: "approved" })
         .where(eq(actions.id, waiting?.id ?? "")),
     );
     await h.text(phone, "actually no");
-    await h.metis.outbox.dispatch(scope, waiting?.id ?? "");
+    await h.tirwen.outbox.dispatch(scope, waiting?.id ?? "");
 
     await expectNothingBooked(h, scope);
     expect((await bookingActionsOf(scope)).map((row) => row.status)).toEqual(["failed"]);
@@ -3619,7 +3619,7 @@ describe("what the review of how the two pieces fit found", () => {
     await h.text(phone, ASK);
     await h.text(phone, VAGUE);
     // She taps for Luna, and the release is lost, so the booking waits for housekeeping.
-    expect((await h.metis.approvals.redeem(h.lastApprovalToken())).ok).toBe(true);
+    expect((await h.tirwen.approvals.redeem(h.lastApprovalToken())).ok).toBe(true);
     h.clock.advanceMinutes(3);
     let inside = false;
     calendar.whileBooking = async () => {
@@ -3629,7 +3629,7 @@ describe("what the review of how the two pieces fit found", () => {
         await h.text(phone, "2");
       }
     };
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     calendar.whileBooking = undefined;
 
     expect(inside).toBe(true);
@@ -3648,7 +3648,7 @@ describe("what the review of how the two pieces fit found", () => {
     await h.text(phone, ASK);
     await h.text(phone, VAGUE);
     // She taps for Luna, and the release is lost, so the booking waits for housekeeping.
-    expect((await h.metis.approvals.redeem(h.lastApprovalToken())).ok).toBe(true);
+    expect((await h.tirwen.approvals.redeem(h.lastApprovalToken())).ok).toBe(true);
     // Meanwhile she picks Studio Nine, and nobody can say whether that booking was made.
     calendar.mode = "unknown";
     await h.text(phone, "2");
@@ -3656,7 +3656,7 @@ describe("what the review of how the two pieces fit found", () => {
     expect((await appointmentsOf(scope)).map((row) => row.status)).toEqual(["unknown"]);
 
     h.clock.advanceMinutes(3);
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
 
     expect(calendar.bookings).toHaveLength(0);
     expect((await appointmentsOf(scope)).map((row) => row.status)).toEqual(["unknown"]);
@@ -3680,7 +3680,7 @@ describe("what the review of how the two pieces fit found", () => {
     calendar.mode = "ok";
     expect((await appointmentsOf(scope)).map((row) => row.status)).toEqual(["unknown"]);
 
-    expect((await h.metis.approvals.redeem(token)).ok).toBe(false);
+    expect((await h.tirwen.approvals.redeem(token)).ok).toBe(false);
     expect(calendar.bookings).toHaveLength(0);
     expect((await appointmentsOf(scope)).map((row) => row.status)).toEqual(["unknown"]);
   });
@@ -3695,7 +3695,7 @@ describe("what the review of how the two pieces fit found", () => {
     });
     await h.text(phone, "how are you");
     expect(
-      await h.metis.outbox.markUndelivered(h.messaging.name, refOf(h, "Doing well, Maya.")),
+      await h.tirwen.outbox.markUndelivered(h.messaging.name, refOf(h, "Doing well, Maya.")),
     ).toBe(true);
     await h.text(phone, "hello");
     expect(knows(h).texts_to_her_that_did_not_go_through).toEqual(["Doing well, Maya."]);

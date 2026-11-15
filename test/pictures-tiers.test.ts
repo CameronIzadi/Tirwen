@@ -83,7 +83,7 @@ interface Started {
 const said = (request: ModelRequest) => startedBy(request).split("\n")[0] ?? "";
 
 /**
- * A customer who has had a reply from Metis and has sent two photos: one of clothes and
+ * A customer who has had a reply from Tirwen and has sent two photos: one of clothes and
  * one of herself. The scripted model does what `turns` says for a text, and otherwise
  * answers in words.
  */
@@ -107,7 +107,7 @@ async function start(
     ...(options.nothingSaidLine ? { nothingSaidLine: true } : {}),
     ...(options.manual ? { pictureWorkMode: "manual" as const } : {}),
   });
-  const maker = h.metis.fakeImageMaker;
+  const maker = h.tirwen.fakeImageMaker;
   if (!maker) {
     throw new Error("these tests expect the stand-in image maker");
   }
@@ -221,7 +221,7 @@ describe("an answer of the first model that asks for pictures", () => {
       inWords("Tell me more about the week first."),
     );
     await sheTexts(s, DRESS);
-    await s.h.metis.pictureWork.idle();
+    await s.h.tirwen.pictureWork.idle();
 
     expect(await actionsOfKind(s.scope, "picture.make")).toEqual([]);
     expect(await s.scope.run((tx) => tx.select().from(pictureMakes))).toEqual([]);
@@ -274,7 +274,7 @@ describe("an answer of the first model that asks for pictures", () => {
             : undefined,
     );
     await sheTexts(s, DRESS);
-    await s.h.metis.pictureWork.idle();
+    await s.h.tirwen.pictureWork.idle();
     expect(await actionsOfKind(s.scope, "picture.make")).toHaveLength(1);
     const rows = await s.scope.run((tx) => tx.select().from(pictureMakes));
     expect(rows.map((row) => row.status)).toEqual(["made", "made"]);
@@ -287,7 +287,7 @@ describe("an answer of the first model that asks for pictures", () => {
 
   it("writes no trace of a set-aside answer while her switch is off", async () => {
     const s = await start({ two: true });
-    await systemRun(s.h.metis.db, (tx) =>
+    await systemRun(s.h.tirwen.db, (tx) =>
       setImprovementUse(tx, s.scope.customerId, false, s.h.clock.now()),
     );
     const before = (await stepsOf(s)).length;
@@ -313,7 +313,7 @@ describe("an answer of the first model that asks to delete her pictures", () => 
     expect(rows).toHaveLength(2);
     expect(rows.every((row) => row.deletedAt === null)).toBe(true);
     for (const row of rows) {
-      expect(await s.h.metis.blobs?.get("kept", row.id)).toBeInstanceOf(Uint8Array);
+      expect(await s.h.tirwen.blobs?.get("kept", row.id)).toBeInstanceOf(Uint8Array);
     }
     expect(s.h.messaging.forgotten).toEqual([]);
     expect(s.h.messaging.bodies(s.phone)).not.toContain(picturesDeletedText(2));
@@ -392,7 +392,7 @@ describe("a run that told her nothing in the model's own words", () => {
     // The run has ended, the pictures are not made yet, and she was sent nothing extra.
     expect(s.h.messaging.bodies(s.phone).slice(before)).toEqual([]);
     expect(await outcomeOf(s, eventId)).not.toContain("nothing was said");
-    await s.h.metis.pictureWork.drain();
+    await s.h.tirwen.pictureWork.drain();
     const after = s.h.messaging.sent.filter((entry) => entry.message.to === s.phone).slice(before);
     expect(after).toHaveLength(1);
     expect(after[0]?.message.media).toHaveLength(2);

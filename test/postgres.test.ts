@@ -141,7 +141,7 @@ describe.skipIf(!onServer)("on a real Postgres server", () => {
       throw new Error("expected the text to be accepted");
     }
     const outcomes = await Promise.all(
-      Array.from({ length: 6 }, () => h.metis.runner.processEvent(result.eventId)),
+      Array.from({ length: 6 }, () => h.tirwen.runner.processEvent(result.eventId)),
     );
     expect(outcomes.map((outcome) => outcome.status).sort()).toEqual([
       "done",
@@ -152,12 +152,12 @@ describe.skipIf(!onServer)("on a real Postgres server", () => {
       "skipped",
     ]);
     expect(h.messaging.sent).toHaveLength(1);
-    const [event] = await systemRun(h.metis.db, (tx) =>
+    const [event] = await systemRun(h.tirwen.db, (tx) =>
       tx.select().from(events).where(eq(events.id, result.eventId)),
     );
     expect(event?.status).toBe("done");
     expect(event?.attempts).toBe(1);
-    const started = await systemRun(h.metis.db, (tx) =>
+    const started = await systemRun(h.tirwen.db, (tx) =>
       tx.select({ id: runs.id }).from(runs).where(eq(runs.eventId, result.eventId)),
     );
     expect(started).toHaveLength(1);
@@ -183,7 +183,7 @@ describe.skipIf(!onServer)("on a real Postgres server", () => {
     const phone = newPhone();
     const results = await Promise.all([h.text(phone, "first"), h.text(phone, "second")]);
     expect(results.map((result) => result.status)).toEqual(["accepted", "accepted"]);
-    const owners = await systemRun(h.metis.db, (tx) =>
+    const owners = await systemRun(h.tirwen.db, (tx) =>
       tx
         .select({ customerId: customerIdentities.customerId })
         .from(customerIdentities)
@@ -226,7 +226,7 @@ describe.skipIf(!onServer)("on a real Postgres server", () => {
       });
     };
     const asOwner = () =>
-      systemRun(h.metis.db, async (tx) => {
+      systemRun(h.tirwen.db, async (tx) => {
         const who = (await tx.execute(
           sql`select current_user as name, current_setting('app.customer_id', true) as customer`,
         )) as unknown as { name: string; customer: string | null }[];
@@ -255,7 +255,7 @@ describe.skipIf(!onServer)("on a real Postgres server", () => {
     const h = harness(database, { script: replyOnce("Hi.") });
     await h.text(newPhone(), "hello");
     await h.text(newPhone(), "hello");
-    const seen = await systemRun(h.metis.db, (tx) =>
+    const seen = await systemRun(h.tirwen.db, (tx) =>
       tx.select({ id: customers.id }).from(customers),
     );
     expect(seen.length).toBeGreaterThanOrEqual(2);
@@ -274,10 +274,10 @@ describe.skipIf(!onServer)("on a real Postgres server", () => {
       throw new Error("expected the text to be accepted");
     }
     const at = new Date("2026-03-04T05:06:07.891Z");
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx.update(events).set({ claimedAt: at }).where(eq(events.id, result.eventId)),
     );
-    const [event] = await systemRun(h.metis.db, (tx) =>
+    const [event] = await systemRun(h.tirwen.db, (tx) =>
       tx.select().from(events).where(eq(events.id, result.eventId)),
     );
     expect(event?.claimedAt).toBeInstanceOf(Date);

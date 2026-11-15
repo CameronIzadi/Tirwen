@@ -17,7 +17,7 @@ Direct booking comes first, and the phone call is the fallback. That is the owne
 
 **A booking is made only from an offer that code stored and showed her, and only when her own words pick it.**
 
-This is the second way for her to choose a business. The first is rule 2: she writes its name and number herself. Here Metis proposes the place, so her choice has to be anchored somewhere else. It is anchored in a text that code wrote and that reached her.
+This is the second way for her to choose a business. The first is rule 2: she writes its name and number herself. Here Tirwen proposes the place, so her choice has to be anchored somewhere else. It is anchored in a text that code wrote and that reached her.
 
 What must hold, each with tests:
 
@@ -40,13 +40,13 @@ What must hold, each with tests:
 - **Only her own message starts any of this.** The tools that look for open times and that book are offered only to a run her own text started. A run started by a business's words, an email or a timer can tell her and take notes, as before.
 - **One record, one send.** A booking is an action like a call: recorded once with one key before it is sent, sent only from `approved`, never retried when the outcome is unknown, and she is told. A second booking for the same slot, or while one for the same business is in flight or unconfirmed, follows the same rules a repeated call does.
 - **What a platform says is outside content.** Business, service and staff names come from someone else's system. Code caps their length and strips line breaks, control characters and links before they are stored, shown to her or given to the model.
-- **Her details.** The business is given her name and her phone number and nothing else. If Metis does not know her name, the tool says so and the model asks her.
+- **Her details.** The business is given her name and her phone number and nothing else. If Tirwen does not know her name, the tool says so and the model asks her.
 
 ## Connected businesses
 
-A connected business is one that has approved Metis on its booking platform. The directory of them is not customer data: it has no customer id and is the same for everyone. A run may read it. A run may not change it. Platform credentials are sealed by the vault and opened by code at the moment of a request, like every other secret.
+A connected business is one that has approved Tirwen on its booking platform. The directory of them is not customer data: it has no customer id and is the same for everyone. A run may read it. A run may not change it. Platform credentials are sealed by the vault and opened by code at the moment of a request, like every other secret.
 
-There is no public page for a business, and Metis shows no opening a business did not give. See the ClassPass settlement in the project notes.
+There is no public page for a business, and Tirwen shows no opening a business did not give. See the ClassPass settlement in the project notes.
 
 Looking for a place is limited in this first version to connected businesses, and to her own businesses that are connected. Finding a place that is not connected is not built. The call path covers a business she names.
 
@@ -65,10 +65,10 @@ No platform is connected. `FakeBooking` stands behind the interface the way `Fak
 
 ## Not decided
 
-- Whether other AI agents may book through this interface, or only Metis.
+- Whether other AI agents may book through this interface, or only Tirwen.
 - Whether to adopt an open protocol (Wix's Universal Scheduling Protocol, OSBP) in place of this format. The interface here is internal, so that choice can wait.
 - Which platform gets the first real adapter. Acuity has no free plan and gives API access on its top plan only. Square's sandbox is free to build against, but its developer terms on AI assistants would have to be cleared with Square first.
-- What Metis offers a business with no booking software.
+- What Tirwen offers a business with no booking software.
 
 # Her bookings
 
@@ -81,11 +81,11 @@ The code for it lives in `src/her-bookings/`.
 Three kinds of thing can be on her list. Each is marked with where it came from, in the text she gets and in what the model is shown.
 
 - **A direct booking.** A row in `appointments`. It is shown while its time is still ahead and its status is `booked`, `unknown` (the booking could not be confirmed) or `cancel_unknown` (a cancellation could not be confirmed). The last two are said out loud as not confirmed. A booking that failed or was cancelled is not on the list.
-- **Her own entry.** Something she booked herself and told Metis about (below). It is on the list once it has been read back to her, while its time is still ahead.
+- **Her own entry.** Something she booked herself and told Tirwen about (below). It is on the list once it has been read back to her, while its time is still ahead.
 - **A booking made by a phone call.** A call that ended with the result "booked". The time of such a booking exists only in the call's report, and the report is outside content: the voice provider's words about what a business said. So a phone booking is never shown as a confirmed fact:
   - It has no time of its own on the list. Its line gives the business from her own list, what she asked for (the service and the time she asked for, as stored on the call's action), and then the report's words, marked as the business's report and as not checked. The report's words are cleaned word by word like any name from outside (no links, no line breaks, capped at 160 characters), except that a clock time such as "5:30" keeps its colon, and put in quotation marks.
   - It stays on the list for 30 days after the call ended, because code cannot know when it is over.
-  - She can put it on her list with a time, as an entry of her own that is linked to the call. The linked entry replaces the call's line. It is still marked as booked by phone, with the time as reported and not checked by Metis.
+  - She can put it on her list with a time, as an entry of her own that is linked to the call. The linked entry replaces the call's line. It is still marked as booked by phone, with the time as reported and not checked by Tirwen.
   - To the model, the report's words are listed under `from_others`, as every other outside claim is.
 
 **The text.** `her_bookings` is the tool. With `send_to_her` false it hands the run the list and sends nothing. With `send_to_her` true, code writes the text from the stored rows, one line each, sends it, and tells the model not to repeat it. No word of the model's is in that text. It counts as one of the run's three texts. Any kind of run may use the tool: reading her list and telling her are both allowed to a run started from outside.
@@ -94,7 +94,7 @@ The lines are not numbered. Nothing reads a number against this list, so none is
 
 ## Things she booked herself
 
-She tells Metis ("I have a concert Friday at 8") or pastes a confirmation. The model reads her words and calls a tool with a title, a time as an ISO 8601 instant with an offset, and optionally a place. Code never parses a date or a time out of her text.
+She tells Tirwen ("I have a concert Friday at 8") or pastes a confirmation. The model reads her words and calls a tool with a title, a time as an ISO 8601 instant with an offset, and optionally a place. Code never parses a date or a time out of her text.
 
 What must hold, each with tests:
 
@@ -120,7 +120,7 @@ A cancellation is an outgoing action of its own kind, `booking.cancel`, and ever
 
   A message with any character outside plain printable ASCII picks nothing. Anything else, and she taps.
 - **When she taps,** the page names the place, the service, the person and the time.
-- **A cancellation fee always needs her tap.** The page states the fee, and says that Metis cannot tell whether it applies. Code does not know a business's cut-off for cancelling late.
+- **A cancellation fee always needs her tap.** The page states the fee, and says that Tirwen cannot tell whether it applies. Code does not know a business's cut-off for cancelling late.
 - **A pick does not outlive a later message of hers,** as for a booking: a cancellation approved by her words is refused once she has written again, at the decision and again in the step that sends it. One she tapped for is not undone by a later message.
 - **Code tells her the result** in fixed wording built from the stored appointment, written in the same step that records the outcome: cancelled; not cancelled, still booked; or could not be confirmed, check with the business. The result text is kept and re-sent like a booking's result.
 - **The appointment follows the outcome.** Cancelled: its status becomes `cancelled`. Clearly failed: it stays `booked`. Unknown: it becomes `cancel_unknown`, it is shown on her list as not confirmed, and it is not cancelled again.

@@ -77,7 +77,7 @@ describe("approval links", () => {
 
   it("builds the page from the stored approval", async () => {
     const { h, token } = await askToPay();
-    const page = await h.metis.http.request(`/a/${token}`);
+    const page = await h.tirwen.http.request(`/a/${token}`);
     const html = await page.text();
     expect(page.status).toBe(200);
     expect(html).toContain("Pay Halo Nails?");
@@ -87,13 +87,13 @@ describe("approval links", () => {
 
   it("releases the stored action on her tap, once", async () => {
     const { h, token, payment } = await askToPay();
-    const first = await h.metis.http.request(`/a/${token}`, { method: "POST" });
+    const first = await h.tirwen.http.request(`/a/${token}`, { method: "POST" });
     expect(first.status).toBe(200);
     // Payments are not connected, so the released action fails cleanly and she is told.
     expect((await payment())?.status).toBe("failed");
     expect(h.messaging.bodies().at(-1)).toBe("I could not pay Halo Nails. No money moved.");
 
-    const second = await h.metis.http.request(`/a/${token}`, { method: "POST" });
+    const second = await h.tirwen.http.request(`/a/${token}`, { method: "POST" });
     expect(second.status).toBe(409);
     expect(await second.text()).toContain("already approved");
   });
@@ -101,8 +101,8 @@ describe("approval links", () => {
   it("lets only one of two taps at the same moment win", async () => {
     const { h, token } = await askToPay();
     const results = await Promise.all([
-      h.metis.approvals.redeem(token),
-      h.metis.approvals.redeem(token),
+      h.tirwen.approvals.redeem(token),
+      h.tirwen.approvals.redeem(token),
     ]);
     expect(results.filter((result) => result.ok)).toHaveLength(1);
   });
@@ -137,10 +137,10 @@ describe("approval links", () => {
     expect((await payments()).map((row) => row.status)).toEqual(["cancelled", "awaiting_approval"]);
 
     // The old link is dead, and the page says so. The new one works.
-    const oldTap = await h.metis.http.request(`/a/${oldToken}`, { method: "POST" });
+    const oldTap = await h.tirwen.http.request(`/a/${oldToken}`, { method: "POST" });
     expect(oldTap.status).toBe(409);
     expect(await oldTap.text()).toContain("This link has expired");
-    expect((await h.metis.http.request(`/a/${newToken}`, { method: "POST" })).status).toBe(200);
+    expect((await h.tirwen.http.request(`/a/${newToken}`, { method: "POST" })).status).toBe(200);
     expect((await payments()).map((row) => row.status)).toEqual(["cancelled", "failed"]);
   });
 
@@ -168,7 +168,7 @@ describe("approval links", () => {
   it("asks before paying again when an earlier payment could not be confirmed", async () => {
     const { h, phone, scope } = await askToPay();
     // Pretend that payment went out and its result never came back.
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx
         .update(actions)
         .set({ status: "unknown" })
@@ -194,7 +194,7 @@ describe("approval links", () => {
     const h = harness(database, { queueMode: "manual", script: paymentScript(4500) });
     const phone = newPhone();
     await h.text(phone, "hi");
-    await h.metis.inlineQueue?.drain();
+    await h.tirwen.inlineQueue?.drain();
     const scope = await h.scopeFor(phone);
     const businessId = await h.addNamedSalon(scope);
     const text = await h.text(phone, "Pay the deposit at Halo Nails");
@@ -202,7 +202,7 @@ describe("approval links", () => {
       throw new Error("expected the text to be accepted");
     }
     await scope.run((tx) =>
-      h.metis.outbox.record(tx, {
+      h.tirwen.outbox.record(tx, {
         customerId: scope.customerId,
         kind: "payment.make",
         businessId,
@@ -214,9 +214,9 @@ describe("approval links", () => {
     );
 
     // The retry: this time the model proposes $45 for the same step.
-    await h.metis.inlineQueue?.drain();
+    await h.tirwen.inlineQueue?.drain();
 
-    const page = await (await h.metis.http.request(`/a/${h.lastApprovalToken()}`)).text();
+    const page = await (await h.tirwen.http.request(`/a/${h.lastApprovalToken()}`)).text();
     expect(page).toContain("$90.00");
     expect(page).toContain("Deposit for a cut and color");
     expect(page).not.toContain("$45.00");
@@ -232,13 +232,13 @@ describe("approval links", () => {
     const before = await payment();
     // A run cannot do this: the run role may not write an action's payload at all (see
     // isolation.test.ts). The fingerprint is the second line of defence, against anything that can.
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx
         .update(actions)
         .set({ payload: { ...before?.payload, amountCents: 99_900 } })
         .where(and(eq(actions.kind, "payment.make"), eq(actions.customerId, scope.customerId))),
     );
-    const tapped = await h.metis.http.request(`/a/${token}`, { method: "POST" });
+    const tapped = await h.tirwen.http.request(`/a/${token}`, { method: "POST" });
     expect(tapped.status).toBe(409);
     expect(await tapped.text()).toContain("Something changed");
     expect((await payment())?.status).toBe("awaiting_approval");
@@ -250,12 +250,12 @@ describe("approval links", () => {
   it("recovers a release that was lost between her tap and the queue", async () => {
     const { h, token, payment } = await askToPay();
     // Pretend the server died right after the tap was saved: nothing was queued.
-    const tap = await h.metis.approvals.redeem(token);
+    const tap = await h.tirwen.approvals.redeem(token);
     expect(tap.ok).toBe(true);
     expect((await payment())?.status).toBe("approved");
 
     // She taps again. The page says it was already approved, and the release is queued now.
-    const again = await h.metis.http.request(`/a/${token}`, { method: "POST" });
+    const again = await h.tirwen.http.request(`/a/${token}`, { method: "POST" });
     expect(again.status).toBe(409);
     expect((await payment())?.status).toBe("failed");
     expect(h.messaging.bodies().at(-1)).toBe("I could not pay Halo Nails. No money moved.");
@@ -263,10 +263,10 @@ describe("approval links", () => {
 
   it("recovers a lost release by housekeeping when she does not tap again", async () => {
     const { h, token, payment } = await askToPay();
-    await h.metis.approvals.redeem(token);
+    await h.tirwen.approvals.redeem(token);
     expect((await payment())?.status).toBe("approved");
     h.clock.advanceMinutes(3);
-    const swept = await h.metis.housekeeping();
+    const swept = await h.tirwen.housekeeping();
     expect(swept.released).toBeGreaterThanOrEqual(1);
     expect((await payment())?.status).toBe("failed");
   });
@@ -274,18 +274,18 @@ describe("approval links", () => {
   it("refuses an expired link and leaves the action waiting", async () => {
     const { h, token, payment } = await askToPay();
     h.clock.advanceMinutes(31);
-    const page = await h.metis.http.request(`/a/${token}`);
+    const page = await h.tirwen.http.request(`/a/${token}`);
     expect(await page.text()).toContain("This link has expired");
-    const tapped = await h.metis.http.request(`/a/${token}`, { method: "POST" });
+    const tapped = await h.tirwen.http.request(`/a/${token}`, { method: "POST" });
     expect(tapped.status).toBe(409);
     expect((await payment())?.status).toBe("awaiting_approval");
   });
 
   it("answers an unknown link with a plain not-found page", async () => {
     const { h } = await askToPay();
-    const page = await h.metis.http.request("/a/this-is-not-a-real-token-0000000000");
+    const page = await h.tirwen.http.request("/a/this-is-not-a-real-token-0000000000");
     expect(page.status).toBe(404);
-    const tapped = await h.metis.http.request("/a/this-is-not-a-real-token-0000000000", {
+    const tapped = await h.tirwen.http.request("/a/this-is-not-a-real-token-0000000000", {
       method: "POST",
     });
     expect(tapped.status).toBe(404);
@@ -297,7 +297,7 @@ describe("approval links", () => {
     await h.text(phone, "hi");
     await h.addNamedSalon(await h.scopeFor(phone), "<script>alert(1)</script>");
     await h.text(phone, "pay them");
-    const page = await h.metis.http.request(`/a/${h.lastApprovalToken()}`);
+    const page = await h.tirwen.http.request(`/a/${h.lastApprovalToken()}`);
     const html = await page.text();
     expect(html).not.toContain("<script>alert(1)</script>");
     expect(html).toContain("&lt;script&gt;");
@@ -309,19 +309,19 @@ describe("approval links", () => {
     await h.text(phone, "hi");
     await h.addNamedSalon(await h.scopeFor(phone));
     // Pretend the process died at the moment the text with the link was about to be sent.
-    const dispatch = h.metis.outbox.dispatch.bind(h.metis.outbox);
-    h.metis.outbox.dispatch = async () => {
+    const dispatch = h.tirwen.outbox.dispatch.bind(h.tirwen.outbox);
+    h.tirwen.outbox.dispatch = async () => {
       throw new Error("the process died");
     };
     await h.text(phone, "Pay the deposit at Halo Nails");
     expect(h.messaging.sent).toHaveLength(0);
-    h.metis.outbox.dispatch = dispatch;
+    h.tirwen.outbox.dispatch = dispatch;
 
     // The link and its text were written down in one step, so housekeeping can send it.
     h.clock.advanceMinutes(3);
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     expect(h.messaging.bodies().filter((body) => body.includes("Approve here"))).toHaveLength(1);
-    const tapped = await h.metis.http.request(`/a/${h.lastApprovalToken()}`, { method: "POST" });
+    const tapped = await h.tirwen.http.request(`/a/${h.lastApprovalToken()}`, { method: "POST" });
     expect(tapped.status).toBe(200);
   });
 
@@ -332,17 +332,17 @@ describe("approval links", () => {
     const scope = await h.scopeFor(phone);
     await h.addNamedSalon(scope);
     // The process dies before the text with the link goes out.
-    const dispatch = h.metis.outbox.dispatch.bind(h.metis.outbox);
-    h.metis.outbox.dispatch = async () => {
+    const dispatch = h.tirwen.outbox.dispatch.bind(h.tirwen.outbox);
+    h.tirwen.outbox.dispatch = async () => {
       throw new Error("the process died");
     };
     await h.text(phone, "Pay the deposit at Halo Nails");
-    h.metis.outbox.dispatch = dispatch;
+    h.tirwen.outbox.dispatch = dispatch;
 
     // Housekeeping tries to deliver it, and the provider refuses outright.
     h.messaging.mode = "refuse";
     h.clock.advanceMinutes(3);
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
 
     const [payment] = await scope.run((tx) =>
       tx.select().from(actions).where(eq(actions.kind, "payment.make")),
@@ -426,22 +426,22 @@ describe("approval links", () => {
     const phone = newPhone();
     await h.text(phone, "hi");
     await h.addNamedSalon(await h.scopeFor(phone));
-    const dispatch = h.metis.outbox.dispatch.bind(h.metis.outbox);
-    h.metis.outbox.dispatch = async () => {
+    const dispatch = h.tirwen.outbox.dispatch.bind(h.tirwen.outbox);
+    h.tirwen.outbox.dispatch = async () => {
       throw new Error("the process died");
     };
     await h.text(phone, "Pay the deposit at Halo Nails");
-    h.metis.outbox.dispatch = dispatch;
+    h.tirwen.outbox.dispatch = dispatch;
 
     // Longer than a link lasts goes by before housekeeping can send the text.
     h.clock.advanceMinutes(45);
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     const text = h.messaging.bodies().find((body) => body.includes("Approve here")) ?? "";
     expect(text).toContain("expires in 30 minutes");
 
     // What the text says is true: the link works now, and for 30 minutes from now.
     h.clock.advanceMinutes(29);
-    const tapped = await h.metis.http.request(`/a/${h.lastApprovalToken()}`, { method: "POST" });
+    const tapped = await h.tirwen.http.request(`/a/${h.lastApprovalToken()}`, { method: "POST" });
     expect(tapped.status).toBe(200);
   });
 
@@ -452,12 +452,12 @@ describe("approval links", () => {
     const scope = await h.scopeFor(phone);
     await h.addNamedSalon(scope);
     // The first request's text is written down and never sent.
-    const dispatch = h.metis.outbox.dispatch.bind(h.metis.outbox);
-    h.metis.outbox.dispatch = async () => {
+    const dispatch = h.tirwen.outbox.dispatch.bind(h.tirwen.outbox);
+    h.tirwen.outbox.dispatch = async () => {
       throw new Error("the process died");
     };
     await h.text(phone, "Pay the deposit at Halo Nails");
-    h.metis.outbox.dispatch = dispatch;
+    h.tirwen.outbox.dispatch = dispatch;
 
     // She asks again, which replaces the first request, and gets a link for the new one.
     h.clock.advanceMinutes(1);
@@ -467,14 +467,14 @@ describe("approval links", () => {
 
     // Housekeeping finds the first text still unsent. Its link is dead, so it is not sent.
     h.clock.advanceMinutes(3);
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     expect(links()).toHaveLength(1);
     const payments = await scope.run((tx) =>
       tx.select().from(actions).where(eq(actions.kind, "payment.make")).orderBy(actions.createdAt),
     );
     expect(payments.map((row) => row.status).sort()).toEqual(["awaiting_approval", "cancelled"]);
     expect(
-      (await h.metis.http.request(`/a/${h.lastApprovalToken()}`, { method: "POST" })).status,
+      (await h.tirwen.http.request(`/a/${h.lastApprovalToken()}`, { method: "POST" })).status,
     ).toBe(200);
   });
 
@@ -485,32 +485,32 @@ describe("approval links", () => {
     const scope = await h.scopeFor(phone);
     await h.addNamedSalon(scope);
     // Text A is written down and never sent.
-    const dispatch = h.metis.outbox.dispatch.bind(h.metis.outbox);
-    h.metis.outbox.dispatch = async () => {
+    const dispatch = h.tirwen.outbox.dispatch.bind(h.tirwen.outbox);
+    h.tirwen.outbox.dispatch = async () => {
       throw new Error("the process died");
     };
     const asked = await h.text(phone, "Pay the deposit at Halo Nails");
     if (asked.status !== "accepted") {
       throw new Error("expected the text to be accepted");
     }
-    h.metis.outbox.dispatch = dispatch;
+    h.tirwen.outbox.dispatch = dispatch;
 
     // Seven hours later the same event is run again. It makes a fresh link, B, and sends it.
     h.clock.advanceMinutes(7 * 60);
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx.update(events).set({ status: "received" }).where(eq(events.id, asked.eventId)),
     );
-    await h.metis.runner.processEvent(asked.eventId);
+    await h.tirwen.runner.processEvent(asked.eventId);
     const linkB = h.lastApprovalToken();
 
     // Housekeeping then finds text A, far too old to send, and drops it.
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     const [payment] = await scope.run((tx) =>
       tx.select().from(actions).where(eq(actions.kind, "payment.make")),
     );
     expect(payment?.status).toBe("awaiting_approval");
     // Link B, which she really has, still works.
-    expect((await h.metis.http.request(`/a/${linkB}`, { method: "POST" })).status).toBe(200);
+    expect((await h.tirwen.http.request(`/a/${linkB}`, { method: "POST" })).status).toBe(200);
   });
 
   it("does not replace a request while the text with its link is on its way to her", async () => {
@@ -525,7 +525,7 @@ describe("approval links", () => {
         return;
       }
       // While the provider is still sending the link, she asks again and that run happens.
-      const again = await h.metis.router.ingestExternal({
+      const again = await h.tirwen.router.ingestExternal({
         type: "message.received",
         source: "test",
         externalId: `again-${phone}`,
@@ -534,7 +534,7 @@ describe("approval links", () => {
         body: "Pay the deposit at Halo Nails please",
       });
       if (again.status === "accepted") {
-        secondRun = (await h.metis.runner.processEvent(again.eventId)).status;
+        secondRun = (await h.tirwen.runner.processEvent(again.eventId)).status;
       }
     };
     await h.text(phone, "Pay the deposit at Halo Nails");
@@ -547,7 +547,7 @@ describe("approval links", () => {
     expect(payments.map((row) => row.status)).toEqual(["awaiting_approval"]);
     expect(h.messaging.bodies().filter((body) => body.includes("Approve here"))).toHaveLength(1);
     expect(
-      (await h.metis.http.request(`/a/${h.lastApprovalToken()}`, { method: "POST" })).status,
+      (await h.tirwen.http.request(`/a/${h.lastApprovalToken()}`, { method: "POST" })).status,
     ).toBe(200);
   });
 
@@ -564,7 +564,7 @@ describe("approval links", () => {
     };
     await h.text(phone, "Pay the deposit at Halo Nails");
     h.clock.advanceMinutes(29);
-    const tapped = await h.metis.http.request(`/a/${h.lastApprovalToken()}`, { method: "POST" });
+    const tapped = await h.tirwen.http.request(`/a/${h.lastApprovalToken()}`, { method: "POST" });
     expect(tapped.status).toBe(200);
   });
 
@@ -600,8 +600,8 @@ describe("approval links", () => {
       }),
     );
     await h.text(phone, "Book my eye exam at Bright Eyes");
-    const page = await (await h.metis.http.request(`/a/${h.lastApprovalToken()}`)).text();
-    expect(page).toContain("Metis will phone Bright Eyes at +15550100123 to book an eye exam.");
+    const page = await (await h.tirwen.http.request(`/a/${h.lastApprovalToken()}`)).text();
+    expect(page).toContain("Tirwen will phone Bright Eyes at +15550100123 to book an eye exam.");
     expect(page).toContain("Asking for: Friday morning.");
     expect(page).toContain("Notes for the call: first visit");
   });

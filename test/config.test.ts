@@ -16,7 +16,7 @@ import { freshDatabase, testDatabaseUrl } from "./helpers.js";
 const LOOKS_SECRET = "sk-live-9f8e7d6c5b4a-looks-like-a-key";
 const SIGNING = `whsec_${Buffer.alloc(32, 9).toString("base64")}`;
 
-const folder = mkdtempSync(join(tmpdir(), "metis-config-test-"));
+const folder = mkdtempSync(join(tmpdir(), "tirwen-config-test-"));
 afterAll(() => {
   rmSync(folder, { recursive: true, force: true });
 });
@@ -200,17 +200,17 @@ describe("the address of a new test database", () => {
   const SERVER = "postgres://review_user:DUMMY_PASSWORD@db-host.invalid:5432/postgres";
 
   it("keeps the server and swaps in the new database's name", () => {
-    expect(testDatabaseUrl(SERVER, "metis_test_1")).toBe(
-      "postgres://review_user:DUMMY_PASSWORD@db-host.invalid:5432/metis_test_1",
+    expect(testDatabaseUrl(SERVER, "tirwen_test_1")).toBe(
+      "postgres://review_user:DUMMY_PASSWORD@db-host.invalid:5432/tirwen_test_1",
     );
   });
 
   it("gives an address that reads back as the new database", () => {
     for (const scheme of ["postgres", "postgresql"]) {
       const made = new URL(
-        testDatabaseUrl(`${scheme}://u:PLACEHOLDER@db-host.invalid:5432/existing`, "metis_test_2"),
+        testDatabaseUrl(`${scheme}://u:PLACEHOLDER@db-host.invalid:5432/existing`, "tirwen_test_2"),
       );
-      expect(made.pathname).toBe("/metis_test_2");
+      expect(made.pathname).toBe("/tirwen_test_2");
       expect(made.hostname).toBe("db-host.invalid");
       expect(made.username).toBe("u");
     }
@@ -224,7 +224,7 @@ describe("the address of a new test database", () => {
     "file://u:PLACEHOLDER@db-host.invalid/existing_database",
     "https://u:PLACEHOLDER@db-host.invalid/existing_database",
   ])("refuses the oddly formed address %s without showing it", (address) => {
-    const said = whatItSays(() => testDatabaseUrl(address, "metis_test_1"));
+    const said = whatItSays(() => testDatabaseUrl(address, "tirwen_test_1"));
     expect(said).toContain("TEST_DATABASE_URL is not a valid connection address");
     for (const part of ["PLACEHOLDER", "db-host", "existing_database"]) {
       expect(said).not.toContain(part);
@@ -232,8 +232,8 @@ describe("the address of a new test database", () => {
   });
 
   it("keeps a setting the driver uses for the connection itself", () => {
-    expect(testDatabaseUrl(`${SERVER}?sslmode=require`, "metis_test_1")).toBe(
-      "postgres://review_user:DUMMY_PASSWORD@db-host.invalid:5432/metis_test_1?sslmode=require",
+    expect(testDatabaseUrl(`${SERVER}?sslmode=require`, "tirwen_test_1")).toBe(
+      "postgres://review_user:DUMMY_PASSWORD@db-host.invalid:5432/tirwen_test_1?sslmode=require",
     );
   });
 
@@ -248,7 +248,7 @@ describe("the address of a new test database", () => {
     "session_authorization=owner",
     "sslmode=require&database=existing_db",
   ])("refuses ?%s without showing any part of the address", (query) => {
-    const said = whatItSays(() => testDatabaseUrl(`${SERVER}?${query}`, "metis_test_1"));
+    const said = whatItSays(() => testDatabaseUrl(`${SERVER}?${query}`, "tirwen_test_1"));
     expect(said).toContain("TEST_DATABASE_URL has a setting after the ?");
     for (const part of ["DUMMY_PASSWORD", "review_user", "db-host", "existing_db", "owner"]) {
       expect(said).not.toContain(part);
@@ -505,7 +505,7 @@ describe("the server, started with stand-ins for its parts", () => {
     vi.resetModules();
     vi.doMock("@hono/node-server", () => ({ serve: () => server }));
     vi.doMock("../src/app.js", () => ({
-      createMetis: () => ({
+      createTirwen: () => ({
         http: { fetch: () => new Response() },
         migrate: async () => {},
         housekeeping: async () => ({}),
@@ -854,19 +854,19 @@ describe("the public address and the website's settings", () => {
   };
 
   it("refuses production on a plain http address, in fixed words", () => {
-    for (const address of [undefined, "http://metis.example", "http://localhost:3000"]) {
+    for (const address of [undefined, "http://tirwen.example", "http://localhost:3000"]) {
       const settings = address ? { ...production, PUBLIC_BASE_URL: address } : production;
       expect(() => loadConfig(env(settings))).toThrow(
         new SettingsError("production needs PUBLIC_BASE_URL to be an https address"),
       );
     }
     expect(
-      loadConfig(env({ ...production, PUBLIC_BASE_URL: "https://metis.example" })).PUBLIC_BASE_URL,
-    ).toBe("https://metis.example");
+      loadConfig(env({ ...production, PUBLIC_BASE_URL: "https://tirwen.example" })).PUBLIC_BASE_URL,
+    ).toBe("https://tirwen.example");
   });
 
   it("takes only an http or https address, and names the setting without its value", () => {
-    for (const address of ["ftp://metis.example", "javascript:alert(1)", "metis.example"]) {
+    for (const address of ["ftp://tirwen.example", "javascript:alert(1)", "tirwen.example"]) {
       let said = "";
       try {
         loadConfig(env({ PUBLIC_BASE_URL: address }));

@@ -108,7 +108,7 @@ export interface OutboxDeps {
   vault: Vault;
   clock: Clock;
   /**
-   * Where the bytes of a picture Metis made are read from when a text carries one. Left
+   * Where the bytes of a picture Tirwen made are read from when a text carries one. Left
    * out, a text that names a made picture is not sent.
    */
   blobs?: BlobStore;
@@ -1360,7 +1360,7 @@ export class Outbox {
   /**
    * Finds the stored row behind each picture a text names, in her scope. A product must
    * be hers, not run out and hold a picture address. A made picture must be hers, made by
-   * Metis, not deleted and not run out. Anything else stops the text: nothing is sent
+   * Tirwen, not deleted and not run out. Anything else stops the text: nothing is sent
    * with a picture left out. The errors name no id and no address.
    */
   private async resolvePictures(
@@ -1405,7 +1405,7 @@ export class Outbox {
           !(row.expiresAt.getTime() > now.getTime())
         ) {
           throw new DefiniteFailure(
-            "a picture this text carries is not one Metis made for her, or was deleted or has run out",
+            "a picture this text carries is not one Tirwen made for her, or was deleted or has run out",
           );
         }
         carried.push({ kind: "made", id: entry.made, mediaType: row.mediaType });
@@ -1441,7 +1441,7 @@ export class Outbox {
         bytes,
         mediaType: entry.mediaType,
         // The name says nothing about her or the picture. Its ending matches what the file is.
-        filename: `metis-picture-${made}.${entry.mediaType === "image/png" ? "png" : "jpg"}`,
+        filename: `tirwen-picture-${made}.${entry.mediaType === "image/png" ? "png" : "jpg"}`,
         pictureId: entry.id,
       });
     }

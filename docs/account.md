@@ -4,11 +4,11 @@ This is the contract for the pages a customer sees in a browser: where she start
 
 Decided by the user on 2026-11-15:
 
-- The setting that stops her conversations being used to improve Metis lives on a website she signs in to, not in the chat.
-- She signs in with her phone number and a one-time link that Metis texts her. There is no password.
-- She signs up on the website and gives her name there, before her first text. She can tell Metis later to call her something else.
-- Metis serves only people who have signed up. A text from a number that has not is turned away.
-- Her first text is answered with a welcome, and Metis sends its contact card for her to save, as OpenAI's Dots does. The picture for the card comes later.
+- The setting that stops her conversations being used to improve Tirwen lives on a website she signs in to, not in the chat.
+- She signs in with her phone number and a one-time link that Tirwen texts her. There is no password.
+- She signs up on the website and gives her name there, before her first text. She can tell Tirwen later to call her something else.
+- Tirwen serves only people who have signed up. A text from a number that has not is turned away.
+- Her first text is answered with a welcome, and Tirwen sends its contact card for her to save, as OpenAI's Dots does. The picture for the card comes later.
 
 Everything else here is the lead's design and is listed again at the end as choices the user has not reviewed.
 
@@ -16,29 +16,29 @@ Everything else here is the lead's design and is listed again at the end as choi
 
 The same server that takes the webhooks serves them. There is no separate site and no script on any page. The one picture, the QR code after sign-up, is drawn by the server as an inline `<svg>` element, so nothing is loaded for it.
 
-| Path                        | What it is                                                                                                                                                                                                                                                                                                                                                    |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /`                     | The start page: one line on what Metis is, a button to sign up, and a link to sign in.                                                                                                                                                                                                                                                                        |
-| `GET /signup`               | A form with one field, the name she wants Metis to call her.                                                                                                                                                                                                                                                                                                  |
-| `POST /signup`              | Takes the name and answers with the page that starts the conversation: a QR code that her phone's camera reads, a button that opens her messages app, each with a text to Metis ready to send, and the number and the text written out below them for a phone that will open neither. A wide screen gets the QR code first and a phone gets the button first. |
-| `GET /signin`               | A form with one field, her phone number.                                                                                                                                                                                                                                                                                                                      |
-| `POST /signin`              | Takes the number. Always answers with the same page.                                                                                                                                                                                                                                                                                                          |
-| `GET /sign-in-link/:token`  | The page a texted link opens. It shows one button, "Sign in". Opening it changes nothing.                                                                                                                                                                                                                                                                     |
-| `POST /sign-in-link/:token` | The tap. It uses the link up and starts a session.                                                                                                                                                                                                                                                                                                            |
-| `GET /account`              | Her settings. Needs a session.                                                                                                                                                                                                                                                                                                                                |
-| `POST /account/improve`     | Turns the use of her conversations to improve Metis off or on. Needs a session.                                                                                                                                                                                                                                                                               |
-| `POST /signout`             | Ends the session.                                                                                                                                                                                                                                                                                                                                             |
+| Path                        | What it is                                                                                                                                                                                                                                                                                                                                                     |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /`                     | The start page: one line on what Tirwen is, a button to sign up, and a link to sign in.                                                                                                                                                                                                                                                                        |
+| `GET /signup`               | A form with one field, the name she wants Tirwen to call her.                                                                                                                                                                                                                                                                                                  |
+| `POST /signup`              | Takes the name and answers with the page that starts the conversation: a QR code that her phone's camera reads, a button that opens her messages app, each with a text to Tirwen ready to send, and the number and the text written out below them for a phone that will open neither. A wide screen gets the QR code first and a phone gets the button first. |
+| `GET /signin`               | A form with one field, her phone number.                                                                                                                                                                                                                                                                                                                       |
+| `POST /signin`              | Takes the number. Always answers with the same page.                                                                                                                                                                                                                                                                                                           |
+| `GET /sign-in-link/:token`  | The page a texted link opens. It shows one button, "Sign in". Opening it changes nothing.                                                                                                                                                                                                                                                                      |
+| `POST /sign-in-link/:token` | The tap. It uses the link up and starts a session.                                                                                                                                                                                                                                                                                                             |
+| `GET /account`              | Her settings. Needs a session.                                                                                                                                                                                                                                                                                                                                 |
+| `POST /account/improve`     | Turns the use of her conversations to improve Tirwen off or on. Needs a session.                                                                                                                                                                                                                                                                               |
+| `POST /signout`             | Ends the session.                                                                                                                                                                                                                                                                                                                                              |
 
 ## Rules
 
-1. **A sign-in link goes only to a number that is already a customer's.** Her first text to Metis is what made her a customer and is her agreement to be texted. Metis never texts a number that has not texted it, so the form cannot be used to make Metis text a stranger.
-2. **The form never says whether a number is a customer's.** Whatever is typed, the answer is one fixed page: if that number has texted Metis, a link is on its way. The answer takes the same path through the code either way, and nothing about the number is logged.
+1. **A sign-in link goes only to a number that is already a customer's.** Her first text to Tirwen is what made her a customer and is her agreement to be texted. Tirwen never texts a number that has not texted it, so the form cannot be used to make Tirwen text a stranger.
+2. **The form never says whether a number is a customer's.** Whatever is typed, the answer is one fixed page: if that number has texted Tirwen, a link is on its way. The answer takes the same path through the code either way, and nothing about the number is logged.
 3. **The link is made and sent the way an approval link is.** A random token of at least 32 bytes. Only its hash is stored. The text that carries it is fixed wording written by code, recorded once as an outgoing action before it is sent (rule 4 of `AGENTS.md`), and the link is sealed and put into the text by code at send time, so it never reaches the model, the message history, the run trace or a stored error (rule 3). No model run is started by asking for a link, and no tool can make one.
 4. **The link works once and for ten minutes.** Opening it (`GET`) uses nothing up: messaging apps and scanners fetch a link to draw its preview. Only the button's `POST` signs her in. A used, expired or unknown link gets one fixed page that does not say which it was.
 5. **Limits.** At most three links for one customer in an hour and ten in a day, counted in the database. Asking again inside the limit sends nothing and shows the same page. A link is not sent while her line is paused by an opt-out, or when the texting provider reported her last text as not delivered: those sends would fail, and the page still says the same thing.
 6. **A session is a random id in a cookie.** Only its hash is stored. The cookie is `HttpOnly`, `SameSite=Lax`, `Path=/`, and `Secure` whenever the public address is `https`. A session ends after thirty days, or fourteen days without use, or when she signs out. Signing in does not end her other sessions. Signing out ends this one.
 7. **Every form that changes something carries a token tied to the session,** checked on the server, as well as the cookie. A `POST` without it changes nothing.
-8. **The settings page shows only her own things:** her number with all but the last four digits hidden, the switch with a plain sentence on what it does, and a sign-out button. The sentence says that her messages are still kept either way, because they are her conversation and Metis's memory, and that turning the switch off stops the record of how Metis worked on them from being written and keeps her conversations out of anything read to improve Metis.
+8. **The settings page shows only her own things:** her number with all but the last four digits hidden, the switch with a plain sentence on what it does, and a sign-out button. The sentence says that her messages are still kept either way, because they are her conversation and Tirwen's memory, and that turning the switch off stops the record of how Tirwen worked on them from being written and keeps her conversations out of anything read to improve Tirwen.
 9. **The switch is changed by one function, as the owner.** The run role has no right to change that column, so nothing a model does can change it. The page calls the function with the customer id taken from the session and from nowhere else.
 10. **None of the tables behind this can be read or written by a run.** Sign-in tokens and sessions are not customer data a model needs. The run role gets no grant on them, and a test fails if it is ever given one.
 11. **Every page sends:** `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and, on any page behind a link or a session, `Cache-Control: no-store`. Every value written into a page is escaped.
@@ -46,21 +46,21 @@ The same server that takes the webhooks serves them. There is no separate site a
 
 ## Signing up, and her first text
 
-13. **Signing up asks for her name and nothing else.** No phone number is typed into a form: her number is the one her first text comes from. So the form cannot be used to put a name on someone else's number, or to make Metis text anyone.
+13. **Signing up asks for her name and nothing else.** No phone number is typed into a form: her number is the one her first text comes from. So the form cannot be used to put a name on someone else's number, or to make Tirwen text anyone.
 14. **A sign-up is a name and a short code, kept for a day.** The code is random, written in letters and digits that cannot be mistaken for one another, in one fixed shape (two groups of four). Only its hash is stored. The text the button prepares is fixed wording that ends with the code.
 15. **Her first text that holds a live code gives her the name.** Code looks in an incoming text for that one fixed shape and nothing looser, looks the code up by its hash, and if it is live and unused, puts the name on her card and marks the code used. A name already on her card is not replaced this way. A text from a number that is not a customer's, with no code, a wrong one or a stale one, is turned away under rule 20. The name is cleaned and cut to a set length when it is taken, and it is data wherever it is shown: to the model, to a business, on a page.
 16. **A code never signs a browser in.** The browser that filled in the form gets nothing when the text arrives. If it did, someone could fill in the form, talk another person into sending the code, and be handed that person's account. Signing in is always the texted link.
-17. **She can change what Metis calls her by telling it,** through the tool that already writes her card. The website does not need to be visited again for that.
+17. **She can change what Tirwen calls her by telling it,** through the tool that already writes her card. The website does not need to be visited again for that.
 18. **Sign-ups are limited** for one address on the network and in all, counted in the database, and old ones are swept away. Over the limit the form answers with one fixed page.
 19. **The welcome.** On a customer's first text, the model is told that it is her first and, if a sign-up gave one, her name. It answers what she said and says in a line who it is. Then code shares the line's contact card into the chat and sends one fixed line after it. The card goes out once for a customer, only over iMessage, only when a card has been set up for the line, and only after the reply has been sent, because the provider lets a card be shared only into a chat the line has already written in. It is an outgoing action like any other: recorded once before it is sent, and never retried when the outcome is unknown (rule 4 of `AGENTS.md`). If the card cannot be shared, the fixed line is not sent.
 
-20. **A number that has not signed up is turned away.** A text from a number that is not a customer's and holds no live code makes no customer, starts no model run and is not kept: its words are not stored. Code answers it with one fixed text that says Metis talks only with people who have signed up on its website. That text holds no web address, because the texting provider refuses a link in the first message of a chat. The same number is answered at most once in a day, however often it writes, and the answer is recorded with its key before it is sent, as any send is. What is kept about such a number is the number, when it was last answered and a count, for thirty days. Someone who is already a customer is never turned away, whether or not she signed up on the website: customers from before this rule keep their accounts.
+20. **A number that has not signed up is turned away.** A text from a number that is not a customer's and holds no live code makes no customer, starts no model run and is not kept: its words are not stored. Code answers it with one fixed text that says Tirwen talks only with people who have signed up on its website. That text holds no web address, because the texting provider refuses a link in the first message of a chat. The same number is answered at most once in a day, however often it writes, and the answer is recorded with its key before it is sent, as any send is. What is kept about such a number is the number, when it was last answered and a count, for thirty days. Someone who is already a customer is never turned away, whether or not she signed up on the website: customers from before this rule keep their accounts.
 21. **The rule can be switched off for development and for tests** with one setting, off only when it is set so. In production it cannot be switched off.
 22. **The QR code holds only what the page already shows her:** the line's number and the prepared text with her code, as `SMSTO:number:message`. The server draws it into the page as an inline `<svg>` of plain shapes: no image address, no data address, no canvas and no script, so the headers of rule 11 stay as they are. It is black on white whatever the page's colours, with a blank border four modules wide, and its text alternative says what it is for and does not repeat the code. Her name is not in it. Nothing new is stored and nothing new leaves the server. When texting is a stand-in there is no number, and no QR code is drawn.
 
 The fixed text to a number that has not signed up:
 
-> Hi, this is Metis. I can only chat with people who have signed up. Sign up on the Metis website, then text me from the button there.
+> Hi, this is Tirwen. I can only chat with people who have signed up. Sign up on the Tirwen website, then text me from the button there.
 
 The fixed line after the card:
 
@@ -68,13 +68,13 @@ The fixed line after the card:
 
 The text the sign-up button prepares, with the code put in by code:
 
-> Hi Metis! My sign-up code is {{code}}
+> Hi Tirwen! My sign-up code is {{code}}
 
 ## The text
 
 One fixed wording, with the link put in by code:
 
-> Your Metis sign-in link: {{link}} It works once and expires in 10 minutes. If you did not ask for it, ignore this text.
+> Your Tirwen sign-in link: {{link}} It works once and expires in 10 minutes. If you did not ask for it, ignore this text.
 
 ## The look
 
@@ -92,7 +92,7 @@ Written by the implementer of the pages (rules 1 to 14, 16 and 18), 2026-11-15. 
 - **Rule 2, the same path.** The answer is sent before any work is done, and the lookup and the send run behind it. A request is lost if the process dies in that moment.
 - **Rule 7, forms before a session.** The three forms that have no session yet (sign up, ask for a link, the tap) cannot carry a token tied to one. Every `POST` to these pages is refused when the browser marks it as coming from another site (`Sec-Fetch-Site`, and `Origin` where that header is missing). A browser that sends neither is let through. The two forms that need no session at all, `/signup` and `/signin`, are open to anyone on purpose, so a request from another site can do nothing a person could not do by typing into the form: at worst one sign-in text to a customer's own phone, inside the limits. That is why they carry no token of their own.
 - **Rule 11, `no-store`.** Sent on every page but the start page, which is more than the rule asks.
-- **Rule 6, the cookie's name.** `__Host-metis_session` when the address is `https`, which makes the browser hold it to `Secure`, `Path=/` and no domain. `metis_session` on plain `http`.
+- **Rule 6, the cookie's name.** `__Host-tirwen_session` when the address is `https`, which makes the browser hold it to `Secure`, `Path=/` and no domain. `tirwen_session` on plain `http`.
 - **Rule 10 and the architecture test.** `signups` has no customer id, and the test's one list for such a table demands that runs may read it. So the test has a second, stricter list for it: row security on, no policy, no grant. `signin_links` and `web_sessions` have the usual policy and no grant.
 - **Rule 14.** The code is eight characters from 31 letters and digits (no I, L, O, 0 or 1), such as `K7QM-2XHD`.
 - **Rule 18.** Ten sign-ups a day from one address and 2,000 from all. The address is the connection's, or the last entry of the header named by `CLIENT_ADDRESS_HEADER`, and is kept for a day as a keyed hash (HMAC-SHA256 under a key derived from the vault key), because an address has so few possible values that a plain hash could be reversed by trying them all. When no address can be read, only the limit on all applies. Over a limit the answer is one fixed page with status 429.
@@ -122,7 +122,7 @@ Written by the implementer of the pages (rules 1 to 14, 16 and 18), 2026-11-15. 
 - The picture on the contact card. The card is set up for the line once, outside this code, when the picture exists.
 - A real share of the contact card. The call to Linq is written from its documentation and has never run.
 - Her bookings, her preferences, or deleting her data from the page.
-- A sign-in for the owner of Metis to read conversations in production.
+- A sign-in for the owner of Tirwen to read conversations in production.
 - A privacy policy and terms. The start page links to neither until they are written.
 - Asking for the link in the chat.
 
@@ -133,7 +133,7 @@ The link is built from `PUBLIC_BASE_URL`. While that is `http://localhost:3000`,
 ## Choices the user has not reviewed
 
 - The pages are served by the application's own server, not a separate site.
-- The link is texted only to a number that has already texted Metis, and the form does not say whether it has.
+- The link is texted only to a number that has already texted Tirwen, and the form does not say whether it has.
 - Ten minutes for a link, thirty days for a session and fourteen days without use.
 - Three links an hour and ten a day for one customer.
 - A confirm button on the page the link opens, so that a link preview cannot sign anyone in.

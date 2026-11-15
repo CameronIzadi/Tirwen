@@ -108,7 +108,7 @@ export function registerAccount(app: Hono, deps: AccountHttpDeps): void {
   const secure = /^https:\/\//i.test(deps.baseUrl);
   // The __Host- prefix makes the browser refuse the cookie unless it is Secure, has
   // Path=/ and names no domain, so no other site under the same name can set it.
-  const cookieName = secure ? "__Host-metis_session" : "metis_session";
+  const cookieName = secure ? "__Host-tirwen_session" : "tirwen_session";
 
   const sessionOf = (c: Context): Promise<Session | undefined> =>
     deps.account.session(getCookie(c, cookieName));

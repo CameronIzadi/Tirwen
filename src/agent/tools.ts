@@ -538,7 +538,7 @@ function summaryFor(action: ActionRow, business: BusinessRow | undefined): Appro
     // The number is on the page because her tap covers this number and no other. The
     // time and notes are there too, since they are what the call will ask for.
     const lines = [
-      `Metis will phone ${name} at ${payload.toNumber} to book ${payload.service}.`,
+      `Tirwen will phone ${name} at ${payload.toNumber} to book ${payload.service}.`,
       `Asking for: ${payload.when}.`,
     ];
     if (payload.placeAddress) {
@@ -554,7 +554,7 @@ function summaryFor(action: ActionRow, business: BusinessRow | undefined): Appro
     if (firstHealthShare) {
       lines.push(
         "The office needs your date of birth and insurance details to book.",
-        "Approving lets Metis give them to this office, for this and later bookings.",
+        "Approving lets Tirwen give them to this office, for this and later bookings.",
       );
     }
     const title = firstHealthShare
@@ -1102,7 +1102,7 @@ const addBusiness = tool({
     const notes: string[] = [];
     if (!row?.namedByCustomerAt) {
       notes.push(
-        "Her messages do not name this business, so Metis will not contact it. Ask her which place she means.",
+        "Her messages do not name this business, so Tirwen will not contact it. Ask her which place she means.",
       );
     }
     if (ownNumber) {
@@ -1123,7 +1123,7 @@ const addBusiness = tool({
 const bookByPhone = tool({
   name: "book_by_phone",
   description:
-    "Phone one of her businesses to book an appointment. The call is placed by Metis and opens by saying it is an AI. share_health_details is for a medical office, which this version does not book: give false.",
+    "Phone one of her businesses to book an appointment. The call is placed by Tirwen and opens by saying it is an AI. share_health_details is for a medical office, which this version does not book: give false.",
   args: z.object({
     business_id: z.uuid(),
     service: shortText(160),
@@ -1286,7 +1286,7 @@ async function movable(
 const findOpenTimes = tool({
   name: "find_open_times",
   description:
-    "Look for open appointment times at businesses that take bookings from Metis directly, with no phone call. It takes no area, so do not ask her where she is first. Give the service she asked for and the stretch of time to look in, as ISO 8601 times with an offset. Code texts her the numbered times it finds, so do not repeat them. Wait for her answer, then use book_offer. To move a booking Metis made to another time, give its appointment_id as moving_appointment_id as well. Give null for each id you have no real one for.",
+    "Look for open appointment times at businesses that take bookings from Tirwen directly, with no phone call. It takes no area, so do not ask her where she is first. Give the service she asked for and the stretch of time to look in, as ISO 8601 times with an offset. Code texts her the numbered times it finds, so do not repeat them. Wait for her answer, then use book_offer. To move a booking Tirwen made to another time, give its appointment_id as moving_appointment_id as well. Give null for each id you have no real one for.",
   args: z.object({
     service: shortText(60),
     from: z.iso.datetime({ offset: true }),
@@ -1400,8 +1400,8 @@ const findOpenTimes = tool({
         ok: false,
         // Which tool phones it depends on how the model named it, so the answer says.
         error: args.place_id
-          ? "that place does not take bookings from Metis directly. Use call_place with its place_id to phone it."
-          : "that business does not take bookings from Metis directly. If she gave its number, book_by_phone can call it.",
+          ? "that place does not take bookings from Tirwen directly. Use call_place with its place_id to phone it."
+          : "that business does not take bookings from Tirwen directly. If she gave its number, book_by_phone can call it.",
       };
     }
 
@@ -1985,7 +1985,7 @@ const createTask = tool({
 const setUpkeep = tool({
   name: "set_upkeep",
   description:
-    "Record something she does again and again, with how many days between visits, so Metis can ask before the next one is due.",
+    "Record something she does again and again, with how many days between visits, so Tirwen can ask before the next one is due.",
   args: z.object({
     label: shortText(120),
     cadence_days: z.number().int().min(1).max(730),

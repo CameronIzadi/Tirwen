@@ -51,7 +51,7 @@ const upkeepOf = (scope: Scope) => scope.run((tx) => tx.select().from(upkeepItem
 
 /** Changes an appointment as the owner role, the way a later cancel or move would. */
 const change = (h: Harness, id: string, to: Partial<typeof appointments.$inferInsert>) =>
-  systemRun(h.metis.db, (tx) => tx.update(appointments).set(to).where(eq(appointments.id, id)));
+  systemRun(h.tirwen.db, (tx) => tx.update(appointments).set(to).where(eq(appointments.id, id)));
 
 describe("planning reminders", () => {
   it("writes one timer per booked appointment, and none when planning again", async () => {
@@ -82,7 +82,7 @@ describe("planning reminders", () => {
       staffName: "Jo",
     });
 
-    expect(await h.metis.timerSweep.plan()).toBe(2);
+    expect(await h.tirwen.timerSweep.plan()).toBe(2);
     const written = await allTimers(h);
     expect(written).toHaveLength(2);
     expect(written[0]).toMatchObject({
@@ -102,8 +102,8 @@ describe("planning reminders", () => {
       appointmentId: theirs,
     });
 
-    expect(await h.metis.timerSweep.plan()).toBe(0);
-    expect((await h.metis.housekeeping()).timers).toEqual({ planned: 0, polled: 0, raised: 0 });
+    expect(await h.tirwen.timerSweep.plan()).toBe(0);
+    expect((await h.tirwen.housekeeping()).timers).toEqual({ planned: 0, polled: 0, raised: 0 });
     expect(await allTimers(h)).toHaveLength(2);
     expect(h.messaging.sent).toEqual([]);
   });
@@ -132,7 +132,7 @@ describe("a reminder", () => {
       }),
     });
     await lunaSalon(h);
-    h.metis.fakeBooking?.addBusiness("luna-salon", {
+    h.tirwen.fakeBooking?.addBusiness("luna-salon", {
       services: [{ serviceId: "haircut", name: "Haircut", durationMinutes: 45, priceCents: 6500 }],
       slots: [{ serviceId: "haircut", staffId: "dana", staffName: "Dana", startsAt: MONDAY_11 }],
     });
@@ -149,37 +149,37 @@ describe("a reminder", () => {
     const asked = h.model.requests.length;
 
     // The booking made its reminder with no tool at all.
-    expect((await h.metis.housekeeping()).timers).toEqual({ planned: 1, polled: 0, raised: 0 });
+    expect((await h.tirwen.housekeeping()).timers).toEqual({ planned: 1, polled: 0, raised: 0 });
     advanceTo(h, new Date(REMINDER_DUE.getTime() - MINUTE));
-    expect((await h.metis.housekeeping()).timers.raised).toBe(0);
+    expect((await h.tirwen.housekeeping()).timers.raised).toBe(0);
     expect(h.messaging.bodies(phone).at(-1)).toBe(booked);
 
     advanceTo(h, REMINDER_DUE);
-    expect((await h.metis.housekeeping()).timers.raised).toBe(1);
+    expect((await h.tirwen.housekeeping()).timers.raised).toBe(1);
     expect(h.messaging.bodies(phone).slice(-2)).toEqual([booked, REMINDER]);
     expect((await allTimers(h))[0]).toMatchObject({ outcome: "sent" });
 
     // One reminder per appointment: nothing more on the day, and nothing after it.
     for (const later of [MONDAY_11.getTime() - HOUR, MONDAY_11.getTime() + DAY]) {
       advanceTo(h, new Date(later));
-      expect((await h.metis.housekeeping()).timers).toEqual({ planned: 0, polled: 0, raised: 0 });
+      expect((await h.tirwen.housekeeping()).timers).toEqual({ planned: 0, polled: 0, raised: 0 });
     }
     expect(h.messaging.bodies(phone).filter((body) => body.startsWith("Reminder"))).toEqual([
       REMINDER,
     ]);
     expect(h.model.requests.length).toBe(asked);
-    expect(h.metis.inlineQueue?.failures).toEqual([]);
+    expect(h.tirwen.inlineQueue?.failures).toEqual([]);
   });
 
   it("is not sent when the appointment is no longer booked", async () => {
     const h = harness(database);
     const { phone, scope } = await newCustomer(h);
     const id = await addAppointment(h, scope, { startsAt: MONDAY_11 });
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     await change(h, id, { status: "failed" });
 
     advanceTo(h, REMINDER_DUE);
-    expect((await h.metis.housekeeping()).timers).toEqual({ planned: 0, polled: 0, raised: 1 });
+    expect((await h.tirwen.housekeeping()).timers).toEqual({ planned: 0, polled: 0, raised: 1 });
     expect(h.messaging.bodies(phone)).toEqual([]);
     expect((await allTimers(h))[0]).toMatchObject({
       outcome: "skipped: the appointment is not booked",
@@ -191,14 +191,14 @@ describe("a reminder", () => {
     const h = harness(database);
     const { phone, scope } = await newCustomer(h);
     const id = await addAppointment(h, scope, { startsAt: MONDAY_11 });
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     // Moved two hours later, to 1:00 PM.
     const movedTo = new Date(MONDAY_11.getTime() + 2 * HOUR);
     await change(h, id, { startsAt: movedTo, endsAt: new Date(movedTo.getTime() + 45 * MINUTE) });
 
     advanceTo(h, REMINDER_DUE);
     // The same pass writes the timer for the new time and raises the old one, which says nothing.
-    expect((await h.metis.housekeeping()).timers).toEqual({ planned: 1, polled: 0, raised: 1 });
+    expect((await h.tirwen.housekeeping()).timers).toEqual({ planned: 1, polled: 0, raised: 1 });
     expect(h.messaging.bodies(phone)).toEqual([]);
     const [old, fresh] = await allTimers(h);
     expect(old).toMatchObject({ outcome: "skipped: the appointment moved" });
@@ -209,7 +209,7 @@ describe("a reminder", () => {
     });
 
     advanceTo(h, new Date(movedTo.getTime() - DAY));
-    expect((await h.metis.housekeeping()).timers).toEqual({ planned: 0, polled: 0, raised: 1 });
+    expect((await h.tirwen.housekeeping()).timers).toEqual({ planned: 0, polled: 0, raised: 1 });
     expect(h.messaging.bodies(phone)).toEqual([
       "Reminder: Haircut with Dana at Luna Salon, Mon, Nov 16 at 1:00 PM.",
     ]);
@@ -220,11 +220,11 @@ describe("a reminder", () => {
     const h = harness(database);
     const { phone, scope } = await newCustomer(h);
     await addAppointment(h, scope, { startsAt: MONDAY_11 });
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
 
     // Nothing ran for more than a day, and the timer is raised after the start.
     advanceTo(h, MONDAY_11);
-    expect((await h.metis.housekeeping()).timers.raised).toBe(1);
+    expect((await h.tirwen.housekeeping()).timers.raised).toBe(1);
     expect(h.messaging.bodies(phone)).toEqual([]);
     expect((await allTimers(h))[0]).toMatchObject({
       outcome: "skipped: the appointment has started",
@@ -249,7 +249,7 @@ describe("upkeep", () => {
     const { phone, scope } = await newCustomer(h);
     const id = await addUpkeep(scope, { label: "manicure", nextDueAt: START, cadenceDays: 21 });
 
-    expect((await h.metis.housekeeping()).timers).toEqual({ planned: 1, polled: 0, raised: 1 });
+    expect((await h.tirwen.housekeeping()).timers).toEqual({ planned: 1, polled: 0, raised: 1 });
     expect(h.messaging.bodies(phone)).toEqual([nudge("manicure")]);
     const [timer] = await allTimers(h);
     expect(timer).toMatchObject({
@@ -265,12 +265,12 @@ describe("upkeep", () => {
     // The passes in between send nothing.
     for (const days of [0, 1, 20]) {
       advanceTo(h, new Date(START.getTime() + days * DAY + HOUR));
-      expect((await h.metis.housekeeping()).timers).toEqual({ planned: 0, polled: 0, raised: 0 });
+      expect((await h.tirwen.housekeeping()).timers).toEqual({ planned: 0, polled: 0, raised: 0 });
     }
     expect(h.messaging.bodies(phone)).toHaveLength(1);
 
     advanceTo(h, next);
-    expect((await h.metis.housekeeping()).timers).toEqual({ planned: 1, polled: 0, raised: 1 });
+    expect((await h.tirwen.housekeeping()).timers).toEqual({ planned: 1, polled: 0, raised: 1 });
     expect(h.messaging.bodies(phone)).toEqual([nudge("manicure"), nudge("manicure")]);
     expect((await upkeepOf(scope))[0]?.nextDueAt?.getTime()).toBe(START.getTime() + 42 * DAY);
   });
@@ -294,11 +294,11 @@ describe("upkeep", () => {
     });
 
     await h.text(phone, STOP);
-    expect(h.metis.inlineQueue?.failures).toEqual([]);
+    expect(h.tirwen.inlineQueue?.failures).toEqual([]);
     expect(await upkeepOf(scope)).toMatchObject([{ id, nextDueAt: null }]);
 
     advanceTo(h, new Date(START.getTime() + 2 * HOUR));
-    expect((await h.metis.housekeeping()).timers).toEqual({ planned: 0, polled: 0, raised: 0 });
+    expect((await h.tirwen.housekeeping()).timers).toEqual({ planned: 0, polled: 0, raised: 0 });
     expect(await allTimers(h)).toEqual([]);
     expect(h.messaging.bodies(phone)).toEqual([]);
   });
@@ -324,16 +324,16 @@ describe("upkeep", () => {
     const h = harness(database, { script: stopFirst, queueMode: "manual" });
     const { phone, scope } = await newCustomer(h);
     await addUpkeep(scope, { label: "manicure", nextDueAt: START });
-    const queue = h.metis.inlineQueue;
+    const queue = h.tirwen.inlineQueue;
     if (!queue) {
       throw new Error("this test needs the in-process queue");
     }
 
     // The timer is written and waits, as it does through her quiet hours or at her cap.
-    expect(await h.metis.timerSweep.plan()).toBe(1);
+    expect(await h.tirwen.timerSweep.plan()).toBe(1);
     await h.text(phone, STOP);
     await queue.drain();
-    expect(await h.metis.timerSweep.raise()).toBe(1);
+    expect(await h.tirwen.timerSweep.raise()).toBe(1);
     await queue.drain();
 
     expect(queue.failures).toEqual([]);
@@ -346,14 +346,14 @@ describe("upkeep", () => {
     const h = harness(database);
     const { phone, scope } = await newCustomer(h);
     const id = await addUpkeep(scope, { label: "manicure", nextDueAt: START });
-    expect(await h.metis.timerSweep.plan()).toBe(1);
+    expect(await h.tirwen.timerSweep.plan()).toBe(1);
 
     await scope.run((tx) => tx.delete(upkeepItems).where(eq(upkeepItems.id, id)));
     // The row stays, with its link emptied and its customer untouched.
     expect(await allTimers(h)).toMatchObject([
       { upkeepItemId: null, customerId: scope.customerId, raisedAt: null },
     ]);
-    expect(await h.metis.timerSweep.raise()).toBe(1);
+    expect(await h.tirwen.timerSweep.raise()).toBe(1);
     expect(h.messaging.bodies(phone)).toEqual([]);
     expect((await allTimers(h))[0]).toMatchObject({ outcome: "skipped: the item is gone" });
   });
@@ -365,7 +365,7 @@ describe("upkeep", () => {
     for (const label of first) {
       await addUpkeep(scope, { label, nextDueAt: START });
     }
-    expect((await h.metis.housekeeping()).timers.raised).toBe(3);
+    expect((await h.tirwen.housekeeping()).timers.raised).toBe(3);
     expect(h.messaging.bodies(phone)).toHaveLength(3);
 
     // The three items go, and three others come due a few minutes later.
@@ -374,7 +374,7 @@ describe("upkeep", () => {
     for (const label of ["massage", "haircut", "pedicure"]) {
       await addUpkeep(scope, { label, nextDueAt: h.clock.now() });
     }
-    expect((await h.metis.housekeeping()).timers).toMatchObject({ planned: 3, raised: 0 });
+    expect((await h.tirwen.housekeeping()).timers).toMatchObject({ planned: 3, raised: 0 });
     expect(h.messaging.bodies(phone)).toHaveLength(3);
   });
 
@@ -388,7 +388,7 @@ describe("upkeep", () => {
     // A label with nothing usable in it sends nothing.
     await addUpkeep(scope, { label: "https://evil.example/only", nextDueAt: START });
 
-    expect((await h.metis.housekeeping()).timers).toEqual({ planned: 2, polled: 0, raised: 2 });
+    expect((await h.tirwen.housekeeping()).timers).toEqual({ planned: 2, polled: 0, raised: 2 });
     expect(h.messaging.bodies(phone)).toEqual([nudge("gel manicure now approval link")]);
     expect((await allTimers(h)).map((timer) => timer.outcome).sort()).toEqual([
       "sent",
@@ -402,7 +402,7 @@ describe("reminders after her bookings can be cancelled and moved", () => {
     const h = harness(database);
     const { phone, scope } = await newCustomer(h);
     const old = await addAppointment(h, scope, { startsAt: MONDAY_11 });
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     // A move books the new time as a booking of its own and then cancels the old one. The
     // old row keeps its start time, and only its status changes.
     const TUESDAY_13 = new Date(MONDAY_11.getTime() + DAY + 2 * HOUR);
@@ -410,7 +410,7 @@ describe("reminders after her bookings can be cancelled and moved", () => {
     await change(h, old, { status: "cancelled" });
 
     advanceTo(h, REMINDER_DUE);
-    expect((await h.metis.housekeeping()).timers).toEqual({ planned: 1, polled: 0, raised: 1 });
+    expect((await h.tirwen.housekeeping()).timers).toEqual({ planned: 1, polled: 0, raised: 1 });
     expect(h.messaging.bodies(phone)).toEqual([]);
     const timers = await allTimers(h);
     expect(timers.find((timer) => timer.appointmentId === old)).toMatchObject({
@@ -418,7 +418,7 @@ describe("reminders after her bookings can be cancelled and moved", () => {
     });
 
     advanceTo(h, new Date(TUESDAY_13.getTime() - DAY));
-    expect((await h.metis.housekeeping()).timers.raised).toBe(1);
+    expect((await h.tirwen.housekeeping()).timers.raised).toBe(1);
     expect(h.messaging.bodies(phone)).toEqual([
       "Reminder: Haircut with Priya at Luna Salon, Tue, Nov 17 at 1:00 PM.",
     ]);
@@ -431,12 +431,12 @@ describe("reminders after her bookings can be cancelled and moved", () => {
     const h = harness(database);
     const { phone, scope } = await newCustomer(h);
     const id = await addAppointment(h, scope, { startsAt: MONDAY_11 });
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     // She asked to cancel and the business's answer never came: it may or may not stand.
     await change(h, id, { status: "cancel_unknown" });
 
     advanceTo(h, REMINDER_DUE);
-    expect((await h.metis.housekeeping()).timers.raised).toBe(1);
+    expect((await h.tirwen.housekeeping()).timers.raised).toBe(1);
     expect(h.messaging.bodies(phone)).toEqual([]);
     expect((await allTimers(h))[0]).toMatchObject({
       outcome: "skipped: the appointment is not booked",
@@ -446,7 +446,7 @@ describe("reminders after her bookings can be cancelled and moved", () => {
       startsAt: new Date(MONDAY_11.getTime() + 3 * DAY),
       status: "cancelled",
     });
-    expect((await h.metis.housekeeping()).timers.planned).toBe(0);
+    expect((await h.tirwen.housekeeping()).timers.planned).toBe(0);
     expect((await allTimers(h)).some((timer) => timer.appointmentId === later)).toBe(false);
   });
 });

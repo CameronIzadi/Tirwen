@@ -1,12 +1,12 @@
 # Timers, reminders and watches
 
-This note is the contract for the part of Metis that speaks first: a reminder before an appointment, a nudge when something she does regularly is due, and a text when a time she asked about opens. It was written on 15 November 2026, before the code, and was brought in line with the code the same day where the code moved. It says what must hold, and leaves the layout of the code to whoever builds it.
+This note is the contract for the part of Tirwen that speaks first: a reminder before an appointment, a nudge when something she does regularly is due, and a text when a time she asked about opens. It was written on 15 November 2026, before the code, and was brought in line with the code the same day where the code moved. It says what must hold, and leaves the layout of the code to whoever builds it.
 
 Two rules from the research review govern it. Interruptions are controlled in code, not by the model. And a watch compares snapshots in code, so that nothing runs for her unless something moved.
 
 ## The rule
 
-**Metis texts her unasked only from a stored timer, in words code wrote, inside limits code sets.**
+**Tirwen texts her unasked only from a stored timer, in words code wrote, inside limits code sets.**
 
 - **A timer starts no model run.** The run for a `timer.fired` event is code alone: it checks the stored rows again, writes fixed wording, and sends one text or none. The model is not asked, so it cannot reword a reminder, add a second text, or decide whether to interrupt her. This is narrower than rule 6 in `AGENTS.md` was when this was written: it let a run started by a timer tell her and take notes. Rule 6 now says a timer starts no model run, and rule 12 there is this rule. The tools for such a run stay as they are, in case a later kind of timer needs the model.
 - **Code writes every word.** The texts are constants with stored values put in: names a booking platform gave (cleaned when they were stored), a time read on the business's clock, and for upkeep the label stored when she set it up, cleaned again before it is used.
@@ -76,7 +76,7 @@ Watches are not polled for a customer who is in her quiet hours, in the ten minu
 
 She asks to be told if a time opens: an earlier one than she has, or a particular one. The model calls `watch_open_times`, in a run her own message started, with a stretch of time and either one offer she was shown ("more like this one") or the name of a connected business and the service.
 
-**What the tool refuses.** Both an offer and a place, or neither. A place with no service. A stretch that has passed or ends before it starts (a start in the past is moved up to now), and one that ends more than 14 days ahead. An offer that is not hers or was never shown to her. A place name under three characters, one that no connected business has as its name or its short name, and one that two have. A service name that matches none of the business's services, in which case the model is told up to twelve that are on offer. A business that cannot take bookings from Metis just now, or whose calendar cannot be reached. A stretch in which a service has 50 or more open times. And a fourth live watch. A place and a service give a watch of at most two matching services. A live watch of hers at the same business that covers the whole stretch asked for and every service asked for is returned, and no second one is made. So is the watch an earlier try at the same event made. A watch for another stretch of time, or for a service the first does not cover, is a new watch and counts toward her three. One run may set up two watches at most, and a request that makes no new watch does not ask the business for its open times.
+**What the tool refuses.** Both an offer and a place, or neither. A place with no service. A stretch that has passed or ends before it starts (a start in the past is moved up to now), and one that ends more than 14 days ahead. An offer that is not hers or was never shown to her. A place name under three characters, one that no connected business has as its name or its short name, and one that two have. A service name that matches none of the business's services, in which case the model is told up to twelve that are on offer. A business that cannot take bookings from Tirwen just now, or whose calendar cannot be reached. A stretch in which a service has 50 or more open times. And a fourth live watch. A place and a service give a watch of at most two matching services. A live watch of hers at the same business that covers the whole stretch asked for and every service asked for is returned, and no second one is made. So is the watch an earlier try at the same event made. A watch for another stretch of time, or for a service the first does not cover, is a new watch and counts toward her three. One run may set up two watches at most, and a request that makes no new watch does not ask the business for its open times.
 
 **What a watch stores.** The connected business, the services it is for (the platform's own ids, resolved when the watch is made), the stretch of time, when it ends, the last snapshot, and when to poll next. It stores none of the model's words.
 
@@ -96,7 +96,7 @@ She asks to be told if a time opens: an earlier one than she has, or a particula
 
 ## The queue
 
-The in-process queue and Inngest are served by the same code. Housekeeping is already one function in both (`Metis.housekeeping`, the Inngest cron). The timer pass is part of it, and a raised timer reaches the queue through the router like any event.
+The in-process queue and Inngest are served by the same code. Housekeeping is already one function in both (`Tirwen.housekeeping`, the Inngest cron). The timer pass is part of it, and a raised timer reaches the queue through the router like any event.
 
 ## Choices made here that someone should confirm
 

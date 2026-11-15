@@ -45,8 +45,8 @@ function clean(over: Partial<CleanProduct> = {}): CleanProduct {
     shop: "Harlow & Finch",
     priceCents: 18900,
     options: ["S", "M"],
-    pageUrl: "https://shop.metis.test/p/wool-coat-black",
-    pictureUrl: "https://img.metis.test/p/wool-coat-black.jpg",
+    pageUrl: "https://shop.tirwen.test/p/wool-coat-black",
+    pictureUrl: "https://img.tirwen.test/p/wool-coat-black.jpg",
     ...over,
   };
 }
@@ -127,7 +127,7 @@ describe("products in the database", () => {
       );
       expect(asRun).toContain("a product is recorded as shown once");
       const asOwner = await refusal(
-        systemRun(h.metis.db, (tx) =>
+        systemRun(h.tirwen.db, (tx) =>
           tx.update(products).set({ shownAt: value }).where(eq(products.id, row.id)),
         ),
       );
@@ -156,10 +156,10 @@ describe("products in the database", () => {
   });
 
   it.each([
-    ["an http picture address", { pictureUrl: "http://img.metis.test/x.jpg" }],
-    ["a picture address with a space", { pictureUrl: "https://img.metis.test/x y.jpg" }],
+    ["an http picture address", { pictureUrl: "http://img.tirwen.test/x.jpg" }],
+    ["a picture address with a space", { pictureUrl: "https://img.tirwen.test/x y.jpg" }],
     ["a data picture address", { pictureUrl: "data:image/png;base64,AAAA" }],
-    ["an http page address", { pageUrl: "http://shop.metis.test/p" }],
+    ["an http page address", { pageUrl: "http://shop.tirwen.test/p" }],
     ["a negative price", { priceCents: -1 }],
   ])("refuses %s, even from code that skipped the desk", async (_what, over) => {
     const { a } = await twoCustomers();
@@ -193,7 +193,7 @@ describe("products in the database", () => {
 
   it("gives the run role no right on products beyond reading, adding and the one column", async () => {
     const { h } = await twoCustomers();
-    const rights = await systemRun(h.metis.db, (tx) =>
+    const rights = await systemRun(h.tirwen.db, (tx) =>
       tx.execute(sql`
         select privilege_type as right, null as col from information_schema.role_table_grants
           where grantee = 'metis_app' and table_name = 'products'

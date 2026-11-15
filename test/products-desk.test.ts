@@ -12,8 +12,8 @@ import {
   ProductSearchError,
 } from "../src/products/types.js";
 
-const PAGE = "https://shop.metis.test/p/coat";
-const PICTURE = "https://img.metis.test/p/coat.jpg";
+const PAGE = "https://shop.tirwen.test/p/coat";
+const PICTURE = "https://img.tirwen.test/p/coat.jpg";
 
 function listing(over: Record<string, unknown> = {}): FoundProduct {
   return {
@@ -40,52 +40,55 @@ function deskWith(...extra: unknown[]): { desk: ProductDesk; catalogue: FakeCata
 const ASK: ProductQuery = { what: "zzz-nothing-matches", limit: 12 };
 
 describe("the address check", () => {
-  const hosts = ["img.metis.test"];
+  const hosts = ["img.tirwen.test"];
 
   it("keeps an https picture on the adapter's own host", () => {
     expect(cleanAddress(PICTURE, hosts, "picture")).toBe(PICTURE);
-    expect(cleanAddress("https://img.metis.test/a/b.jpeg", hosts, "picture")).not.toBeNull();
-    expect(cleanAddress("https://img.metis.test/a/b.png", hosts, "picture")).not.toBeNull();
-    expect(cleanAddress("https://img.metis.test/a/b.jpg?w=600", hosts, "picture")).not.toBeNull();
+    expect(cleanAddress("https://img.tirwen.test/a/b.jpeg", hosts, "picture")).not.toBeNull();
+    expect(cleanAddress("https://img.tirwen.test/a/b.png", hosts, "picture")).not.toBeNull();
+    expect(cleanAddress("https://img.tirwen.test/a/b.jpg?w=600", hosts, "picture")).not.toBeNull();
   });
 
   it.each([
     ["another host", "https://evil.test/p/coat.jpg"],
-    ["a host that only starts like the allowed one", "https://img.metis.test.evil.test/p/coat.jpg"],
-    ["a host that only ends like the allowed one", "https://notimg.metis.test/p/coat.jpg"],
-    ["a sub-host of the allowed one", "https://x.img.metis.test/p/coat.jpg"],
+    [
+      "a host that only starts like the allowed one",
+      "https://img.tirwen.test.evil.test/p/coat.jpg",
+    ],
+    ["a host that only ends like the allowed one", "https://notimg.tirwen.test/p/coat.jpg"],
+    ["a sub-host of the allowed one", "https://x.img.tirwen.test/p/coat.jpg"],
     ["a look-alike host in another alphabet", "https://img.met\u0456s.test/p/coat.jpg"],
     ["a look-alike host already in its ASCII form", "https://img.xn--mets-u4d.test/p/coat.jpg"],
-    ["plain http", "http://img.metis.test/p/coat.jpg"],
-    ["a user name", "https://someone@img.metis.test/p/coat.jpg"],
-    ["a user name and a password", "https://a:b@img.metis.test/p/coat.jpg"],
-    ["the allowed host as a user name", "https://img.metis.test@evil.test/p/coat.jpg"],
-    ["an empty user name", "https://@img.metis.test/p/coat.jpg"],
-    ["a port", "https://img.metis.test:8443/p/coat.jpg"],
-    ["the default port written out", "https://img.metis.test:443/p/coat.jpg"],
-    ["a backslash that hides the real host", "https://img.metis.test\\@evil.test/p/coat.jpg"],
-    ["an upper-case host", "https://IMG.METIS.TEST/p/coat.jpg"],
-    ["a trailing dot on the host", "https://img.metis.test./p/coat.jpg"],
+    ["plain http", "http://img.tirwen.test/p/coat.jpg"],
+    ["a user name", "https://someone@img.tirwen.test/p/coat.jpg"],
+    ["a user name and a password", "https://a:b@img.tirwen.test/p/coat.jpg"],
+    ["the allowed host as a user name", "https://img.tirwen.test@evil.test/p/coat.jpg"],
+    ["an empty user name", "https://@img.tirwen.test/p/coat.jpg"],
+    ["a port", "https://img.tirwen.test:8443/p/coat.jpg"],
+    ["the default port written out", "https://img.tirwen.test:443/p/coat.jpg"],
+    ["a backslash that hides the real host", "https://img.tirwen.test\\@evil.test/p/coat.jpg"],
+    ["an upper-case host", "https://IMG.TIRWEN.TEST/p/coat.jpg"],
+    ["a trailing dot on the host", "https://img.tirwen.test./p/coat.jpg"],
     ["a data address", "data:image/jpeg;base64,/9j/4AAQSkZJRg=="],
-    ["a javascript address", "javascript:alert(1)//img.metis.test/x.jpg"],
+    ["a javascript address", "javascript:alert(1)//img.tirwen.test/x.jpg"],
     ["a file address", "file:///etc/passwd.jpg"],
-    ["no scheme", "img.metis.test/p/coat.jpg"],
-    ["one slash after the scheme", "https:/img.metis.test/p/coat.jpg"],
-    ["a WebP", "https://img.metis.test/p/coat.webp"],
-    ["a GIF", "https://img.metis.test/p/coat.gif"],
-    ["an SVG", "https://img.metis.test/p/coat.svg"],
-    ["no ending", "https://img.metis.test/p/coat"],
-    ["the ending only in the query", "https://img.metis.test/p/coat?file=x.jpg"],
-    ["the ending only in the fragment", "https://img.metis.test/p/coat#x.jpg"],
-    ["an upper-case ending", "https://img.metis.test/p/coat.JPG"],
-    ["a space", "https://img.metis.test/p/co at.jpg"],
-    ["a line break", "https://img.metis.test/p/coat.jpg\nhttps://evil.test/x.jpg"],
-    ["a tab", "https://img.metis.test/p/\tcoat.jpg"],
-    ["a non-breaking space", "https://img.metis.test/p/co\u00a0at.jpg"],
-    ["a zero-width space", "https://img.metis.test/p/co\u200bat.jpg"],
-    ["a direction override", "https://img.metis.test/p/\u202egpj.taoc"],
-    ["a null character", "https://img.metis.test/p/coat\u0000.jpg"],
-    ["more than 500 characters", `https://img.metis.test/p/${"a".repeat(480)}.jpg`],
+    ["no scheme", "img.tirwen.test/p/coat.jpg"],
+    ["one slash after the scheme", "https:/img.tirwen.test/p/coat.jpg"],
+    ["a WebP", "https://img.tirwen.test/p/coat.webp"],
+    ["a GIF", "https://img.tirwen.test/p/coat.gif"],
+    ["an SVG", "https://img.tirwen.test/p/coat.svg"],
+    ["no ending", "https://img.tirwen.test/p/coat"],
+    ["the ending only in the query", "https://img.tirwen.test/p/coat?file=x.jpg"],
+    ["the ending only in the fragment", "https://img.tirwen.test/p/coat#x.jpg"],
+    ["an upper-case ending", "https://img.tirwen.test/p/coat.JPG"],
+    ["a space", "https://img.tirwen.test/p/co at.jpg"],
+    ["a line break", "https://img.tirwen.test/p/coat.jpg\nhttps://evil.test/x.jpg"],
+    ["a tab", "https://img.tirwen.test/p/\tcoat.jpg"],
+    ["a non-breaking space", "https://img.tirwen.test/p/co\u00a0at.jpg"],
+    ["a zero-width space", "https://img.tirwen.test/p/co\u200bat.jpg"],
+    ["a direction override", "https://img.tirwen.test/p/\u202egpj.taoc"],
+    ["a null character", "https://img.tirwen.test/p/coat\u0000.jpg"],
+    ["more than 500 characters", `https://img.tirwen.test/p/${"a".repeat(480)}.jpg`],
     ["an empty string", ""],
   ])("drops a picture address with %s", (_what, address) => {
     expect(cleanAddress(address, hosts, "picture")).toBeNull();
@@ -99,27 +102,27 @@ describe("the address check", () => {
   );
 
   it("holds a page address to the same test, without the rule about its ending", () => {
-    const pages = ["shop.metis.test"];
+    const pages = ["shop.tirwen.test"];
     expect(cleanAddress(PAGE, pages, "page")).toBe(PAGE);
-    expect(cleanAddress("http://shop.metis.test/p/coat", pages, "page")).toBeNull();
-    expect(cleanAddress("https://shop.metis.test.evil.test/p/coat", pages, "page")).toBeNull();
-    expect(cleanAddress("https://u@shop.metis.test/p/coat", pages, "page")).toBeNull();
-    expect(cleanAddress("https://shop.metis.test:444/p/coat", pages, "page")).toBeNull();
+    expect(cleanAddress("http://shop.tirwen.test/p/coat", pages, "page")).toBeNull();
+    expect(cleanAddress("https://shop.tirwen.test.evil.test/p/coat", pages, "page")).toBeNull();
+    expect(cleanAddress("https://u@shop.tirwen.test/p/coat", pages, "page")).toBeNull();
+    expect(cleanAddress("https://shop.tirwen.test:444/p/coat", pages, "page")).toBeNull();
     // A page on the picture host, and a picture on the page host, are both dropped.
     expect(cleanAddress(PICTURE, pages, "page")).toBeNull();
-    expect(cleanAddress("https://shop.metis.test/p/coat.jpg", ["img.metis.test"], "picture")).toBe(
-      null,
-    );
+    expect(
+      cleanAddress("https://shop.tirwen.test/p/coat.jpg", ["img.tirwen.test"], "picture"),
+    ).toBe(null);
   });
 
   it("drops an address that holds a brace, so that none can hold a secret placeholder", async () => {
-    const pages = ["shop.metis.test"];
-    const page = "https://shop.metis.test/p/coat?x={{secret:x}}";
-    const picture = "https://img.metis.test/p/coat.jpg?x={{secret:x}}";
+    const pages = ["shop.tirwen.test"];
+    const page = "https://shop.tirwen.test/p/coat?x={{secret:x}}";
+    const picture = "https://img.tirwen.test/p/coat.jpg?x={{secret:x}}";
     expect(cleanAddress(page, pages, "page")).toBeNull();
     expect(cleanAddress(picture, hosts, "picture")).toBeNull();
-    expect(cleanAddress("https://shop.metis.test/p/coat?x={", pages, "page")).toBeNull();
-    expect(cleanAddress("https://shop.metis.test/p/coat?x=}", pages, "page")).toBeNull();
+    expect(cleanAddress("https://shop.tirwen.test/p/coat?x={", pages, "page")).toBeNull();
+    expect(cleanAddress("https://shop.tirwen.test/p/coat?x=}", pages, "page")).toBeNull();
     // The product is kept, without them.
     const { desk } = deskWith(listing({ pageUrl: page, pictureUrl: picture }));
     expect(await desk.search(ASK)).toMatchObject([
@@ -219,12 +222,12 @@ describe("the product desk", () => {
   it("keeps a product whose picture or page address fails, without that address", async () => {
     const { desk } = deskWith(
       listing({ ref: "a", pictureUrl: "https://evil.test/coat.jpg" }),
-      listing({ ref: "b", pictureUrl: "http://img.metis.test/coat.jpg" }),
-      listing({ ref: "c", pictureUrl: "https://img.metis.test.evil.test/coat.jpg" }),
+      listing({ ref: "b", pictureUrl: "http://img.tirwen.test/coat.jpg" }),
+      listing({ ref: "c", pictureUrl: "https://img.tirwen.test.evil.test/coat.jpg" }),
       listing({ ref: "d", pictureUrl: "data:image/png;base64,AAAA" }),
-      listing({ ref: "e", pictureUrl: "https://img.metis.test/coat.webp" }),
+      listing({ ref: "e", pictureUrl: "https://img.tirwen.test/coat.webp" }),
       listing({ ref: "f", pictureUrl: null, pageUrl: "https://evil.test/p/coat" }),
-      listing({ ref: "g", pictureUrl: 7, pageUrl: ["https://shop.metis.test/p/coat"] }),
+      listing({ ref: "g", pictureUrl: 7, pageUrl: ["https://shop.tirwen.test/p/coat"] }),
     );
     const found = await desk.search(ASK);
     expect(found).toHaveLength(7);
@@ -324,8 +327,8 @@ describe("the stand-in catalogue", () => {
 
   it("holds a few dozen products, each with a page and a .jpg picture on its own hosts", () => {
     expect(catalogue.products.length).toBeGreaterThanOrEqual(36);
-    expect(catalogue.pageHosts).toEqual(["shop.metis.test"]);
-    expect(catalogue.pictureHosts).toEqual(["img.metis.test"]);
+    expect(catalogue.pageHosts).toEqual(["shop.tirwen.test"]);
+    expect(catalogue.pictureHosts).toEqual(["img.tirwen.test"]);
     for (const { listing: product } of catalogue.products) {
       expect(cleanAddress(product.pageUrl, catalogue.pageHosts, "page")).toBe(product.pageUrl);
       expect(cleanAddress(product.pictureUrl, catalogue.pictureHosts, "picture")).toBe(

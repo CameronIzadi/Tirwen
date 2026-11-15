@@ -12,7 +12,7 @@ import { asc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import type { ModelClient, ModelRequest, ModelResponse } from "../src/agent/model.js";
 import { DemoModel } from "../src/agent/models/demo.js";
-import { createMetis, type Metis } from "../src/app.js";
+import { createTirwen, type Tirwen } from "../src/app.js";
 import {
   type Config,
   loadConfig,
@@ -566,9 +566,9 @@ class CountingModel implements ModelClient {
   }
 }
 
-function seed(metis: Metis, file: ScenarioFile): Promise<unknown> {
-  const calendar = metis.fakeBooking;
-  const places = metis.fakePlaces;
+function seed(tirwen: Tirwen, file: ScenarioFile): Promise<unknown> {
+  const calendar = tirwen.fakeBooking;
+  const places = tirwen.fakePlaces;
   if (!calendar || !places) {
     throw new Error("the eval expects the stand-in calendar and place search");
   }
@@ -591,7 +591,7 @@ function seed(metis: Metis, file: ScenarioFile): Promise<unknown> {
   }
   return Promise.all(
     file.salons.map((salon) =>
-      metis.directory.connect({
+      tirwen.directory.connect({
         platform: calendar.platform,
         externalRef: salon.ref,
         name: salon.name,
@@ -669,7 +669,7 @@ export async function runScenario(input: {
   const { file, scenario, profile, meter } = input;
   const start = new Date(scenario.clock ?? file.clock);
   const clock = new EvalClock(start);
-  const metis = createMetis(input.config, {
+  const tirwen = createTirwen(input.config, {
     clock,
     ...(input.standIn ? { model: input.standIn } : {}),
     ...(meter ? { fetch: meter.fetch } : {}),
@@ -683,12 +683,12 @@ export async function runScenario(input: {
     turns: [],
   };
   try {
-    await metis.migrate();
-    if (!metis.fakes) {
+    await tirwen.migrate();
+    if (!tirwen.fakes) {
       throw new Error("the eval expects the stand-in texting and voice providers");
     }
-    await seed(metis, file);
-    const { messaging, voice } = metis.fakes;
+    await seed(tirwen, file);
+    const { messaging, voice } = tirwen.fakes;
     const seenEvents = new Set<string>();
     const seenActions = new Set<string>();
     const endedCalls = new Set<string>();
@@ -703,7 +703,7 @@ export async function runScenario(input: {
       const began = performance.now();
 
       if ("she" in step) {
-        const taken = await metis.router.ingestExternal({
+        const taken = await tirwen.router.ingestExternal({
           type: "message.received",
           source: "eval",
           externalId: `${scenario.id}-${index}`,
@@ -725,7 +725,7 @@ export async function runScenario(input: {
         } else {
           endedCalls.add(placed.brief.callId);
           turn.note = `the call to ${placed.brief.businessName} (${placed.brief.toNumber}) ended`;
-          await metis.router.ingestExternal({
+          await tirwen.router.ingestExternal({
             type: "call.ended",
             source: "eval",
             externalId: `${scenario.id}-${index}`,
@@ -734,7 +734,7 @@ export async function runScenario(input: {
           });
         }
       } else if ("slot_opens" in step) {
-        const opened = metis.fakeBooking?.addSlot(step.slot_opens.salon, {
+        const opened = tirwen.fakeBooking?.addSlot(step.slot_opens.salon, {
           serviceId: step.slot_opens.service,
           staffId: step.slot_opens.staff.toLowerCase(),
           staffName: step.slot_opens.staff,
@@ -746,13 +746,13 @@ export async function runScenario(input: {
       } else {
         // The minute spent above is part of the wait.
         clock.advanceSeconds(step.wait_minutes * 60 - 60);
-        const swept = await metis.housekeeping();
+        const swept = await tirwen.housekeeping();
         turn.note = `housekeeping ran: ${swept.timers.planned} timers written, ${swept.timers.polled} watches polled, ${swept.timers.raised} timers raised`;
       }
       turn.wallMs = Math.round(performance.now() - began);
 
       if (customerId) {
-        const rows = await metis.db
+        const rows = await tirwen.db
           .select()
           .from(events)
           .where(eq(events.customerId, customerId))
@@ -772,7 +772,7 @@ export async function runScenario(input: {
         const made =
           fresh.length === 0
             ? []
-            : await metis.db
+            : await tirwen.db
                 .select()
                 .from(runs)
                 .where(
@@ -785,7 +785,7 @@ export async function runScenario(input: {
         const calls = meter ? meter.calls.slice(callsBefore) : [];
         let answered = 0;
         for (const run of made) {
-          const steps = await metis.db
+          const steps = await tirwen.db
             .select()
             .from(runSteps)
             .where(eq(runSteps.runId, run.id))
@@ -831,7 +831,7 @@ export async function runScenario(input: {
           });
         }
         turn.calls = calls;
-        const acted = await metis.db
+        const acted = await tirwen.db
           .select()
           .from(actions)
           .where(eq(actions.customerId, customerId))
@@ -870,7 +870,7 @@ export async function runScenario(input: {
       }
     }
   } finally {
-    await metis.close();
+    await tirwen.close();
   }
   return result;
 }
@@ -1129,7 +1129,7 @@ export function renderReport(results: readonly ProfileResult[], heading: string[
         }
         for (const text of turn.texts) {
           lines.push(
-            `**Metis (${text.by === "model" ? "the model wrote" : "code wrote"}):**`,
+            `**Tirwen (${text.by === "model" ? "the model wrote" : "code wrote"}):**`,
             "",
             quoted(text.body),
             "",

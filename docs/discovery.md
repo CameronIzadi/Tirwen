@@ -21,7 +21,7 @@ Nothing here changes direct booking (`docs/booking.md`, rule 10) or the call to 
 
 ## The rule
 
-**A business that Metis found is phoned only from a place that code stored and showed her, only when her own words pick it, and only at the number stored with it.**
+**A business that Tirwen found is phoned only from a place that code stored and showed her, only when her own words pick it, and only at the number stored with it.**
 
 What must hold, each with tests:
 

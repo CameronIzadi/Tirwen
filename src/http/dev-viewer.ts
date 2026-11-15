@@ -52,7 +52,7 @@ const LABEL_TOOLS: [RunLabel, readonly string[]][] = [
       "stop_watch",
     ],
   ],
-  // Deleting her kept pictures is about what Metis holds for her, so it is counted here.
+  // Deleting her kept pictures is about what Tirwen holds for her, so it is counted here.
   ["remembering", ["update_card", "add_business", "remember_observation", "delete_my_pictures"]],
 ];
 
@@ -372,7 +372,7 @@ ${lines}
           shown.add(run.id);
         }
         return `<div class="msg ${hers ? "in" : "out"}"><div class="meta">${
-          hers ? "her" : "Metis"
+          hers ? "her" : "Tirwen"
         } | ${escapeHtml(message.createdAt.toISOString())}</div>${pre(message.body)}</div>
 ${under.map((run) => renderRun(run, stepsByRun.get(run.id) ?? [])).join("\n")}`;
       })

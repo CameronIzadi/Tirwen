@@ -1,4 +1,4 @@
-// The pieces of direct booking that stand between Metis and a booking platform: the
+// The pieces of direct booking that stand between Tirwen and a booking platform: the
 // cleaning of names, the stand-in platform, the desk that talks to adapters and the
 // directory of connected businesses.
 

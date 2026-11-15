@@ -34,8 +34,8 @@ describe("vault", () => {
     const vault = Vault.ephemeral();
     const text = `Approve here: ${secretPlaceholder("approval_link")}`;
     expect(
-      insertSecrets(text, { approval_link: vault.seal("https://metis.test/a/abc") }, vault),
-    ).toBe("Approve here: https://metis.test/a/abc");
+      insertSecrets(text, { approval_link: vault.seal("https://tirwen.test/a/abc") }, vault),
+    ).toBe("Approve here: https://tirwen.test/a/abc");
     expect(() => insertSecrets(text, {}, vault)).toThrow();
     expect(insertSecrets("no placeholders", undefined, vault)).toBe("no placeholders");
   });
@@ -121,8 +121,8 @@ describe("removing what must not be stored", () => {
     for (let i = 0; i < 50; i += 1) {
       const token = newToken();
       expect(token).toHaveLength(43);
-      const link = `https://metis.test/sign-in-link/${token}`;
-      const gone = "https://metis.test/sign-in-link/[link removed]";
+      const link = `https://tirwen.test/sign-in-link/${token}`;
+      const gone = "https://tirwen.test/sign-in-link/[link removed]";
       for (const [before, after] of [
         ["", ""],
         ["", " is this safe?"],
@@ -154,11 +154,11 @@ describe("removing what must not be stored", () => {
 
   it("takes nothing but a whole token after /sign-in-link/ for a sign-in link", () => {
     for (const text of [
-      `https://metis.test/sign-in-link/${"a".repeat(42)}`,
-      `https://metis.test/sign-in-link/${"a".repeat(44)}`,
-      `https://metis.test/sign-in-link/${newToken()}A`,
-      "https://metis.test/sign-in-link/",
-      `https://metis.test/sign-in-links/${"a".repeat(43)}`,
+      `https://tirwen.test/sign-in-link/${"a".repeat(42)}`,
+      `https://tirwen.test/sign-in-link/${"a".repeat(44)}`,
+      `https://tirwen.test/sign-in-link/${newToken()}A`,
+      "https://tirwen.test/sign-in-link/",
+      `https://tirwen.test/sign-in-links/${"a".repeat(43)}`,
     ]) {
       expect(redactInbound(text), text).toBe(text);
     }
@@ -184,14 +184,14 @@ describe("removing what must not be stored", () => {
   });
 
   it("still removes an approval link of any length from 20 characters", () => {
-    expect(redactInbound(`https://metis.test/a/${"x".repeat(20)}`)).toBe(
-      "https://metis.test/a/[link removed]",
+    expect(redactInbound(`https://tirwen.test/a/${"x".repeat(20)}`)).toBe(
+      "https://tirwen.test/a/[link removed]",
     );
-    expect(redactInbound(`https://metis.test/a/${"x".repeat(60)} ok`)).toBe(
-      "https://metis.test/a/[link removed] ok",
+    expect(redactInbound(`https://tirwen.test/a/${"x".repeat(60)} ok`)).toBe(
+      "https://tirwen.test/a/[link removed] ok",
     );
-    expect(redactInbound(`https://metis.test/a/${"x".repeat(19)}`)).toBe(
-      `https://metis.test/a/${"x".repeat(19)}`,
+    expect(redactInbound(`https://tirwen.test/a/${"x".repeat(19)}`)).toBe(
+      `https://tirwen.test/a/${"x".repeat(19)}`,
     );
   });
 
@@ -201,8 +201,8 @@ describe("removing what must not be stored", () => {
   });
 
   it("removes approval links", () => {
-    expect(redactInbound(`see https://metis.test/a/${"x".repeat(43)} now`)).toBe(
-      "see https://metis.test/a/[link removed] now",
+    expect(redactInbound(`see https://tirwen.test/a/${"x".repeat(43)} now`)).toBe(
+      "see https://tirwen.test/a/[link removed] now",
     );
   });
 
@@ -1112,7 +1112,7 @@ describe("removing what must not be stored", () => {
   it("removes a link's token from an error even when the token is full of dashes", () => {
     const token = "ab--_-cd__--EF-_-_gh0123456789ijklmnopqrstu";
     const text = safeErrorText(new Error(`URL token rejected: ${token}`), [
-      `https://metis.test/a/${token}`,
+      `https://tirwen.test/a/${token}`,
       token,
     ]);
     expect(text).toBe("URL token rejected: [removed]");
@@ -1120,7 +1120,7 @@ describe("removing what must not be stored", () => {
 
   it("makes an error safe to store", () => {
     const error = new Error(
-      "rejected: Approve here: https://metis.test/a/abcdefghijklmnopqrstuvwxyz0123456789 for 1999-04-02",
+      "rejected: Approve here: https://tirwen.test/a/abcdefghijklmnopqrstuvwxyz0123456789 for 1999-04-02",
     );
     const text = safeErrorText(error, ["1999-04-02"]);
     expect(text).toContain("rejected");

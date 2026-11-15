@@ -3,7 +3,7 @@
 
 import { randomUUID } from "node:crypto";
 import { asc, eq } from "drizzle-orm";
-import type { Metis } from "../src/app.js";
+import type { Tirwen } from "../src/app.js";
 import {
   type AppointmentStatus,
   actions,
@@ -30,22 +30,22 @@ export function advanceTo(h: Harness, when: Date | string): void {
 export async function newCustomer(h: Harness): Promise<{ phone: string; scope: Scope }> {
   const phone = newPhone();
   await h.text(phone, "hi");
-  await h.metis.inlineQueue?.drain();
+  await h.tirwen.inlineQueue?.drain();
   return { phone, scope: await h.scopeFor(phone) };
 }
 
-const salons = new WeakMap<Metis, Promise<string>>();
+const salons = new WeakMap<Tirwen, Promise<string>>();
 /** The one connected business these tests book at, connected once per harness. */
 export function lunaSalon(h: Harness): Promise<string> {
-  let id = salons.get(h.metis);
+  let id = salons.get(h.tirwen);
   if (!id) {
-    id = h.metis.directory.connect({
+    id = h.tirwen.directory.connect({
       platform: "fake",
       externalRef: "luna-salon",
       name: "Luna Salon",
       alsoCalled: "Luna",
     });
-    salons.set(h.metis, id);
+    salons.set(h.tirwen, id);
   }
   return id;
 }
@@ -76,7 +76,7 @@ export async function addAppointment(
     timezone: "America/New_York",
     priceCents: 6500,
   };
-  return systemRun(h.metis.db, async (tx) => {
+  return systemRun(h.tirwen.db, async (tx) => {
     const action = async (kind: "message.send" | "booking.make") => {
       const [row] = await tx
         .insert(actions)
@@ -144,13 +144,13 @@ export async function addUpkeep(
 
 /** Every timer in the database, oldest due first. */
 export const allTimers = (h: Harness) =>
-  systemRun(h.metis.db, (tx) =>
+  systemRun(h.tirwen.db, (tx) =>
     tx.select().from(timers).orderBy(asc(timers.dueAt), asc(timers.createdAt)),
   );
 
 /** Every timer.fired event in the database. */
 export const timerEvents = (h: Harness) =>
-  systemRun(h.metis.db, (tx) => tx.select().from(events).where(eq(events.type, "timer.fired")));
+  systemRun(h.tirwen.db, (tx) => tx.select().from(events).where(eq(events.type, "timer.fired")));
 
 /** The words of the nudge for an upkeep item. */
 export const nudge = (label: string) =>

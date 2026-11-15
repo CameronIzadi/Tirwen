@@ -1,6 +1,6 @@
 # Pictures
 
-This note is the contract for pictures: the ones Metis sends her, the ones she sends Metis, and the ones Metis makes for her. It was written on 15 November 2026, before the code. It says what must hold. `src/pictures/types.ts`, `src/products/types.ts` and `OutboundMedia` in `src/channels/types.ts` are the interfaces it refers to.
+This note is the contract for pictures: the ones Tirwen sends her, the ones she sends Tirwen, and the ones Tirwen makes for her. It was written on 15 November 2026, before the code. It says what must hold. `src/pictures/types.ts`, `src/products/types.ts` and `OutboundMedia` in `src/channels/types.ts` are the interfaces it refers to.
 
 Nothing here changes a rule that was there before. It adds one, rule 14 in `AGENTS.md`.
 
@@ -23,7 +23,7 @@ No real provider is connected for any of it. The product catalogue, the place pi
 3. The stored event and the stored message hold the picture's id. They never hold its address or its bytes.
 4. A run that her own message started shows the model her recent pictures.
 
-**Pictures Metis makes for her.**
+**Pictures Tirwen makes for her.**
 
 1. She sends photos of some clothes and one of herself, and texts: "Dress me for the week."
 2. The model decides the outfits and calls `make_pictures`: for each picture a short label ("Monday"), a description, and which of her stored pictures to work from, by id.
@@ -33,17 +33,17 @@ No real provider is connected for any of it. The product catalogue, the place pi
 
 ## The rule
 
-**A picture reaches her only from a stored row, a picture of hers leaves Metis only for a request her own message made, and nothing in a picture counts as her words.**
+**A picture reaches her only from a stored row, a picture of hers leaves Tirwen only for a request her own message made, and nothing in a picture counts as her words.**
 
 What must hold, each with tests.
 
-### Where a picture Metis sends may come from
+### Where a picture Tirwen sends may come from
 
-- **Two sources and no other.** A picture on a text to her is either the stored picture address of a product that a search of code's own found, or a picture Metis made for her. The record of an outgoing text names each picture by the id of its row (`{ product }` or `{ made }`), and code resolves the row when the text is sent.
+- **Two sources and no other.** A picture on a text to her is either the stored picture address of a product that a search of code's own found, or a picture Tirwen made for her. The record of an outgoing text names each picture by the id of its row (`{ product }` or `{ made }`), and code resolves the row when the text is sent.
 - **Never an address the model wrote.** No tool takes a picture's address or its bytes. `reply_to_customer` takes words only. `show_products` takes product ids and nothing else.
 - **Never an address from a web page, a listing's words or her own text.** A product's picture address is the one field of a catalogue's answer that is named as the picture, and it is kept only if it is `https`, has no user name, password or port, sits on a host that the provider's adapter names in its own code (`pictureHosts`), and ends in `.jpg`, `.jpeg` or `.png`. Linq refuses a picture whose address ending does not match what it finds there, and its documentation disagrees with itself about WebP. A product whose picture address fails is kept and shown without a picture.
 - **A text whose pictures cannot all be resolved is not sent.** A product that is not hers, has run out or has no picture, or a made picture that was deleted, fails the send before the provider is reached.
-- **Never as the first text of her thread.** Linq's guidance is that a first message should hold no link and no media, and its API refuses a link in the first message of a new chat. So `show_products` is refused until her thread holds a text of Metis's that is recorded as sent: the model replies in words first, and may then show them in the same run. The same holds for a made picture, which cannot be first in practice.
+- **Never as the first text of her thread.** Linq's guidance is that a first message should hold no link and no media, and its API refuses a link in the first message of a new chat. So `show_products` is refused until her thread holds a text of Tirwen's that is recorded as sent: the model replies in words first, and may then show them in the same run. The same holds for a made picture, which cannot be first in practice.
 - **A product's page address** is held to the same test as its picture address, on the adapter's `pageHosts`, and is written into the text by code. It is left out of a text that would be the first of her thread.
 
 ### What a catalogue says
@@ -70,7 +70,7 @@ What must hold, each with tests.
 - **Nothing but the picture is kept.** Code decodes the photo and encodes it again as a JPEG no larger than 1,536 pixels on its longer side, turned the right way up. The location, the camera's details, embedded thumbnails and every other block of metadata are gone, because the new file is built from the pixels alone. A photo of more than 40 million pixels is refused.
 - **At most six pictures from one text.** The rest are not fetched.
 - **Where.** In a blob store behind `BlobStore`, under a random id. The stand-in is a folder on disk, or memory when no folder is set. Cloudflare R2 is the plan for production: its adapter is written and has never been run. The bytes are sealed with the vault's key before any store sees them, so the store holds ciphertext.
-- **What the database holds.** One row in `pictures`: the id, whose it is, whether she sent it or Metis made it, its size in bytes and pixels, when it runs out and when it was deleted. No bytes, no address, no file name and no hash of the picture.
+- **What the database holds.** One row in `pictures`: the id, whose it is, whether she sent it or Tirwen made it, its size in bytes and pixels, when it runs out and when it was deleted. No bytes, no address, no file name and no hash of the picture.
 - **For how long.** Seven days from arrival (`PICTURE_KEEP_DAYS`). Then the bytes are deleted and the row stays, marked as deleted: by a run of hers at her next text, or by the housekeeping pass if she does not text. A made picture is kept as long, from when it was made.
 - **Who can read it.** A run in her own scope, through the blob store, for the two uses below. The development pages for reading conversations show a picture's id and never the picture. No page serves a picture.
 - **A picture that was not kept** is counted on the message (`{ notKept }`), so the model can tell her that an attachment could not be read. No text of code's own is sent for it.
@@ -79,11 +79,11 @@ What must hold, each with tests.
 
 ### What is sent to which provider, and when
 
-Her photos are of her body and her face. After health details they are the most private thing Metis holds.
+Her photos are of her body and her face. After health details they are the most private thing Tirwen holds.
 
 - **The language model's provider** is sent a picture only in a run her own message started, and only her own recent pictures: at most eight, sent in the last 48 hours, counted from when each picture arrived, among the messages that run is shown. They go as part of the request, with `store: false`, and are not uploaded as files. A run started by a business's words or a call's report is shown no picture, only a line that says one was sent.
-- **The image maker's provider** is sent a picture only by a `picture.make` action, which only a run her own message started can record, and only the pictures that request names, each of which must be one she sent herself and still kept. A picture Metis made is never handed back to the maker.
-- **The texting provider** is given the bytes of a picture Metis made, to deliver it. They go by Linq's upload route, so the picture is never placed at an address of ours. Linq then holds a copy at an address on its own host that is long and unguessable and, by its documentation, not protected by a sign-in. Code keeps Linq's name for that copy on the picture's row and asks Linq to delete it when the picture is deleted or runs out.
+- **The image maker's provider** is sent a picture only by a `picture.make` action, which only a run her own message started can record, and only the pictures that request names, each of which must be one she sent herself and still kept. A picture Tirwen made is never handed back to the maker.
+- **The texting provider** is given the bytes of a picture Tirwen made, to deliver it. They go by Linq's upload route, so the picture is never placed at an address of ours. Linq then holds a copy at an address on its own host that is long and unguessable and, by its documentation, not protected by a sign-in. Code keeps Linq's name for that copy on the picture's row and asks Linq to delete it when the picture is deleted or runs out.
 - **Nobody else.** A product's picture is public and is fetched by Linq from the shop's own host.
 - **Never into the trace, a log or an error.** The trace of a run records the messages the model was given, and in those a picture is its id, in the message's `pictures` list. The bytes travel beside the messages for the length of one request and are not part of what is recorded. Every error from the blob store, the intake, the image maker and the adapters is fixed wording.
 
@@ -118,7 +118,7 @@ Her photos are of her body and her face. After health details they are the most 
   - none made and an outcome that could not be confirmed: that it is not known whether they were made, that nothing was tried again, and that she can ask again.
 - **A made picture is kept as the maker returned it,** checked to be a JPEG or a PNG of sane size, so the provenance marks the maker puts in its files stay in the one she receives.
 
-### What Metis must refuse
+### What Tirwen must refuse
 
 OpenAI's rules, as read on 15 November 2026 (see "What the documentation says"), allow a picture made from a person's likeness only with that person's express consent, forbid sexual content involving anyone under 18 and non-consensual intimate content, and forbid using a picture to identify a person or to infer private things about one. So:
 
@@ -139,14 +139,14 @@ Code cannot see who is in a photo. These are the model's rules, the fixed wordin
 
 ### How she deletes her photos
 
-- She asks in the chat. The model calls `delete_my_pictures`, offered only to a run her own text started. It deletes every picture Metis keeps for her, the ones she sent and the ones it made: the bytes go from the blob store, Linq is asked to delete its copies, and each row is marked as deleted. Code tells her in fixed wording how many were deleted.
+- She asks in the chat. The model calls `delete_my_pictures`, offered only to a run her own text started. It deletes every picture Tirwen keeps for her, the ones she sent and the ones it made: the bytes go from the blob store, Linq is asked to delete its copies, and each row is marked as deleted. Code tells her in fixed wording how many were deleted.
 - A deleted picture cannot be shown to the model, handed to the maker or sent again. That holds inside the run that deleted it too: its later requests to the model carry no bytes of it.
 - What code cannot delete, and says so in that text: the copies in the message thread on her own phone. What it cannot delete and the README states: what the model's and the maker's provider retains under its own terms (see below).
 - The settings page of the website can call the same function. That page is not built.
 
 ## Before real customers: decoding in a separate process
 
-A photo that is a HEIC or an AVIF is decoded inside the server's own process, by a WebAssembly program, with no limit on its time. While one is decoded nothing else is answered: no webhook, no page, no other customer. **Before Metis has real customers, decoding has to move into a separate process that can be stopped on a time limit and whose failure does not take the server down.** A worker thread is not enough: the reviewer gave a worker a memory budget of 8 MiB and it still touched 256 MiB of WebAssembly memory. Nothing of this is built.
+A photo that is a HEIC or an AVIF is decoded inside the server's own process, by a WebAssembly program, with no limit on its time. While one is decoded nothing else is answered: no webhook, no page, no other customer. **Before Tirwen has real customers, decoding has to move into a separate process that can be stopped on a time limit and whose failure does not take the server down.** A worker thread is not enough: the reviewer gave a worker a memory budget of 8 MiB and it still touched 256 MiB of WebAssembly memory. Nothing of this is built.
 
 What was measured, by GPT-6.1 Sol on commit `3535a50` (15 November 2026) and afterwards on this branch. They are examples, not worst cases.
 
@@ -184,7 +184,7 @@ Read by research helpers on 15 November 2026. Nothing was tried: no account was 
 
 **OpenAI** (developers.openai.com and openai.com/policies).
 
-- A picture is given to the language model as a content part `{ "type": "input_image", "image_url": "data:image/jpeg;base64,...", "detail": ... }` in a user message. Both of the models Metis uses take pictures.
+- A picture is given to the language model as a content part `{ "type": "input_image", "image_url": "data:image/jpeg;base64,...", "detail": ... }` in a user message. Both of the models Tirwen uses take pictures.
 - A picture is made from other pictures with `POST /v1/images/edits`: the input pictures, a prompt, a model, a size and a quality in, one base64 picture and token counts out. No idempotency key is documented, so a request is never repeated.
 - The image models listed are `gpt-image-2.5-sunburst`, `gpt-image-2.5-flare` and two 2.6 models. The pages disagree on which is recommended. The adapter's default is `gpt-image-2.5-sunburst`, the default of the edits reference.
 - Prices per million tokens for those models: $5 text in, $8 picture in, $30 picture out. A portrait picture at 1024 by 1536 is about one cent at medium quality on the 2.5 models, before the cost of the input pictures, which the pages do not give a rule for.
@@ -203,7 +203,7 @@ Read by research helpers on 15 November 2026. Nothing was tried: no account was 
 - **Swimwear, underwear and lingerie are refused.**
 - **The result of a request is told by code in the step that settles it,** the way a booking's result is, and not by a new event. A call's result comes back as an event because it comes from outside. A picture's result is made inside, and writing its text in the settling step means a crash cannot lose it.
 - **Product lines carry no numbers and nothing can be bought.** A line holds the product's page address, which she opens herself.
-- **Linq's copy of an incoming picture is deleted** once Metis has kept the picture.
+- **Linq's copy of an incoming picture is deleted** once Tirwen has kept the picture.
 - **Blobs are sealed with the vault's key.** With no `TIRWEN_VAULT_KEY` set, the key lasts until the server stops, and pictures kept before a restart cannot be opened after it.
 - **`delete_my_pictures` deletes all of them at once** and needs no tap.
 - **Three pictures of a request are asked for at the same moment** (`PICTURES_AT_ONCE`), each with three minutes (`PICTURE_MAKE_TIMEOUT_SECONDS`), and the whole request with eight.
@@ -216,7 +216,7 @@ Read by research helpers on 15 November 2026. Nothing was tried: no account was 
 - Buying a product, a watch for a product or a price, and any real catalogue.
 - Sending her a made picture a second time, and keeping clothes as a wardrobe beyond seven days.
 - Reading a QR code or the text in a picture.
-- A page that shows her the pictures Metis keeps.
+- A page that shows her the pictures Tirwen keeps.
 - Her agreement on the sign-up page.
 - A first run of anything here against Linq, OpenAI or R2.
 - Decoding in a separate process with a limit on its time and memory (see "Before real customers").

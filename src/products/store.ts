@@ -88,7 +88,7 @@ export async function markProductsShown(tx: Tx, ids: readonly string[], now: Dat
 }
 
 /**
- * Whether her thread holds a text of Metis's that is stored as sent. A text with pictures
+ * Whether her thread holds a text of Tirwen's that is stored as sent. A text with pictures
  * or a web address is never the first one: Linq's guidance is that a first message holds
  * neither, and its API refuses a link in the first message of a new chat.
  */

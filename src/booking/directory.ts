@@ -26,7 +26,7 @@ export class Directory {
   constructor(private readonly deps: { db: Db; vault: Vault; clock: Clock }) {}
 
   /**
-   * Adds a business that approved Metis on its platform, or connects it again. Each call
+   * Adds a business that approved Tirwen on its platform, or connects it again. Each call
    * states the whole connection: what is left out goes back to its default. Returns the row id.
    */
   async connect(input: {

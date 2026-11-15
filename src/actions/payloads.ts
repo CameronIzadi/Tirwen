@@ -64,7 +64,7 @@ export const MessagePayload = z.object({
     .optional(),
   /**
    * The pictures this text carries, each named by a stored row: a product a search found,
-   * or a picture Metis made for her. Never an address and never bytes. Code resolves each
+   * or a picture Tirwen made for her. Never an address and never bytes. Code resolves each
    * row at send time: a product's stored picture address, or a made picture's bytes from
    * the blob store. A text whose pictures cannot all be resolved is not sent.
    */

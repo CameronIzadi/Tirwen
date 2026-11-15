@@ -55,7 +55,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * free text: the whole field must be one US number and nothing else. An extension, a
  * word or a second number means the place has no number, which costs a call that cannot
  * be placed and never a call to the wrong number. Her own number is refused, so a listing
- * cannot make Metis phone her. So is a +1 number outside the United States.
+ * cannot make Tirwen phone her. So is a +1 number outside the United States.
  */
 export function cleanPhone(value: unknown, herOwn?: string): string | null {
   if (typeof value !== "string" || value.length > PHONE_FIELD_MAX) {

@@ -1212,7 +1212,7 @@ export function decideBooking(input: {
   }
   if (offer.depositCents > 0) {
     return deny(
-      "this time needs a deposit, and Metis cannot pay one yet. She can book it with the business herself, or pick another time",
+      "this time needs a deposit, and Tirwen cannot pay one yet. She can book it with the business herself, or pick another time",
     );
   }
   // A name is something with a letter in it. A space that cannot be seen is not a name.
@@ -1382,7 +1382,7 @@ export function decideCancel(input: {
   }
   if (appointment.hasProviderRef !== true) {
     return deny(
-      "the business's reference for that booking is not on record, so Metis cannot cancel it. She can cancel it with the business",
+      "the business's reference for that booking is not on record, so Tirwen cannot cancel it. She can cancel it with the business",
     );
   }
   if (input.earlier === "in_flight") {

@@ -226,7 +226,7 @@ describe("moving a booking", () => {
     expect(textsSince(h, phone, before)).toEqual([NEW_UNCONFIRMED]);
     // Housekeeping releases nothing later either.
     h.clock.advanceMinutes(30);
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     expect(calendar.cancelAttempts).toBe(0);
   });
 
@@ -258,15 +258,15 @@ describe("moving a booking", () => {
     expect(textsSince(h, phone, before)).toEqual([MAY_HAVE_BOTH]);
     calendar.cancelMode = "ok";
     h.clock.advanceMinutes(30);
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     expect(calendar.cancelAttempts).toBe(1);
   });
 
   it("releases the old time in housekeeping, and tells her once, when a crash came between the two halves", async () => {
     const { h, phone, scope, calendar } = await shownTimesToMoveTo(db());
     // The process dies after the new booking is recorded and before the release is sent.
-    const real = h.metis.outbox.dispatch.bind(h.metis.outbox);
-    const crash = vi.spyOn(h.metis.outbox, "dispatch").mockImplementation(async (within, id) => {
+    const real = h.tirwen.outbox.dispatch.bind(h.tirwen.outbox);
+    const crash = vi.spyOn(h.tirwen.outbox, "dispatch").mockImplementation(async (within, id) => {
       const [row] = await within.run((tx) =>
         tx.select({ kind: actions.kind }).from(actions).where(eq(actions.id, id)),
       );
@@ -282,11 +282,11 @@ describe("moving a booking", () => {
     expect(textsSince(h, phone, before)).toEqual([]);
 
     h.clock.advanceMinutes(3);
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     expect(await bookedTimes(scope)).toEqual(["Dana: cancelled", "Priya: booked"]);
     expect((await releasesOf(scope)).map((row) => row.status)).toEqual(["sent"]);
     expect(textsSince(h, phone, before)).toEqual([MOVED]);
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     expect(calendar.cancelAttempts).toBe(1);
     expect(textsSince(h, phone, before)).toEqual([MOVED]);
   });
@@ -298,8 +298,8 @@ describe("moving a booking", () => {
       [LATER]: cancelId(() => newId),
     });
     // The process dies after the new booking is recorded and before the release is sent.
-    const real = h.metis.outbox.dispatch.bind(h.metis.outbox);
-    const crash = vi.spyOn(h.metis.outbox, "dispatch").mockImplementation(async (within, id) => {
+    const real = h.tirwen.outbox.dispatch.bind(h.tirwen.outbox);
+    const crash = vi.spyOn(h.tirwen.outbox, "dispatch").mockImplementation(async (within, id) => {
       const [row] = await within.run((tx) =>
         tx.select({ payload: actions.payload }).from(actions).where(eq(actions.id, id)),
       );
@@ -315,7 +315,7 @@ describe("moving a booking", () => {
 
     const before = h.messaging.bodies(phone).length;
     h.clock.advanceMinutes(3);
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     // Releasing the old time now would leave her with neither.
     expect(await bookedTimes(scope)).toEqual(["Dana: booked", "Priya: cancelled"]);
     expect(calendar.cancellations).toHaveLength(1);
@@ -339,7 +339,7 @@ describe("moving a booking", () => {
     await h.text(phone, CANCEL);
     const cancelToken = h.lastApprovalToken();
     // She taps for the move, and its send is held up while her cancellation goes through.
-    const move = await h.metis.approvals.redeem(moveToken);
+    const move = await h.tirwen.approvals.redeem(moveToken);
     if (!move.ok) {
       throw new Error("the move's tap was not taken");
     }
@@ -347,7 +347,7 @@ describe("moving a booking", () => {
     expect(await bookedTimes(scope)).toEqual(["Dana: cancelled"]);
 
     const before = h.messaging.bodies(phone).length;
-    await h.metis.outbox.dispatch(scope, move.actionId);
+    await h.tirwen.outbox.dispatch(scope, move.actionId);
     expect(calendar.bookings).toHaveLength(1);
     expect(await bookedTimes(scope)).toEqual(["Dana: cancelled"]);
     expect(textsSince(h, phone, before)).toEqual([
@@ -380,12 +380,12 @@ describe("a move and her tap", () => {
       "Haircut.",
       "Price: $65.",
       "Length: 45 minutes.",
-      "Luna Salon may charge a $25 fee for cancelling the old time late. Metis cannot tell whether it applies now.",
+      "Luna Salon may charge a $25 fee for cancelling the old time late. Tirwen cannot tell whether it applies now.",
       "Your old time is cancelled only after the new one is booked.",
     ];
     expect(h.messaging.bodies(phone).at(-1)?.split("\n").slice(0, page.length)).toEqual(page);
     const token = h.lastApprovalToken();
-    expect((await h.metis.approvals.view(token))?.summary).toEqual({
+    expect((await h.tirwen.approvals.view(token))?.summary).toEqual({
       title: page[0],
       lines: page.slice(1),
     });
@@ -416,13 +416,13 @@ describe("a move and her tap", () => {
     });
     await h.text(phone, "the later one I guess");
     const token = h.lastApprovalToken();
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx
         .update(appointments)
         .set({ status: "cancelled" })
         .where(eq(appointments.id, appointment.id)),
     );
-    expect(await h.metis.approvals.redeem(token)).toEqual({
+    expect(await h.tirwen.approvals.redeem(token)).toEqual({
       ok: false,
       reason: "no_longer_waiting",
     });
@@ -437,7 +437,7 @@ describe("only a booking that stands is moved", () => {
   it("books nothing when the old booking stopped standing between the list and her pick", async () => {
     const { h, phone, scope, calendar, appointment } = await shownTimesToMoveTo(db());
     // As if the business had cancelled it in the meantime.
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx
         .update(appointments)
         .set({ status: "cancelled" })
@@ -477,16 +477,16 @@ describe("only a booking that stands is moved", () => {
       "the later one I guess": bookOption(5),
     });
     await h.text(phone, "the later one I guess");
-    expect((await h.metis.approvals.redeem(h.lastApprovalToken())).ok).toBe(true);
+    expect((await h.tirwen.approvals.redeem(h.lastApprovalToken())).ok).toBe(true);
     // The tap is recorded, and the old booking goes before the booking is sent.
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx
         .update(appointments)
         .set({ status: "cancelled" })
         .where(eq(appointments.id, appointment.id)),
     );
     h.clock.advanceMinutes(3);
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     expect(calendar.bookings).toHaveLength(1);
     expect((await bookingsOf(scope))[1]).toMatchObject({
       status: "failed",
@@ -543,7 +543,7 @@ describe("only a booking that stands is moved", () => {
           : undefined,
     );
     const runsBefore = h.model.requests.length;
-    const timer = await h.metis.router.ingest({
+    const timer = await h.tirwen.router.ingest({
       type: "timer.fired",
       source: "schedule",
       externalId: `timer-${phone}`,

@@ -127,7 +127,7 @@ const look =
       : undefined;
 
 function placesOf(h: Harness): FakePlaces {
-  const found = h.metis.fakePlaces;
+  const found = h.tirwen.fakePlaces;
   if (!found) {
     throw new Error("this harness has no stand-in place search");
   }
@@ -171,16 +171,16 @@ async function start(
 
 /** Connects the two demo salons, with no phone numbers, and gives them Saturday times. */
 async function connectDemoSalons(h: Harness): Promise<void> {
-  const calendar = h.metis.fakeBooking;
+  const calendar = h.tirwen.fakeBooking;
   if (!calendar) {
     throw new Error("this harness has no stand-in calendar");
   }
-  await h.metis.directory.connect({
+  await h.tirwen.directory.connect({
     platform: calendar.platform,
     externalRef: "luna-salon",
     name: "Luna Salon",
   });
-  await h.metis.directory.connect({
+  await h.tirwen.directory.connect({
     platform: calendar.platform,
     externalRef: "studio-nine",
     name: "Studio Nine",
@@ -228,7 +228,7 @@ const callActions = (scope: Scope) =>
 const herBusinesses = (scope: Scope) =>
   scope.run((tx) => tx.select().from(businesses).orderBy(asc(businesses.createdAt)));
 
-const tap = (h: Harness, token: string) => h.metis.http.request(`/a/${token}`, { method: "POST" });
+const tap = (h: Harness, token: string) => h.tirwen.http.request(`/a/${token}`, { method: "POST" });
 
 /** The provider's own id for the last text of ours with this body. */
 const refOf = (h: Harness, body: string) =>
@@ -237,7 +237,7 @@ const refOf = (h: Harness, body: string) =>
 /** The voice provider reports that the call placed first, or at `index`, has ended. */
 function callEnded(h: Harness, index = 0, summary = "Booked for Thursday at 3.") {
   const callId = h.voice.calls[index]?.brief.callId;
-  return h.metis.router.ingestExternal({
+  return h.tirwen.router.ingestExternal({
     type: "call.ended",
     source: "test",
     externalId: `ended-${callId}`,
@@ -339,7 +339,7 @@ describe("find_places", () => {
 
   it("says place search is not connected when no provider is wired in", async () => {
     const h = harness(shared, { script: byHerText({ [FIND]: search() }), placeProviders: [] });
-    expect(h.metis.fakePlaces).toBeUndefined();
+    expect(h.tirwen.fakePlaces).toBeUndefined();
     const phone = newPhone();
     await h.text(phone, FIND);
     const [output] = lastOutputs(h);
@@ -368,7 +368,7 @@ describe("find_places", () => {
     expect(lastOutputs(h)[0]).toMatchObject({ ok: false, status: "search_failed" });
     expect(h.messaging.bodies(phone)).toEqual([]);
     expect(await storedPlaces(scope)).toEqual([]);
-    const ran = await systemRun(h.metis.db, (tx) =>
+    const ran = await systemRun(h.tirwen.db, (tx) =>
       tx.select({ outcome: runs.outcome }).from(runs).where(eq(runs.eventId, eventId)),
     );
     expect(ran).toHaveLength(1);
@@ -469,29 +469,29 @@ describe("find_places", () => {
 
   it("lists a connected business first, matched by its phone number and never by its name", async () => {
     const { h, phone, scope } = await start(await ownDatabase(), { [FIND]: search() });
-    const platform = h.metis.fakeBooking?.platform ?? "";
-    const lunaId = await h.metis.directory.connect({
+    const platform = h.tirwen.fakeBooking?.platform ?? "";
+    const lunaId = await h.tirwen.directory.connect({
       platform,
       externalRef: "luna-salon",
       name: "Luna Salon",
       phone: LUNA,
     });
     // The same name with no number, and the same name with another number.
-    await h.metis.directory.connect({ platform, externalRef: "halo", name: "Halo Nails" });
-    await h.metis.directory.connect({
+    await h.tirwen.directory.connect({ platform, externalRef: "halo", name: "Halo Nails" });
+    await h.tirwen.directory.connect({
       platform,
       externalRef: "polish",
       name: "Polish Bar Hoboken",
       phone: "+12015550199",
     });
     // Two connected businesses with one number say nothing about which one a place is.
-    await h.metis.directory.connect({
+    await h.tirwen.directory.connect({
       platform,
       externalRef: "mile-a",
       name: "Mile Square Nails",
       phone: MILE,
     });
-    await h.metis.directory.connect({
+    await h.tirwen.directory.connect({
       platform,
       externalRef: "mile-b",
       name: "Mile Square Nails Two",
@@ -742,10 +742,10 @@ describe("find_places", () => {
     const { h, phone, scope, found } = await start(shared, { [FIND]: search() });
     const eventId = accepted(await h.text(phone, FIND));
     // Pretend the run crashed before it was marked done, and the queue retried it.
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx.update(events).set({ status: "received" }).where(eq(events.id, eventId)),
     );
-    await h.metis.runner.processEvent(eventId);
+    await h.tirwen.runner.processEvent(eventId);
 
     expect(found.queries).toHaveLength(1);
     expect(h.messaging.bodies(phone)).toEqual([LIST]);
@@ -903,15 +903,15 @@ describe("call_place", () => {
       const bodies = h.messaging.bodies(phone);
       expect(bodies).toHaveLength(2);
       expect(bodies[1]).toContain("Call Halo Nails?");
-      expect(bodies[1]).toContain("Approve here: https://metis.test/a/");
+      expect(bodies[1]).toContain("Approve here: https://tirwen.test/a/");
       expect(lastOutputs(h)[0]).toMatchObject({ ok: true, status: "waiting_for_her_approval" });
 
       const token = h.lastApprovalToken();
-      const view = await h.metis.approvals.view(token);
+      const view = await h.tirwen.approvals.view(token);
       expect(view?.state).toBe("pending");
       expect(view?.summary.title).toBe("Call Halo Nails?");
       expect(view?.summary.lines).toEqual([
-        `Metis will phone Halo Nails at ${HALO} to book gel manicure.`,
+        `Tirwen will phone Halo Nails at ${HALO} to book gel manicure.`,
         "Address: 45 Grove St, Hoboken, NJ 07030.",
         "Asking for: Thursday afternoon.",
       ]);
@@ -1203,7 +1203,7 @@ describe("call_place", () => {
   it("needs her tap when the list's text was reported as not delivered, even when her words pick the place", async () => {
     const { h, phone, scope } = await start(shared, { [FIND]: search(), "2": callOption(2) });
     await h.text(phone, FIND);
-    expect(await h.metis.outbox.markUndelivered(h.messaging.name, refOf(h, LIST))).toBe(true);
+    expect(await h.tirwen.outbox.markUndelivered(h.messaging.name, refOf(h, LIST))).toBe(true);
 
     await h.text(phone, "2");
     expect(h.voice.attempts).toBe(0);
@@ -1211,7 +1211,7 @@ describe("call_place", () => {
       "awaiting_approval",
     ]);
     expect(h.messaging.bodies(phone).at(-1)).toContain("Call Polish Bar Hoboken?");
-    const view = await h.metis.approvals.view(h.lastApprovalToken());
+    const view = await h.tirwen.approvals.view(h.lastApprovalToken());
     expect(view?.summary.lines).toContain("Address: 210 Washington St, Hoboken, NJ 07030.");
 
     expect((await tap(h, h.lastApprovalToken())).status).toBe(200);
@@ -1255,13 +1255,13 @@ describe("call_place", () => {
       return accepted(await h.text(phone, body));
     };
     await arrives(FIND);
-    await h.metis.inlineQueue?.drain();
+    await h.tirwen.inlineQueue?.drain();
     const scope = await h.scopeFor(phone);
     expect(h.messaging.bodies(phone)).toEqual([LIST]);
 
     const pick = await arrives("2");
     await arrives("no wait");
-    await h.metis.runner.processEvent(pick);
+    await h.tirwen.runner.processEvent(pick);
 
     expect(h.voice.attempts).toBe(0);
     expect(await callActions(scope)).toEqual([]);
@@ -1328,7 +1328,7 @@ describe("call_place", () => {
     const link = h.messaging.bodies(phone).at(-1) ?? "";
     expect(link).toContain("Call Polish Bar Hoboken again?");
     expect(link).toContain("An earlier call could not be confirmed, so it may have gone through.");
-    const view = await h.metis.approvals.view(h.lastApprovalToken());
+    const view = await h.tirwen.approvals.view(h.lastApprovalToken());
     expect(view?.summary.lines).toContain(
       "An earlier call could not be confirmed, so it may have gone through.",
     );
@@ -1440,14 +1440,14 @@ describe("call_place", () => {
       "1": lookAt,
       "what about Halo?": lookAt,
     });
-    const calendar = h.metis.fakeBooking;
-    await h.metis.directory.connect({
+    const calendar = h.tirwen.fakeBooking;
+    await h.tirwen.directory.connect({
       platform: calendar?.platform ?? "",
       externalRef: "luna-salon",
       name: "Luna Salon",
       phone: LUNA,
     });
-    await h.metis.directory.connect({
+    await h.tirwen.directory.connect({
       platform: calendar?.platform ?? "",
       externalRef: "studio-nine",
       name: "Studio Nine",
@@ -1480,7 +1480,7 @@ describe("call_place", () => {
     await h.text(phone, "what about Halo?");
     expect(lastOutputs(h)[0]?.ok).toBe(false);
     expect(String(lastOutputs(h)[0]?.error)).toContain(
-      "does not take bookings from Metis directly",
+      "does not take bookings from Tirwen directly",
     );
     expect(h.messaging.bodies(phone)).toHaveLength(before);
 
@@ -1534,10 +1534,10 @@ describe("call_place", () => {
     await h.text(phone, VAGUE);
 
     const token = h.lastApprovalToken();
-    const view = await h.metis.approvals.view(token);
+    const view = await h.tirwen.approvals.view(token);
     expect(view?.summary.title).toBe("Call Halo Nails?");
     expect(view?.summary.lines[0]).toBe(
-      `Metis will phone Halo Nails at ${HALO} to book gel manicure.`,
+      `Tirwen will phone Halo Nails at ${HALO} to book gel manicure.`,
     );
     expect(h.messaging.bodies(phone).at(-1)).not.toContain("Glow");
 
@@ -1558,7 +1558,7 @@ describe("call_place", () => {
     const [business] = await herBusinesses(scope);
     expect(business).toMatchObject({ name: "Halo Nails", phone: null });
 
-    // She tells Metis the salon's number herself, as add_business would save it.
+    // She tells Tirwen the salon's number herself, as add_business would save it.
     await scope.run((tx) =>
       tx
         .update(businesses)
@@ -1582,7 +1582,7 @@ describe("call_place", () => {
     await h.text(phone, FIND);
     await h.text(phone, VAGUE);
     const token = h.lastApprovalToken();
-    expect((await h.metis.approvals.view(token))?.summary.title).toBe("Call Halo Nails?");
+    expect((await h.tirwen.approvals.view(token))?.summary.title).toBe("Call Halo Nails?");
 
     // A newer list is sent and retires the place the link was for.
     await h.text(phone, "search again");

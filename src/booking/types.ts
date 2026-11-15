@@ -1,5 +1,5 @@
 // The seam to a business's own calendar. Each booking platform a business can approve
-// Metis on (Square, Acuity, Boulevard and so on) gets one adapter behind this interface,
+// Tirwen on (Square, Acuity, Boulevard and so on) gets one adapter behind this interface,
 // and the agent asks the same three things of all of them: what is open, with whom, and
 // can it book. No platform is connected yet. docs/booking.md explains the rules.
 //
@@ -7,7 +7,7 @@
 // the business's own system and may say anything. Code shows it to her as data and never
 // treats it as an instruction.
 
-/** One business that has approved Metis on its booking platform. Not customer data. */
+/** One business that has approved Tirwen on its booking platform. Not customer data. */
 export interface BookingConnection {
   /** Our id for the business in the directory of connected businesses. */
   connectedBusinessId: string;

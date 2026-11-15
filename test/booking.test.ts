@@ -84,12 +84,12 @@ async function storeHealthDetails(h: Harness, phone: string) {
       {
         customerId: scope.customerId,
         kind: "date_of_birth",
-        ciphertext: h.metis.vault.seal("1999-04-02"),
+        ciphertext: h.tirwen.vault.seal("1999-04-02"),
       },
       {
         customerId: scope.customerId,
         kind: "insurance",
-        ciphertext: h.metis.vault.seal("Acme Health 12345"),
+        ciphertext: h.tirwen.vault.seal("Acme Health 12345"),
       },
     ]),
   );
@@ -97,7 +97,7 @@ async function storeHealthDetails(h: Harness, phone: string) {
 
 function callEnded(h: Harness, summary: string, externalId = "ended") {
   const callId = h.voice.calls[0]?.brief.callId;
-  return h.metis.router.ingestExternal({
+  return h.tirwen.router.ingestExternal({
     type: "call.ended",
     source: "test",
     externalId: `${externalId}-${callId}`,
@@ -403,7 +403,7 @@ describe("booking by phone", () => {
     let early: Awaited<ReturnType<typeof callEnded>> | undefined;
     let statusWhilePlacing: string | undefined;
     h.voice.whilePlacing = async (brief) => {
-      early = await h.metis.router.ingestExternal({
+      early = await h.tirwen.router.ingestExternal({
         type: "call.ended",
         source: "test",
         externalId: `early-${brief.callId}`,
@@ -412,7 +412,7 @@ describe("booking by phone", () => {
       });
       // Handle the result right now, while our own request to the provider is still open.
       if (early.status === "accepted") {
-        await h.metis.runner.processEvent(early.eventId);
+        await h.tirwen.runner.processEvent(early.eventId);
         const scope = await h.scopeFor(phone);
         const [row] = await scope.run((tx) => tx.select().from(calls));
         statusWhilePlacing = row?.status;
@@ -444,7 +444,7 @@ describe("booking by phone", () => {
     expect(h.voice.attempts).toBe(0);
     const linkText = h.messaging.bodies().at(-1) ?? "";
     expect(linkText).toContain("Share your date of birth and insurance with Halo Nails?");
-    expect(linkText).toMatch(/https:\/\/metis\.test\/a\/[A-Za-z0-9_-]{40,}/);
+    expect(linkText).toMatch(/https:\/\/tirwen\.test\/a\/[A-Za-z0-9_-]{40,}/);
 
     // The stored copy of that text and everything the model saw hold a placeholder, not the link.
     const token = h.lastApprovalToken();
@@ -456,10 +456,10 @@ describe("booking by phone", () => {
     expect(everythingTheModelSaw(h.model)).not.toContain("1999-04-02");
 
     // She taps. Only now does the call go out, with the details for this office.
-    const page = await h.metis.http.request(`/a/${token}`);
+    const page = await h.tirwen.http.request(`/a/${token}`);
     expect(page.status).toBe(200);
     expect(await page.text()).toContain("Share your date of birth and insurance with Halo Nails?");
-    const tapped = await h.metis.http.request(`/a/${token}`, { method: "POST" });
+    const tapped = await h.tirwen.http.request(`/a/${token}`, { method: "POST" });
     expect(tapped.status).toBe(200);
 
     expect(h.voice.calls).toHaveLength(1);
@@ -470,7 +470,7 @@ describe("booking by phone", () => {
     expect(office?.healthSharingApprovedAt).not.toBeNull();
 
     // The link works once.
-    const again = await h.metis.http.request(`/a/${token}`, { method: "POST" });
+    const again = await h.tirwen.http.request(`/a/${token}`, { method: "POST" });
     expect(again.status).toBe(409);
     expect(h.voice.attempts).toBe(1);
   });
@@ -481,7 +481,7 @@ describe("booking by phone", () => {
     await h.text(phone, "hi");
     await storeHealthDetails(h, phone);
     await h.text(phone, "Book my eye exam at Halo Nails, their number is +15550100199");
-    await h.metis.http.request(`/a/${h.lastApprovalToken()}`, { method: "POST" });
+    await h.tirwen.http.request(`/a/${h.lastApprovalToken()}`, { method: "POST" });
 
     const report = await callEnded(
       h,
@@ -497,7 +497,7 @@ describe("booking by phone", () => {
     const scope = await h.scopeFor(phone);
     const [ended] = await scope.run((tx) => tx.select().from(calls));
     expect(JSON.stringify(ended?.outcome)).not.toContain("1999-04-02");
-    const [kept] = await systemRun(h.metis.db, (tx) =>
+    const [kept] = await systemRun(h.tirwen.db, (tx) =>
       tx.select().from(events).where(eq(events.id, report.eventId)),
     );
     expect(JSON.stringify(kept?.payload)).not.toContain("1999-04-02");
@@ -546,7 +546,7 @@ describe("booking by phone", () => {
       "An earlier call could not be confirmed, so it may have gone through.",
     );
 
-    const tapped = await h.metis.http.request(`/a/${h.lastApprovalToken()}`, { method: "POST" });
+    const tapped = await h.tirwen.http.request(`/a/${h.lastApprovalToken()}`, { method: "POST" });
     expect(tapped.status).toBe(200);
     expect(h.voice.attempts).toBe(2);
     expect(h.voice.calls).toHaveLength(1);
@@ -582,8 +582,8 @@ describe("booking by phone", () => {
       throw new Error("expected the report to be accepted");
     }
     // The first run failed inside the queue. Two more tries, then it is given up on.
-    await expect(h.metis.runner.processEvent(report.eventId)).rejects.toThrow("the model is down");
-    await expect(h.metis.runner.processEvent(report.eventId)).rejects.toThrow("the model is down");
+    await expect(h.tirwen.runner.processEvent(report.eventId)).rejects.toThrow("the model is down");
+    await expect(h.tirwen.runner.processEvent(report.eventId)).rejects.toThrow("the model is down");
     expect(await h.eventStatus(report.eventId)).toBe("dropped");
     expect(h.messaging.bodies().at(-1)).toBe(
       "A call I made for you has ended, but I hit a problem reading the result. Please check with them directly.",
@@ -598,7 +598,7 @@ describe("booking by phone", () => {
     await h.text(phone, "Book my eye exam at Halo Nails, their number is +15550100199");
     const token = h.lastApprovalToken();
     // The page and the text name the number her tap will cover.
-    expect(h.messaging.bodies().at(-1)).toContain("Metis will phone Halo Nails at +15550100199");
+    expect(h.messaging.bodies().at(-1)).toContain("Tirwen will phone Halo Nails at +15550100199");
 
     // A later run changes the number on file, to another number she wrote in a message.
     const later = harness(database, {
@@ -617,7 +617,7 @@ describe("booking by phone", () => {
     });
     await later.text(phone, "my sister's number is +1 555 010 0200");
 
-    const tapped = await h.metis.http.request(`/a/${token}`, { method: "POST" });
+    const tapped = await h.tirwen.http.request(`/a/${token}`, { method: "POST" });
     expect(tapped.status).toBe(409);
     expect(await tapped.text()).toContain("Something changed");
     expect(h.voice.attempts).toBe(0);
@@ -633,7 +633,7 @@ describe("booking by phone", () => {
     await h.text(phone, "hi");
     await storeHealthDetails(h, phone);
     await h.text(phone, "Book my eye exam at Halo Nails, their number is +15550100199");
-    await h.metis.http.request(`/a/${h.lastApprovalToken()}`, { method: "POST" });
+    await h.tirwen.http.request(`/a/${h.lastApprovalToken()}`, { method: "POST" });
     const scope = await h.scopeFor(phone);
     const before = await scope.run((tx) => tx.select().from(businesses));
     expect(before[0]?.healthSharingApprovedAt).not.toBeNull();
@@ -746,7 +746,7 @@ describe("booking by phone", () => {
     await h.text(phone, "hi");
     await storeHealthDetails(h, phone);
     await h.text(phone, "Book my eye exam at Halo Nails, their number is +15550100199");
-    await h.metis.http.request(`/a/${h.lastApprovalToken()}`, { method: "POST" });
+    await h.tirwen.http.request(`/a/${h.lastApprovalToken()}`, { method: "POST" });
 
     const report = await callEnded(
       h,
@@ -755,7 +755,7 @@ describe("booking by phone", () => {
     if (report.status !== "accepted") {
       throw new Error("expected the report to be accepted");
     }
-    const [kept] = await systemRun(h.metis.db, (tx) =>
+    const [kept] = await systemRun(h.tirwen.db, (tx) =>
       tx.select().from(events).where(eq(events.id, report.eventId)),
     );
     expect(kept?.status).toBe("failed");
@@ -771,7 +771,7 @@ describe("booking by phone", () => {
     await h.text(phone, "hi");
     await storeHealthDetails(h, phone);
     await h.text(phone, "Book my eye exam at Halo Nails, their number is +15550100199");
-    await h.metis.http.request(`/a/${h.lastApprovalToken()}`, { method: "POST" });
+    await h.tirwen.http.request(`/a/${h.lastApprovalToken()}`, { method: "POST" });
     expect(h.voice.calls).toHaveLength(1);
 
     // While the call is under way she corrects her date of birth.
@@ -779,14 +779,14 @@ describe("booking by phone", () => {
     await scope.run((tx) =>
       tx
         .update(sensitiveDetails)
-        .set({ ciphertext: h.metis.vault.seal("1999-04-12") })
+        .set({ ciphertext: h.tirwen.vault.seal("1999-04-12") })
         .where(eq(sensitiveDetails.kind, "date_of_birth")),
     );
     const report = await callEnded(h, "Booked for the patient born 1999-04-02, Tuesday 9:15.");
     if (report.status !== "accepted") {
       throw new Error("expected the report to be accepted");
     }
-    const [kept] = await systemRun(h.metis.db, (tx) =>
+    const [kept] = await systemRun(h.tirwen.db, (tx) =>
       tx.select().from(events).where(eq(events.id, report.eventId)),
     );
     expect(JSON.stringify(kept?.payload)).toContain("born [removed], Tuesday 9:15");
@@ -877,7 +877,7 @@ describe("booking by phone", () => {
     const businessId = await h.addNamedSalon(scope);
     // A call that was approved and never went out, as after a long outage.
     await scope.run((tx) =>
-      h.metis.outbox.record(tx, {
+      h.tirwen.outbox.record(tx, {
         customerId: scope.customerId,
         kind: "call.place",
         businessId,
@@ -905,13 +905,13 @@ describe("booking by phone", () => {
     await h.text(phone, "hi");
     await storeHealthDetails(h, phone);
     await h.text(phone, "Book my eye exam at Halo Nails, their number is +15550100199");
-    await h.metis.http.request(`/a/${h.lastApprovalToken()}`, { method: "POST" });
+    await h.tirwen.http.request(`/a/${h.lastApprovalToken()}`, { method: "POST" });
     const callId = h.voice.calls[0]?.brief.callId;
 
     // The server restarts with a different vault key while the call is under way, so the
     // details that were given out can no longer be opened.
     const restarted = harness(database, { script: replyOnce("The call has ended.") });
-    const report = await restarted.metis.router.ingestExternal({
+    const report = await restarted.tirwen.router.ingestExternal({
       type: "call.ended",
       source: "test",
       externalId: `after-restart-${callId}`,
@@ -921,7 +921,7 @@ describe("booking by phone", () => {
     if (report.status !== "accepted") {
       throw new Error("expected the report to be accepted");
     }
-    const [kept] = await systemRun(h.metis.db, (tx) =>
+    const [kept] = await systemRun(h.tirwen.db, (tx) =>
       tx.select().from(events).where(eq(events.id, report.eventId)),
     );
     expect(JSON.stringify(kept?.payload)).not.toContain("1999-04-02");

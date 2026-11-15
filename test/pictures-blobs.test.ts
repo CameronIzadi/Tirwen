@@ -14,7 +14,7 @@ import { jpeg, startsLikeJpeg } from "./pictures-helpers.js";
 
 const folders: string[] = [];
 async function folder(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), "metis-blobs-"));
+  const dir = await mkdtemp(join(tmpdir(), "tirwen-blobs-"));
   folders.push(dir);
   return dir;
 }
@@ -244,7 +244,7 @@ const R2 = {
   accountId: "0123456789abcdef0123456789abcdef",
   accessKeyId: "test-access-key-id",
   secretAccessKey: "test-secret-that-must-not-leak",
-  bucket: "metis-pictures-test",
+  bucket: "tirwen-pictures-test",
 };
 const R2_BASE = `https://${R2.accountId}.r2.cloudflarestorage.com/${R2.bucket}`;
 

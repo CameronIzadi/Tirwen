@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ModelRequest, ModelResponse } from "../src/agent/model.js";
 import { type Script, ScriptedModel, call as toolCall } from "../src/agent/models/scripted.js";
-import { createMetis, type Metis } from "../src/app.js";
+import { createTirwen, type Tirwen } from "../src/app.js";
 import { FakeMessaging, FakeVoice } from "../src/channels/fake.js";
 import {
   decodeLinqSecret,
@@ -607,7 +607,7 @@ describe("the Linq signature check", () => {
 
 const linqEnv = {
   TIRWEN_ENV: "development",
-  PUBLIC_BASE_URL: "https://metis.test",
+  PUBLIC_BASE_URL: "https://tirwen.test",
   // These tests make their customer by her first text. The rule that asks for a sign-up
   // is tested on its own, in test/signup-texting.test.ts.
   SIGNUP_REQUIRED: "off",
@@ -618,7 +618,7 @@ const linqEnv = {
 
 function linqApp(fetchFn: typeof fetch, reply: string | Script = "Got it.") {
   const clock = new ManualClock();
-  const metis = createMetis(loadConfig(linqEnv), {
+  const tirwen = createTirwen(loadConfig(linqEnv), {
     database,
     model: new ScriptedModel(typeof reply === "string" ? replyOnce(reply) : reply),
     clock,
@@ -627,7 +627,7 @@ function linqApp(fetchFn: typeof fetch, reply: string | Script = "Got it.") {
     // Some scripts here say nothing to a text on purpose, which a real model does not.
     nothingSaidLine: false,
   });
-  return { metis, clock };
+  return { tirwen, clock };
 }
 
 let counter = 0;
@@ -683,7 +683,7 @@ interface Delivery {
 }
 
 async function deliver(
-  app: { metis: Metis; clock: ManualClock },
+  app: { tirwen: Tirwen; clock: ManualClock },
   payload: unknown,
   options: Delivery = {},
 ): Promise<Response> {
@@ -702,15 +702,15 @@ async function deliver(
       headers[name] = value;
     }
   }
-  return app.metis.http.request("/webhooks/linq", {
+  return app.tirwen.http.request("/webhooks/linq", {
     method: "POST",
     headers,
     body: options.sendBody ?? raw,
   });
 }
 
-async function stored(metis: Metis, id: string) {
-  return systemRun(metis.db, (tx) =>
+async function stored(tirwen: Tirwen, id: string) {
+  return systemRun(tirwen.db, (tx) =>
     tx
       .select()
       .from(events)
@@ -718,8 +718,8 @@ async function stored(metis: Metis, id: string) {
   );
 }
 
-async function textActions(metis: Metis, phone: string) {
-  const [identity] = await systemRun(metis.db, (tx) =>
+async function textActions(tirwen: Tirwen, phone: string) {
+  const [identity] = await systemRun(tirwen.db, (tx) =>
     tx
       .select({ customerId: customerIdentities.customerId })
       .from(customerIdentities)
@@ -729,7 +729,7 @@ async function textActions(metis: Metis, phone: string) {
   if (!identity) {
     throw new Error(`no customer has the number ${phone}`);
   }
-  return customerScope(metis.db, identity.customerId).run((tx) =>
+  return customerScope(tirwen.db, identity.customerId).run((tx) =>
     tx.select().from(actions).where(eq(actions.kind, "message.send")),
   );
 }
@@ -743,7 +743,7 @@ describe("the Linq webhook", () => {
     const first = await deliver(app, payload);
     expect(first.status).toBe(200);
     expect(await first.json()).toEqual({ status: "accepted" });
-    const rows = await stored(app.metis, messageId(payload));
+    const rows = await stored(app.tirwen, messageId(payload));
     expect(rows).toHaveLength(1);
     expect(rows[0]?.source).toBe("linq");
     expect(rows[0]?.trust).toBe("customer");
@@ -770,13 +770,13 @@ describe("the Linq webhook", () => {
     });
     expect(replay.status).toBe(200);
     expect(await replay.json()).toEqual({ status: "duplicate" });
-    expect(await stored(app.metis, messageId(payload))).toHaveLength(1);
+    expect(await stored(app.tirwen, messageId(payload))).toHaveLength(1);
   });
 
   it("turns away anything it cannot verify, with one fixed answer, before the router", async () => {
     const { fn, calls } = fakeFetch(() => acceptedResponse());
     const app = linqApp(fn);
-    const reached = vi.spyOn(app.metis.router, "ingestExternal");
+    const reached = vi.spyOn(app.tirwen.router, "ingestExternal");
     const payload = received(app.clock);
     const raw = JSON.stringify(payload);
     const legacyHex = createHmac("sha256", decodeLinqSecret(SECRET)).update(raw).digest("hex");
@@ -818,7 +818,7 @@ describe("the Linq webhook", () => {
       expect(await response.json()).toEqual({ error: "unauthorized" });
     }
     expect(reached).not.toHaveBeenCalled();
-    expect(await stored(app.metis, messageId(payload))).toHaveLength(0);
+    expect(await stored(app.tirwen, messageId(payload))).toHaveLength(0);
     expect(calls).toHaveLength(0);
   });
 
@@ -845,7 +845,7 @@ describe("the Linq webhook", () => {
   it("refuses a body over 1 MB, and a signed body that is not JSON", async () => {
     const { fn } = fakeFetch(() => acceptedResponse());
     const app = linqApp(fn);
-    const reached = vi.spyOn(app.metis.router, "ingestExternal");
+    const reached = vi.spyOn(app.tirwen.router, "ingestExternal");
 
     const huge = JSON.stringify({ event_type: "message.sent", filler: "x".repeat(1024 * 1024) });
     expect((await deliver(app, huge)).status).toBe(413);
@@ -861,7 +861,7 @@ describe("the Linq webhook", () => {
   it("acknowledges what is not a live text from a customer, and stores nothing", async () => {
     const { fn, calls } = fakeFetch(() => acceptedResponse());
     const app = linqApp(fn);
-    const reached = vi.spyOn(app.metis.router, "ingestExternal");
+    const reached = vi.spyOn(app.tirwen.router, "ingestExternal");
     const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { clock } = app;
     const longAgo = new Date(clock.now().getTime() - 16 * 60_000).toISOString();
@@ -894,7 +894,7 @@ describe("the Linq webhook", () => {
       const response = await deliver(app, payload);
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ status: "ignored" });
-      expect(await stored(app.metis, messageId(payload))).toHaveLength(0);
+      expect(await stored(app.tirwen, messageId(payload))).toHaveLength(0);
     }
     expect(warned).not.toHaveBeenCalled();
 
@@ -941,7 +941,7 @@ describe("the Linq webhook", () => {
   it("answers 500 to a message it cannot read, so Linq retries, and logs no content", async () => {
     const { fn } = fakeFetch(() => acceptedResponse());
     const app = linqApp(fn);
-    const reached = vi.spyOn(app.metis.router, "ingestExternal");
+    const reached = vi.spyOn(app.tirwen.router, "ingestExternal");
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const { clock } = app;
     const phone = "+12025559876";
@@ -992,13 +992,13 @@ describe("the Linq webhook", () => {
     expect(lines).not.toContain(phone);
     expect(lines).not.toContain("a private sentence");
     expect(reached).not.toHaveBeenCalled();
-    expect(await stored(app.metis, "89e3566e-1d13-49e5-a8ee-48490d5bfeb7")).toHaveLength(0);
+    expect(await stored(app.tirwen, "89e3566e-1d13-49e5-a8ee-48490d5bfeb7")).toHaveLength(0);
   });
 
   it("acknowledges what could never be a customer's text, whatever else it leaves out", async () => {
     const { fn, calls } = fakeFetch(() => acceptedResponse());
     const app = linqApp(fn);
-    const reached = vi.spyOn(app.metis.router, "ingestExternal");
+    const reached = vi.spyOn(app.tirwen.router, "ingestExternal");
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const { clock } = app;
     const ours = { handle: OUR_NUMBER, is_me: true };
@@ -1022,7 +1022,7 @@ describe("the Linq webhook", () => {
       const response = await deliver(app, payload);
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ status: "ignored" });
-      expect(await stored(app.metis, messageId(payload))).toHaveLength(0);
+      expect(await stored(app.tirwen, messageId(payload))).toHaveLength(0);
     }
     expect(logged).not.toHaveBeenCalled();
     expect(reached).not.toHaveBeenCalled();
@@ -1032,7 +1032,7 @@ describe("the Linq webhook", () => {
   it("answers 500 when a message does not say it is one person's thread to our own line", async () => {
     const { fn, calls } = fakeFetch(() => acceptedResponse());
     const app = linqApp(fn);
-    const reached = vi.spyOn(app.metis.router, "ingestExternal");
+    const reached = vi.spyOn(app.tirwen.router, "ingestExternal");
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const { clock } = app;
     const ours = { handle: OUR_NUMBER, is_me: true };
@@ -1069,7 +1069,7 @@ describe("the Linq webhook", () => {
       const response = await deliver(app, payload);
       expect(response.status).toBe(500);
       expect(logged.mock.calls.join(" ")).toContain(reason);
-      expect(await stored(app.metis, messageId(payload))).toHaveLength(0);
+      expect(await stored(app.tirwen, messageId(payload))).toHaveLength(0);
     }
     expect(reached).not.toHaveBeenCalled();
     expect(calls).toHaveLength(0);
@@ -1094,7 +1094,7 @@ describe("the Linq webhook", () => {
       `Failed query: insert into events params: ${sender(payload)} PRIVATE_REVIEW_TEXT`,
       { cause: new Error(`${sender(payload)} PRIVATE_REVIEW_TEXT`) },
     );
-    vi.spyOn(app.metis.router, "ingestExternal").mockRejectedValue(failure);
+    vi.spyOn(app.tirwen.router, "ingestExternal").mockRejectedValue(failure);
 
     const response = await deliver(app, payload);
     // Still an error answer, so Linq sends it again.
@@ -1103,10 +1103,10 @@ describe("the Linq webhook", () => {
     expect(lines()).toBe("http: POST /webhooks/linq failed (QueryError)");
 
     const token = "tok_live_abcdefghijklmnopqrstuvwxyz0123456789";
-    vi.spyOn(app.metis.approvals, "view").mockRejectedValue(new Error(`no row for ${token}`));
-    vi.spyOn(app.metis.approvals, "redeem").mockRejectedValue(new Error(`no row for ${token}`));
-    expect((await app.metis.http.request(`/a/${token}`)).status).toBe(500);
-    expect((await app.metis.http.request(`/a/${token}`, { method: "POST" })).status).toBe(500);
+    vi.spyOn(app.tirwen.approvals, "view").mockRejectedValue(new Error(`no row for ${token}`));
+    vi.spyOn(app.tirwen.approvals, "redeem").mockRejectedValue(new Error(`no row for ${token}`));
+    expect((await app.tirwen.http.request(`/a/${token}`)).status).toBe(500);
+    expect((await app.tirwen.http.request(`/a/${token}`, { method: "POST" })).status).toBe(500);
     expect(lines()).toContain("http: GET /a/:token failed (Error)");
     expect(lines()).toContain("http: POST /a/:token failed (Error)");
     expect(lines()).not.toContain(token);
@@ -1129,7 +1129,7 @@ describe("the Linq webhook", () => {
       const response = await deliver(app, payload);
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ status: "accepted" });
-      const rows = await stored(app.metis, messageId(payload));
+      const rows = await stored(app.tirwen, messageId(payload));
       expect(rows).toHaveLength(1);
       expect(rows[0]?.payload).toMatchObject({ body: `PRIVATE_REVIEW_TEXT${mark}TAIL` });
     }
@@ -1137,7 +1137,7 @@ describe("the Linq webhook", () => {
     const nails = String.fromCodePoint(0x1f485);
     const whole = received(app.clock, { parts: [{ type: "text", value: `gel ${nails}` }] });
     await deliver(app, whole);
-    expect((await stored(app.metis, messageId(whole)))[0]?.payload).toMatchObject({
+    expect((await stored(app.tirwen, messageId(whole)))[0]?.payload).toMatchObject({
       body: `gel ${nails}`,
     });
   });
@@ -1162,7 +1162,7 @@ describe("the Linq webhook", () => {
     const response = await deliver(app, payload);
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ status: "accepted" });
-    const row = (await stored(app.metis, messageId(payload)))[0]?.payload;
+    const row = (await stored(app.tirwen, messageId(payload)))[0]?.payload;
     expect(row).toMatchObject({ body: LINQ_MEDIA_ONLY_BODY });
     // No address is stored with the event, usable or not.
     expect(row).not.toHaveProperty("media");
@@ -1180,7 +1180,7 @@ describe("the Linq webhook", () => {
       ],
     });
     expect(await (await deliver(app, none)).json()).toEqual({ status: "accepted" });
-    const kept = (await stored(app.metis, messageId(none)))[0]?.payload as Record<string, unknown>;
+    const kept = (await stored(app.tirwen, messageId(none)))[0]?.payload as Record<string, unknown>;
     expect(kept.body).toBe(LINQ_MEDIA_ONLY_BODY);
     expect(kept.media).toBeUndefined();
   });
@@ -1219,7 +1219,7 @@ describe("the Linq webhook", () => {
       const payload = received(app.clock, { parts });
       const response = await deliver(app, payload);
       expect(await response.json()).toEqual({ status: "accepted" });
-      const [row] = await stored(app.metis, messageId(payload));
+      const [row] = await stored(app.tirwen, messageId(payload));
       expect((row?.payload as { body: string } | undefined)?.body).toBe(body);
       expect(JSON.stringify(row?.payload)).not.toContain("CARD_");
     }
@@ -1249,13 +1249,13 @@ describe("the Linq webhook", () => {
       service: "RCS",
     });
     expect(await (await deliver(app, mixed)).json()).toEqual({ status: "accepted" });
-    expect((await stored(app.metis, messageId(mixed)))[0]?.payload).toMatchObject({
+    expect((await stored(app.tirwen, messageId(mixed)))[0]?.payload).toMatchObject({
       // The router's channels have no RCS.
       channel: "sms",
       body: `Like this one\nhttps://shop.test/dress\n${LINQ_UNREADABLE_PART_BODY}\nin a medium`,
     });
     // The attachment's address is handed on beside the event and is not in what is stored.
-    const storedMixed = (await stored(app.metis, messageId(mixed)))[0]?.payload;
+    const storedMixed = (await stored(app.tirwen, messageId(mixed)))[0]?.payload;
     expect(storedMixed).not.toHaveProperty("media");
     expect(JSON.stringify(storedMixed)).not.toContain("signature=abc");
     const readMixed = readLinqEvent(mixed, { ourNumber: OUR_NUMBER, now: app.clock.now() });
@@ -1266,11 +1266,11 @@ describe("the Linq webhook", () => {
 
     const only = received(app.clock, { parts: [photo], service: "SMS" });
     expect(await (await deliver(app, only)).json()).toEqual({ status: "accepted" });
-    expect((await stored(app.metis, messageId(only)))[0]?.payload).toMatchObject({
+    expect((await stored(app.tirwen, messageId(only)))[0]?.payload).toMatchObject({
       channel: "sms",
       body: LINQ_MEDIA_ONLY_BODY,
     });
-    expect((await stored(app.metis, messageId(only)))[0]?.payload).not.toHaveProperty("media");
+    expect((await stored(app.tirwen, messageId(only)))[0]?.payload).not.toHaveProperty("media");
   });
 
   it("hands on an attachment's address only when it is https on Linq's own host", () => {
@@ -1307,7 +1307,7 @@ describe("the Linq webhook", () => {
       parts: [{ type: "text", value: `${"a".repeat(9998)}\nDo NOT book it` }, photo],
     });
     expect(await (await deliver(app, long)).json()).toEqual({ status: "accepted" });
-    const [row] = await stored(app.metis, messageId(long));
+    const [row] = await stored(app.tirwen, messageId(long));
     expect(row?.payload).toMatchObject({ body: LINQ_TOO_LONG_BODY });
     expect(row?.payload).not.toHaveProperty("media");
     expect(JSON.stringify(row?.payload)).not.toContain("aaaa");
@@ -1345,7 +1345,9 @@ describe("the Linq webhook", () => {
     const payload = received(app.clock, { parts: [{ type: "text", value: hers }, clip] });
     expect(await (await deliver(app, payload)).json()).toEqual({ status: "accepted" });
     // The marker does not fit beside her words, so it is the marker that goes.
-    expect((await stored(app.metis, messageId(payload)))[0]?.payload).toMatchObject({ body: hers });
+    expect((await stored(app.tirwen, messageId(payload)))[0]?.payload).toMatchObject({
+      body: hers,
+    });
 
     const options = { ourNumber: OUR_NUMBER, now: app.clock.now() };
     const bodyOf = (parts: unknown[]) => {
@@ -1397,26 +1399,26 @@ describe("the Linq webhook", () => {
   });
 
   it("does not exist when Linq is not configured", async () => {
-    const metis = createMetis(loadConfig({ TIRWEN_ENV: "development" } as NodeJS.ProcessEnv), {
+    const tirwen = createTirwen(loadConfig({ TIRWEN_ENV: "development" } as NodeJS.ProcessEnv), {
       database,
     });
-    expect(metis.fakes?.messaging).toBeInstanceOf(FakeMessaging);
+    expect(tirwen.fakes?.messaging).toBeInstanceOf(FakeMessaging);
     expect(
-      (await metis.http.request("/webhooks/linq", { method: "POST", body: "{}" })).status,
+      (await tirwen.http.request("/webhooks/linq", { method: "POST", body: "{}" })).status,
     ).toBe(404);
     // The stand-in for texting is in use, so its development endpoint is there.
     expect(
-      (await metis.http.request("/dev/text", { method: "POST", body: "not json" })).status,
+      (await tirwen.http.request("/dev/text", { method: "POST", body: "not json" })).status,
     ).toBe(400);
   });
 
   it("does not exist when the adapters were supplied by hand", async () => {
-    const metis = createMetis(loadConfig(linqEnv), {
+    const tirwen = createTirwen(loadConfig(linqEnv), {
       database,
       adapters: { messaging: new FakeMessaging(), voice: new FakeVoice() },
     });
     expect(
-      (await metis.http.request("/webhooks/linq", { method: "POST", body: "{}" })).status,
+      (await tirwen.http.request("/webhooks/linq", { method: "POST", body: "{}" })).status,
     ).toBe(404);
   });
 });
@@ -1428,7 +1430,7 @@ describe("the whole app on Linq", () => {
     const payload = received(app.clock);
     expect(await (await deliver(app, payload)).json()).toEqual({ status: "accepted" });
 
-    const [action] = await textActions(app.metis, sender(payload));
+    const [action] = await textActions(app.tirwen, sender(payload));
     expect(action?.status).toBe("sent");
     expect(action?.providerRef).toBe(uuid(902));
     expect(calls).toHaveLength(1);
@@ -1442,7 +1444,7 @@ describe("the whole app on Linq", () => {
       },
     });
     // The texting stand-in exists and was not used.
-    expect(app.metis.fakes?.messaging.attempts).toBe(0);
+    expect(app.tirwen.fakes?.messaging.attempts).toBe(0);
   });
 
   it("records a refusal by Linq as failed", async () => {
@@ -1451,7 +1453,7 @@ describe("the whole app on Linq", () => {
     const payload = received(app.clock);
     await deliver(app, payload);
 
-    const [action] = await textActions(app.metis, sender(payload));
+    const [action] = await textActions(app.tirwen, sender(payload));
     expect(action?.status).toBe("failed");
     expect(action?.error).toContain("Linq code 2024");
     expect(action?.error).not.toContain("opted out");
@@ -1460,20 +1462,20 @@ describe("the whole app on Linq", () => {
   });
 
   /** After an unknown outcome, nothing that can happen next may send that text again. */
-  async function neverSentAgain(app: { metis: Metis; clock: ManualClock }, payload: Payload) {
-    const [action] = await textActions(app.metis, sender(payload));
+  async function neverSentAgain(app: { tirwen: Tirwen; clock: ManualClock }, payload: Payload) {
+    const [action] = await textActions(app.tirwen, sender(payload));
     expect(action?.status).toBe("unknown");
 
-    await app.metis.housekeeping();
+    await app.tirwen.housekeeping();
     app.clock.advanceMinutes(15);
-    await app.metis.housekeeping();
+    await app.tirwen.housekeeping();
     expect(await (await deliver(app, payload)).json()).toEqual({ status: "duplicate" });
-    const [event] = await stored(app.metis, messageId(payload));
-    await app.metis.runner.processEvent(event?.id ?? "");
+    const [event] = await stored(app.tirwen, messageId(payload));
+    await app.tirwen.runner.processEvent(event?.id ?? "");
     app.clock.advanceMinutes(15);
-    await app.metis.housekeeping();
+    await app.tirwen.housekeeping();
 
-    const [after] = await textActions(app.metis, sender(payload));
+    const [after] = await textActions(app.tirwen, sender(payload));
     expect(after?.status).toBe("unknown");
     return action?.idempotencyKey;
   }
@@ -1513,7 +1515,7 @@ describe("the whole app on Linq", () => {
           );
         }),
     );
-    const metis = createMetis(loadConfig(linqEnv), {
+    const tirwen = createTirwen(loadConfig(linqEnv), {
       database,
       model: new ScriptedModel(replyOnce("Got it.")),
       clock: new ManualClock(),
@@ -1529,7 +1531,7 @@ describe("the whole app on Linq", () => {
       },
     });
     const phone = newPhone();
-    await metis.router.ingestExternal({
+    await tirwen.router.ingestExternal({
       type: "message.received",
       source: "linq",
       externalId: `timeout-${++counter}`,
@@ -1537,10 +1539,10 @@ describe("the whole app on Linq", () => {
       from: phone,
       body: "hello",
     });
-    const [action] = await textActions(metis, phone);
+    const [action] = await textActions(tirwen, phone);
     expect(action?.status).toBe("unknown");
     expect(action?.error).toContain("did not answer in time");
-    await metis.housekeeping();
+    await tirwen.housekeeping();
     expect(calls).toHaveLength(1);
   });
 
@@ -1572,13 +1574,13 @@ describe("the whole app on Linq", () => {
     const first = received(app.clock);
     await deliver(app, first);
     const phone = sender(first);
-    const [identity] = await systemRun(app.metis.db, (tx) =>
+    const [identity] = await systemRun(app.tirwen.db, (tx) =>
       tx
         .select({ customerId: customerIdentities.customerId })
         .from(customerIdentities)
         .where(eq(customerIdentities.value, phone)),
     );
-    const scope = customerScope(app.metis.db, identity?.customerId ?? "");
+    const scope = customerScope(app.tirwen.db, identity?.customerId ?? "");
     await scope.run((tx) =>
       tx.insert(businesses).values({
         customerId: scope.customerId,
@@ -1619,10 +1621,10 @@ describe("the whole app on Linq", () => {
       );
       // A text that was refused never reached her, so its link is ended. One whose outcome
       // is not known may have reached her, so its link stays.
-      expect((await app.metis.approvals.view(token))?.state).toBe(
+      expect((await app.tirwen.approvals.view(token))?.state).toBe(
         expected === "failed" ? "expired" : "pending",
       );
-      const texts = await textActions(app.metis, phone);
+      const texts = await textActions(app.tirwen, phone);
       const carried = texts.filter((action) => action.status === expected);
       expect(carried).toHaveLength(1);
       const everything = JSON.stringify(texts.map((action) => action.error));
@@ -1649,7 +1651,7 @@ describe("the whole app on Linq", () => {
         }),
     );
     expect(response.status).toBe(200);
-    const texts = await textActions(app.metis, phone);
+    const texts = await textActions(app.tirwen, phone);
     // The approval text is the one that is not "sent": it probably went out, unmatched.
     expect(texts.filter((action) => action.status === "unknown")).toHaveLength(1);
     expect(texts.filter((action) => action.status === "sent")).toHaveLength(0);
@@ -1670,7 +1672,7 @@ describe("the whole app on Linq", () => {
 
     const { fn, calls } = fakeFetch(() => acceptedResponse(key));
     const clock = new ManualClock();
-    const metis = createMetis(loadConfig({ ...linqEnv, LINQ_API_KEY: key }), {
+    const tirwen = createTirwen(loadConfig({ ...linqEnv, LINQ_API_KEY: key }), {
       database,
       model: new ScriptedModel(replyOnce("Got it.")),
       clock,
@@ -1678,11 +1680,11 @@ describe("the whole app on Linq", () => {
       fetch: fn,
     });
     const payload = received(clock);
-    await deliver({ metis, clock }, payload);
+    await deliver({ tirwen, clock }, payload);
     expect(calls).toHaveLength(1);
-    const texts = await textActions(metis, sender(payload));
+    const texts = await textActions(tirwen, sender(payload));
     expect(texts.map((action) => action.status)).toEqual(["unknown"]);
-    const kept = await customerScope(metis.db, texts[0]?.customerId ?? "").run((tx) =>
+    const kept = await customerScope(tirwen.db, texts[0]?.customerId ?? "").run((tx) =>
       tx.select().from(messages),
     );
     expect(JSON.stringify([texts, kept]).toLowerCase()).not.toContain(key);
@@ -1690,8 +1692,8 @@ describe("the whole app on Linq", () => {
 
   it("has no way to pose as a customer in development once Linq is connected", async () => {
     const { fn } = fakeFetch(() => acceptedResponse());
-    const { metis } = linqApp(fn);
-    const posed = await metis.http.request("/dev/text", {
+    const { tirwen } = linqApp(fn);
+    const posed = await tirwen.http.request("/dev/text", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ from: newPhone(), body: "hi" }),
@@ -1699,9 +1701,9 @@ describe("the whole app on Linq", () => {
     expect(posed.status).toBe(404);
     // Voice is still a stand-in, so its endpoints stay.
     expect(
-      (await metis.http.request("/dev/call-ended", { method: "POST", body: "not json" })).status,
+      (await tirwen.http.request("/dev/call-ended", { method: "POST", body: "not json" })).status,
     ).toBe(400);
-    const outbox = await metis.http.request("/dev/outbox");
+    const outbox = await tirwen.http.request("/dev/outbox");
     expect(await outbox.json()).toEqual({ texts: [], calls: [] });
   });
 
@@ -1713,9 +1715,9 @@ describe("the whole app on Linq", () => {
       DATABASE_URL: "postgres://unused",
       TIRWEN_VAULT_KEY: Buffer.alloc(32, 7).toString("base64"),
       OPENAI_API_KEY: "unused",
-      PUBLIC_BASE_URL: "https://metis.test",
+      PUBLIC_BASE_URL: "https://tirwen.test",
     } as NodeJS.ProcessEnv);
-    expect(() => createMetis(production, { database })).toThrow(/needs a real voice provider/);
+    expect(() => createTirwen(production, { database })).toThrow(/needs a real voice provider/);
   });
 });
 
@@ -1727,7 +1729,7 @@ describe("a text Linq took and then could not deliver", () => {
       const app = linqApp(fn);
       const payload = received(app.clock);
       expect(await (await deliver(app, payload)).json()).toEqual({ status: "accepted" });
-      const [before] = await textActions(app.metis, sender(payload));
+      const [before] = await textActions(app.tirwen, sender(payload));
       expect(before).toMatchObject({ status: "sent", undeliveredAt: null });
 
       const report = {
@@ -1743,12 +1745,12 @@ describe("a text Linq took and then could not deliver", () => {
       };
       // A report that is not signed changes nothing.
       expect((await deliver(app, report, { secret: "not the secret" })).status).toBe(401);
-      expect((await textActions(app.metis, sender(payload)))[0]?.undeliveredAt).toBeNull();
+      expect((await textActions(app.tirwen, sender(payload)))[0]?.undeliveredAt).toBeNull();
 
       const failed = await deliver(app, report);
       expect(failed.status).toBe(200);
       expect(await failed.json()).toEqual({ status: "ignored" });
-      const [after] = await textActions(app.metis, sender(payload));
+      const [after] = await textActions(app.tirwen, sender(payload));
       // It did go out, and the record still says so. That it did not arrive is beside it.
       expect(after?.status).toBe("sent");
       expect(after?.undeliveredAt).not.toBeNull();

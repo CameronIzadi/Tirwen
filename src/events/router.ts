@@ -50,7 +50,7 @@ type Message = Extract<InboundEvent, { type: "message.received" }>;
  * It holds no web address: the texting provider refuses a link in a chat's first message.
  */
 export const TURNED_AWAY_TEXT =
-  "Hi, this is Metis. I can only chat with people who have signed up. Sign up on the Metis website, then text me from the button there.";
+  "Hi, this is Tirwen. I can only chat with people who have signed up. Sign up on the Tirwen website, then text me from the button there.";
 /** A number that has not signed up is answered at most once in this long. */
 export const TURNED_AWAY_ANSWER_EVERY_MS = 24 * 60 * 60_000;
 /** What is kept about such a number is removed this long after it was last answered. */
@@ -90,7 +90,7 @@ export interface RouterDeps {
   /** Sends the one fixed answer to a number that has not signed up. Nothing else here sends. */
   messaging: MessagingAdapter;
   /**
-   * True when Metis talks only with people who have signed up on the website. False only
+   * True when Tirwen talks only with people who have signed up on the website. False only
    * in development and tests: a first text from any number then makes a customer.
    */
   signUpRequired: boolean;

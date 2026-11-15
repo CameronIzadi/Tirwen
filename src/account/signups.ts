@@ -38,7 +38,7 @@ export function newSignUpCode(): string {
 
 /** The text the sign-up button prepares. Fixed wording that ends with the code. */
 export function signUpText(code: string): string {
-  return `Hi Metis! My sign-up code is ${code}`;
+  return `Hi Tirwen! My sign-up code is ${code}`;
 }
 
 /** The name as it is kept: cleaned like any name that is later shown to someone, and cut. */

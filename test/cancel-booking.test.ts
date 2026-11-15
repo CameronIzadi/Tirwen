@@ -149,9 +149,9 @@ describe("cancelling with her tap", () => {
       "Haircut with Dana.",
       `${LUNA_WHEN}.`,
     ]);
-    expect(text).toContain("Approve here: https://metis.test/a/");
+    expect(text).toContain("Approve here: https://tirwen.test/a/");
     const token = h.lastApprovalToken();
-    expect((await h.metis.approvals.view(token))?.summary).toEqual({
+    expect((await h.tirwen.approvals.view(token))?.summary).toEqual({
       title: "Cancel Luna Salon?",
       lines: ["Haircut with Dana.", `${LUNA_WHEN}.`],
     });
@@ -213,7 +213,7 @@ describe("cancelling with her tap", () => {
       policyReason: "cancelling may carry a fee, so it needs her approval",
     });
     const fee =
-      "Luna Salon may charge a $25 fee for cancelling late or not coming. Metis cannot tell whether it applies now.";
+      "Luna Salon may charge a $25 fee for cancelling late or not coming. Tirwen cannot tell whether it applies now.";
     expect(h.messaging.bodies(phone).at(-1)?.split("\n").slice(0, 4)).toEqual([
       "Cancel Luna Salon?",
       "Haircut with Dana.",
@@ -221,7 +221,7 @@ describe("cancelling with her tap", () => {
       fee,
     ]);
     const token = h.lastApprovalToken();
-    expect((await h.metis.approvals.view(token))?.summary.lines).toContain(fee);
+    expect((await h.tirwen.approvals.view(token))?.summary.lines).toContain(fee);
 
     expect((await tap(h, token)).status).toBe(200);
     expect(calendar.cancellations).toHaveLength(1);
@@ -235,13 +235,13 @@ describe("cancelling with her tap", () => {
     await h.text(phone, VAGUE);
     const token = h.lastApprovalToken();
     // As if the business, or a move, had cancelled it in the meantime.
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx
         .update(appointments)
         .set({ status: "cancelled" })
         .where(eq(appointments.id, appointment.id)),
     );
-    expect(await h.metis.approvals.redeem(token)).toEqual({
+    expect(await h.tirwen.approvals.redeem(token)).toEqual({
       ok: false,
       reason: "no_longer_waiting",
     });
@@ -254,13 +254,13 @@ describe("cancelling with her tap", () => {
     await h.text(phone, VAGUE);
     const token = h.lastApprovalToken();
     // The link is still live by its own clock, and the booking's time is behind.
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx.update(appointments).set({
         startsAt: new Date(h.clock.now().getTime() - 60_000),
         endsAt: new Date(h.clock.now().getTime() + 60_000),
       }),
     );
-    expect(await h.metis.approvals.redeem(token)).toEqual({
+    expect(await h.tirwen.approvals.redeem(token)).toEqual({
       ok: false,
       reason: "no_longer_waiting",
     });
@@ -306,12 +306,12 @@ describe("how a cancellation can end", () => {
     );
     // Housekeeping does not pick it up again.
     h.clock.advanceMinutes(30);
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     expect(calendar.cancelAttempts).toBe(1);
 
     // The unconfirmed cancellation stands in the way by itself, whatever the booking's row
     // says: even with the row put back to "booked", nothing is sent a second time.
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx.update(appointments).set({ status: "booked" }).where(eq(appointments.id, appointment.id)),
     );
     await runAgain(h, accepted(await h.text(phone, "cancel it")));
@@ -331,16 +331,16 @@ describe("how a cancellation can end", () => {
       [VAGUE]: cancelFirst,
     });
     await h.text(phone, VAGUE);
-    expect((await h.metis.approvals.redeem(h.lastApprovalToken())).ok).toBe(true);
+    expect((await h.tirwen.approvals.redeem(h.lastApprovalToken())).ok).toBe(true);
     // The tap is recorded, and the booking is cancelled another way before the send.
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx
         .update(appointments)
         .set({ status: "cancelled" })
         .where(eq(appointments.id, appointment.id)),
     );
     h.clock.advanceMinutes(3);
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     expect(calendar.cancelAttempts).toBe(0);
     expect((await cancelsOf(scope))[0]).toMatchObject({
       status: "failed",
@@ -351,22 +351,22 @@ describe("how a cancellation can end", () => {
   it("marks a cancellation that a crash left mid-send as unknown, and does not send it again", async () => {
     const { h, phone, scope, calendar } = await startBooked(db(), { [VAGUE]: cancelFirst });
     await h.text(phone, VAGUE);
-    expect((await h.metis.approvals.redeem(h.lastApprovalToken())).ok).toBe(true);
+    expect((await h.tirwen.approvals.redeem(h.lastApprovalToken())).ok).toBe(true);
     const [waiting] = await cancelsOf(scope);
     // Pretend the process died right after claiming the action.
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx
         .update(actions)
         .set({ status: "sending", updatedAt: h.clock.now() })
         .where(eq(actions.id, waiting?.id ?? "")),
     );
     h.clock.advanceMinutes(11);
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     expect((await cancelsOf(scope)).map((row) => row.status)).toEqual(["unknown"]);
     expect(await statusOf(scope)).toEqual(["cancel_unknown"]);
     expect(h.messaging.bodies(phone).at(-1)).toBe(UNCONFIRMED);
     h.clock.advanceMinutes(11);
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     expect(calendar.cancelAttempts).toBe(0);
     expect(h.messaging.bodies(phone).filter((body) => body === UNCONFIRMED)).toHaveLength(1);
   });
@@ -377,17 +377,17 @@ describe("how a cancellation can end", () => {
       [LIST]: sendList,
     });
     await h.text(phone, VAGUE);
-    expect((await h.metis.approvals.redeem(h.lastApprovalToken())).ok).toBe(true);
+    expect((await h.tirwen.approvals.redeem(h.lastApprovalToken())).ok).toBe(true);
     const [waiting] = await cancelsOf(scope);
     // The business is slow to answer. Housekeeping gives up on the send in the meantime,
     // and then the answer comes: cancelled.
     calendar.whileCancelling = async () => {
       calendar.whileCancelling = undefined;
       h.clock.advanceMinutes(11);
-      expect(await h.metis.outbox.sweepStuck()).toBe(1);
+      expect(await h.tirwen.outbox.sweepStuck()).toBe(1);
       expect(await statusOf(scope)).toEqual(["cancel_unknown"]);
     };
-    await h.metis.outbox.dispatch(scope, waiting?.id ?? "");
+    await h.tirwen.outbox.dispatch(scope, waiting?.id ?? "");
 
     expect(calendar.cancellations).toHaveLength(1);
     expect((await cancelsOf(scope)).map((row) => row.status)).toEqual(["sent"]);
@@ -422,7 +422,7 @@ describe("how a cancellation can end", () => {
     const { h, phone, scope, calendar, appointment } = await startBooked(db(), {
       [CANCEL]: cancelFirst,
     });
-    await h.metis.directory.disconnect(appointment.connectedBusinessId);
+    await h.tirwen.directory.disconnect(appointment.connectedBusinessId);
     await h.text(phone, CANCEL);
     expect(calendar.cancelAttempts).toBe(0);
     expect(await statusOf(scope)).toEqual(["booked"]);
@@ -513,7 +513,7 @@ describe("only a booking that stands, and only hers", () => {
     };
     expect(lastOutputs(h)).toEqual([refusal]);
 
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx
         .update(appointments)
         .set({ status: "requested" })
@@ -527,7 +527,7 @@ describe("only a booking that stands, and only hers", () => {
 
   it("refuses a booking with no reference from the business on record", async () => {
     const { h, phone, calendar, appointment } = await startBooked(db(), { [CANCEL]: cancelFirst });
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx.update(appointments).set({ providerRef: null }).where(eq(appointments.id, appointment.id)),
     );
     await h.text(phone, CANCEL);
@@ -546,7 +546,7 @@ describe("only a booking that stands, and only hers", () => {
       calendar.whileCancelling = undefined;
       // She writes again while the business is still answering.
       // The queue is busy with the first request, so this one is run by hand.
-      await h.metis.runner.processEvent(accepted(await h.text(phone, "cancel it")));
+      await h.tirwen.runner.processEvent(accepted(await h.text(phone, "cancel it")));
       during = lastOutputs(h)[0];
     };
     await h.text(phone, CANCEL);
@@ -573,7 +573,7 @@ describe("a cancellation does not outlive a later message of hers", () => {
       }),
       queueMode: "manual",
     });
-    await h.metis.directory.connect({
+    await h.tirwen.directory.connect({
       platform: "fake",
       externalRef: "luna-salon",
       name: "Luna Salon",
@@ -587,20 +587,20 @@ describe("a cancellation does not outlive a later message of hers", () => {
       return accepted(await h.text(phone, body));
     };
     await arrives("hi");
-    await h.metis.inlineQueue?.drain();
+    await h.tirwen.inlineQueue?.drain();
     const scope = await h.scopeFor(phone);
     await setCard(scope, { name: "Maya" });
     await arrives(ASK_HAIRCUT);
-    await h.metis.inlineQueue?.drain();
+    await h.tirwen.inlineQueue?.drain();
     await arrives("1");
-    await h.metis.inlineQueue?.drain();
+    await h.tirwen.inlineQueue?.drain();
     expect(await statusOf(scope)).toEqual(["booked"]);
 
     const cancel = await arrives(CANCEL);
     const keep = await arrives("no wait, keep it");
     // The later message is run first, and the older request after it.
-    await h.metis.runner.processEvent(keep);
-    await h.metis.runner.processEvent(cancel);
+    await h.tirwen.runner.processEvent(keep);
+    await h.tirwen.runner.processEvent(cancel);
 
     expect(calendar.cancelAttempts).toBe(0);
     expect(await cancelsOf(scope)).toEqual([]);
@@ -616,14 +616,14 @@ describe("a cancellation does not outlive a later message of hers", () => {
     await h.text(phone, VAGUE);
     const [waiting] = await cancelsOf(scope);
     // As if her words had approved it, and its send was delayed.
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx
         .update(actions)
         .set({ status: "approved", updatedAt: h.clock.now() })
         .where(eq(actions.id, waiting?.id ?? "")),
     );
     await h.text(phone, "no wait, keep it");
-    const result = await h.metis.outbox.dispatch(scope, waiting?.id ?? "");
+    const result = await h.tirwen.outbox.dispatch(scope, waiting?.id ?? "");
 
     expect(result).toMatchObject({
       status: "failed",
@@ -642,10 +642,10 @@ describe("a cancellation does not outlive a later message of hers", () => {
     });
     await h.text(phone, VAGUE);
     // She taps, the release is lost, and she writes again before housekeeping sends it.
-    expect((await h.metis.approvals.redeem(h.lastApprovalToken())).ok).toBe(true);
+    expect((await h.tirwen.approvals.redeem(h.lastApprovalToken())).ok).toBe(true);
     await h.text(phone, "thanks");
     h.clock.advanceMinutes(3);
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
 
     expect(calendar.cancellations).toHaveLength(1);
     expect(await statusOf(scope)).toEqual(["cancelled"]);
@@ -690,7 +690,7 @@ describe("a cancellation is an action like any other", () => {
     const { h, scope, appointment } = await startBooked(db(), {});
     await expect(
       scope.run((tx) =>
-        h.metis.outbox.record(tx, {
+        h.tirwen.outbox.record(tx, {
           customerId: scope.customerId,
           kind: "booking.cancel",
           idempotencyKey: "cancel-with-no-grant",
@@ -706,9 +706,9 @@ describe("a cancellation is an action like any other", () => {
   it("is not sent once it has waited six hours approved", async () => {
     const { h, phone, scope, calendar } = await startBooked(db(), { [VAGUE]: cancelFirst });
     await h.text(phone, VAGUE);
-    expect((await h.metis.approvals.redeem(h.lastApprovalToken())).ok).toBe(true);
+    expect((await h.tirwen.approvals.redeem(h.lastApprovalToken())).ok).toBe(true);
     h.clock.advanceMinutes(6 * 60 + 1);
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     expect(calendar.cancelAttempts).toBe(0);
     expect((await cancelsOf(scope)).map((row) => row.status)).toEqual(["failed"]);
     expect(await statusOf(scope)).toEqual(["booked"]);
@@ -751,7 +751,7 @@ describe("a run that her own message did not start", () => {
     });
     refused();
     const runsBeforeTimer = h.model.requests.length;
-    const timer = await h.metis.router.ingest({
+    const timer = await h.tirwen.router.ingest({
       type: "timer.fired",
       source: "schedule",
       externalId: `timer-${phone}`,

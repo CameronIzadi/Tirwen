@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { createMetis } from "../src/app.js";
+import { createTirwen } from "../src/app.js";
 import { FakeMessaging, FakeVoice } from "../src/channels/fake.js";
 import { loadConfig, SettingsError } from "../src/config.js";
 import type { Database } from "../src/db/client.js";
@@ -12,7 +12,7 @@ const production = {
   DATABASE_URL: "postgres://unused",
   TIRWEN_VAULT_KEY: Buffer.alloc(32, 7).toString("base64"),
   OPENAI_API_KEY: "unused",
-  PUBLIC_BASE_URL: "https://metis.test",
+  PUBLIC_BASE_URL: "https://tirwen.test",
 };
 const keys = { INNGEST_EVENT_KEY: "event-key-for-tests", INNGEST_SIGNING_KEY: "signkey-test-00ff" };
 
@@ -27,7 +27,7 @@ const unsignedRun = {
     ctx: { run_id: "r1", attempt: 0 },
   }),
 };
-const RUN_URL = "/api/inngest?fnId=metis-process-event&stepId=step";
+const RUN_URL = "/api/inngest?fnId=tirwen-process-event&stepId=step";
 
 /** Fails the test if the SDK tries to reach the network. */
 function noNetwork() {
@@ -193,7 +193,7 @@ describe("the Inngest endpoint", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const { app, deps } = served({ isDev: true, fetch: noNetwork() });
     deps.housekeeping.mockRejectedValue(new Error("connect failed for postgres://u:SECRET-123@h"));
-    const response = await app.request("/api/inngest?fnId=metis-housekeeping&stepId=step", {
+    const response = await app.request("/api/inngest?fnId=tirwen-housekeeping&stepId=step", {
       ...unsignedRun,
       body: JSON.stringify({ event: {}, events: [], steps: {}, ctx: { run_id: "r2", attempt: 0 } }),
     });
@@ -273,7 +273,7 @@ describe("the app with QUEUE=inngest", () => {
       const config = loadConfig({ ...production, ...keys, QUEUE: "inngest" } as NodeJS.ProcessEnv);
       let said = "nothing was thrown";
       try {
-        createMetis(config, {
+        createTirwen(config, {
           database,
           adapters: { messaging: new FakeMessaging(), voice: new FakeVoice() },
         });
@@ -291,10 +291,10 @@ describe("the app with QUEUE=inngest", () => {
   it("refuses as a settings problem, so the entry point prints the words", () => {
     const config = loadConfig({ ...production, ...keys, QUEUE: "inngest" } as NodeJS.ProcessEnv);
     // No real providers given.
-    expect(() => createMetis(config, { database })).toThrow(SettingsError);
+    expect(() => createTirwen(config, { database })).toThrow(SettingsError);
     vi.stubEnv("INNGEST_BASE_URL", "http://base-host.invalid/PRIVATE-B");
     expect(() =>
-      createMetis(config, {
+      createTirwen(config, {
         database,
         adapters: { messaging: new FakeMessaging(), voice: new FakeVoice() },
       }),
@@ -304,8 +304,10 @@ describe("the app with QUEUE=inngest", () => {
   it("starts in development with those settings, which a local dev server may need", async () => {
     vi.stubEnv("INNGEST_DEV", "http://127.0.0.1:8288");
     vi.stubEnv("INNGEST_BASE_URL", "http://127.0.0.1:8288");
-    const metis = createMetis(loadConfig({ QUEUE: "inngest" } as NodeJS.ProcessEnv), { database });
-    expect((await metis.http.request("/api/inngest")).status).toBe(200);
+    const tirwen = createTirwen(loadConfig({ QUEUE: "inngest" } as NodeJS.ProcessEnv), {
+      database,
+    });
+    expect((await tirwen.http.request("/api/inngest")).status).toBe(200);
   });
 
   it("refuses an unsigned sync in production and calls nobody", async () => {
@@ -313,29 +315,29 @@ describe("the app with QUEUE=inngest", () => {
     vi.stubGlobal("fetch", fetchStub);
     vi.stubEnv("INNGEST_ENABLE_UNAUTHED_SYNC", "true");
     const config = loadConfig({ ...production, ...keys, QUEUE: "inngest" } as NodeJS.ProcessEnv);
-    const metis = createMetis(config, {
+    const tirwen = createTirwen(config, {
       database,
       adapters: { messaging: new FakeMessaging(), voice: new FakeVoice() },
     });
-    const response = await metis.http.request("/api/inngest", { method: "PUT", body: "{}" });
+    const response = await tirwen.http.request("/api/inngest", { method: "PUT", body: "{}" });
     expect(response.status).toBe(401);
     expect(fetchStub).not.toHaveBeenCalled();
   });
 
   it("checks signatures in production", async () => {
     const config = loadConfig({ ...production, ...keys, QUEUE: "inngest" } as NodeJS.ProcessEnv);
-    const metis = createMetis(config, {
+    const tirwen = createTirwen(config, {
       database,
       adapters: { messaging: new FakeMessaging(), voice: new FakeVoice() },
     });
-    expect((await metis.http.request(RUN_URL, unsignedRun)).status).toBe(401);
-    expect((await metis.http.request("/api/inngest")).status).toBe(401);
+    expect((await tirwen.http.request(RUN_URL, unsignedRun)).status).toBe(401);
+    expect((await tirwen.http.request("/api/inngest")).status).toBe(401);
   });
 
   it("serves a local dev server in development without INNGEST_DEV", async () => {
     const config = loadConfig({ QUEUE: "inngest" } as NodeJS.ProcessEnv);
-    const metis = createMetis(config, { database });
-    const response = await metis.http.request("/api/inngest");
+    const tirwen = createTirwen(config, { database });
+    const response = await tirwen.http.request("/api/inngest");
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ mode: "dev", function_count: 2 });
   });

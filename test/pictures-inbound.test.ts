@@ -10,7 +10,7 @@ import { attachmentsNotKeptLine, PICTURE_NOT_SHOWN_LINE } from "../src/agent/con
 import type { ModelRequest } from "../src/agent/model.js";
 import { call, type Script, ScriptedModel } from "../src/agent/models/scripted.js";
 import { toolsFor } from "../src/agent/tools.js";
-import { createMetis, type Metis } from "../src/app.js";
+import { createTirwen, type Tirwen } from "../src/app.js";
 import { FakeMessaging, FakeVoice } from "../src/channels/fake.js";
 import { loadConfig } from "../src/config.js";
 import { ManualClock } from "../src/core/clock.js";
@@ -103,7 +103,7 @@ const SECRET = `whsec_${Buffer.alloc(32, 7).toString("base64")}`;
 const OUR_NUMBER = "+15550108888";
 const linqEnv = {
   TIRWEN_ENV: "development",
-  PUBLIC_BASE_URL: "https://metis.test",
+  PUBLIC_BASE_URL: "https://tirwen.test",
   LINQ_API_KEY: "linq-test-key-that-must-not-leak",
   LINQ_WEBHOOK_SECRET: SECRET,
   LINQ_FROM_NUMBER: OUR_NUMBER,
@@ -158,7 +158,7 @@ function linqApp(
     // Anything else the Linq adapter may ask, such as deleting its copy of an attachment.
     return new Response(null, { status: 204 });
   }) as typeof fetch;
-  const metis = createMetis(loadConfig({ ...linqEnv, ...env }), {
+  const tirwen = createTirwen(loadConfig({ ...linqEnv, ...env }), {
     database,
     model,
     clock,
@@ -166,7 +166,7 @@ function linqApp(
     fetch: fn,
     blobs: raw,
   });
-  return { metis, clock, raw, model, fetched };
+  return { tirwen, clock, raw, model, fetched };
 }
 type App = ReturnType<typeof linqApp>;
 
@@ -210,7 +210,7 @@ async function deliver(app: App, payload: unknown): Promise<Response> {
   const signature = createHmac("sha256", Buffer.from(SECRET.slice(6), "base64"))
     .update(`${id}.${timestamp}.${raw}`)
     .digest("base64");
-  return app.metis.http.request("/webhooks/linq", {
+  return app.tirwen.http.request("/webhooks/linq", {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -231,8 +231,8 @@ const mediaPart = (attachmentId = randomUUID(), url = ADDRESS) => ({
   size_bytes: 245_678,
 });
 
-async function scopeOf(metis: Metis, phone: string): Promise<Scope> {
-  const [identity] = await systemRun(metis.db, (tx) =>
+async function scopeOf(tirwen: Tirwen, phone: string): Promise<Scope> {
+  const [identity] = await systemRun(tirwen.db, (tx) =>
     tx
       .select({ customerId: customerIdentities.customerId })
       .from(customerIdentities)
@@ -242,12 +242,12 @@ async function scopeOf(metis: Metis, phone: string): Promise<Scope> {
   if (!identity) {
     throw new Error("no customer has that number");
   }
-  return customerScope(metis.db, identity.customerId);
+  return customerScope(tirwen.db, identity.customerId);
 }
 
 /** Everything stored for one customer in the tables a picture must never reach, as one text. */
-async function everythingStored(metis: Metis, customerId: string): Promise<string> {
-  const rows = await systemRun(metis.db, async (tx) => ({
+async function everythingStored(tirwen: Tirwen, customerId: string): Promise<string> {
+  const rows = await systemRun(tirwen.db, async (tx) => ({
     events: await tx.select().from(events).where(eq(events.customerId, customerId)),
     messages: await tx.select().from(messages).where(eq(messages.customerId, customerId)),
     runSteps: await tx.select().from(runSteps).where(eq(runSteps.customerId, customerId)),
@@ -279,7 +279,7 @@ describe("a text with a photo, through the signed Linq webhook", () => {
     const toCdn = app.fetched.filter((entry) => entry.url.includes("cdn.linqapp.com"));
     expect(toCdn).toEqual([{ url: ADDRESS, method: "GET", headers: undefined }]);
 
-    const scope = await scopeOf(app.metis, from);
+    const scope = await scopeOf(app.tirwen, from);
     const [row] = await scope.run((tx) => tx.select().from(pictures));
     expect(row).toMatchObject({
       source: "hers",
@@ -313,7 +313,7 @@ describe("a text with a photo, through the signed Linq webhook", () => {
     expect(app.raw.count("kept")).toBe(1);
     const sealed = (await app.raw.get("kept", id)) ?? new Uint8Array();
     expect(startsLikeJpeg(sealed)).toBe(false);
-    const kept = (await app.metis.blobs?.get("kept", id)) ?? new Uint8Array();
+    const kept = (await app.tirwen.blobs?.get("kept", id)) ?? new Uint8Array();
     expect(startsLikeJpeg(kept)).toBe(true);
     expect(kept.length).toBe(row?.bytes);
     // Re-encoded: not the bytes that arrived.
@@ -348,7 +348,7 @@ describe("a text with a photo, through the signed Linq webhook", () => {
     expect(Object.keys(context?.content ?? {}).sort()).toEqual(["messages", "system"]);
 
     // Nowhere in the database, and nowhere in a log line: the address or the picture.
-    const stored = await everythingStored(app.metis, scope.customerId);
+    const stored = await everythingStored(app.tirwen, scope.customerId);
     const said = JSON.stringify(logged);
     const forbidden = [...ADDRESS_PIECES, ...base64Pieces(original), ...base64Pieces(kept)];
     for (const piece of forbidden) {
@@ -366,7 +366,7 @@ describe("a text with a photo, through the signed Linq webhook", () => {
     const app = linqApp(async () => new Response(await jpeg(), { status: 200 }));
     const payload = received(app, [mediaPart()]);
     await deliver(app, payload);
-    const scope = await scopeOf(app.metis, payload.data.sender_handle.handle);
+    const scope = await scopeOf(app.tirwen, payload.data.sender_handle.handle);
     const [message] = await scope.run((tx) =>
       tx.select().from(messages).where(eq(messages.direction, "in")),
     );
@@ -390,7 +390,7 @@ describe("a text with a photo, through the signed Linq webhook", () => {
     expect(app.fetched.filter((entry) => entry.method === "GET").map((entry) => entry.url)).toEqual(
       [ADDRESS],
     );
-    const scope = await scopeOf(app.metis, payload.data.sender_handle.handle);
+    const scope = await scopeOf(app.tirwen, payload.data.sender_handle.handle);
     const [event] = await scope.run((tx) => tx.select().from(events));
     expect(event?.payload).toMatchObject({ attachmentsNotKept: 2 });
     expect(event?.payload).not.toHaveProperty("pictures");
@@ -409,7 +409,7 @@ describe("a text with a photo, through the signed Linq webhook", () => {
     expect(request.pictures).toBeUndefined();
     expect(app.raw.count("incoming") + app.raw.count("kept")).toBe(0);
     expect(await scope.run((tx) => tx.select().from(pictures))).toEqual([]);
-    const stored = await everythingStored(app.metis, scope.customerId);
+    const stored = await everythingStored(app.tirwen, scope.customerId);
     expect(stored).not.toContain("evil.test");
     expect(stored).not.toContain("token=abc");
     expect(JSON.stringify(logged)).not.toContain("evil.test");
@@ -430,19 +430,21 @@ describe("a text with a photo, through the signed Linq webhook", () => {
     expect(app.fetched.filter((entry) => entry.method === "GET")).toHaveLength(1);
     expect(app.raw.count("incoming")).toBe(0);
     expect(app.raw.count("kept")).toBe(1);
-    const scope = await scopeOf(app.metis, payload.data.sender_handle.handle);
+    const scope = await scopeOf(app.tirwen, payload.data.sender_handle.handle);
     expect(await scope.run((tx) => tx.select().from(pictures))).toHaveLength(1);
   });
 
   it("leaves no blob behind when the router drops the text, and leaves the pictures in place when it throws", async () => {
     const app = linqApp(async () => new Response(await jpeg(), { status: 200 }));
     const taken: unknown[] = [];
-    const dropped = vi.spyOn(app.metis.router, "ingestExternal").mockImplementation(async (raw) => {
-      taken.push(raw);
-      // The picture is in the store at the moment the router is asked.
-      expect(app.raw.count("incoming")).toBe(1);
-      return { status: "dropped", reason: "no customer matched this event" };
-    });
+    const dropped = vi
+      .spyOn(app.tirwen.router, "ingestExternal")
+      .mockImplementation(async (raw) => {
+        taken.push(raw);
+        // The picture is in the store at the moment the router is asked.
+        expect(app.raw.count("incoming")).toBe(1);
+        return { status: "dropped", reason: "no customer matched this event" };
+      });
     const first = await deliver(app, received(app, [mediaPart()]));
     expect(await first.json()).toEqual({
       status: "dropped",
@@ -464,7 +466,7 @@ describe("a text with a photo, through the signed Linq webhook", () => {
     expect(app.raw.count("incoming")).toBe(1);
     expect(app.raw.count("kept")).toBe(0);
     app.clock.advanceMinutes(61);
-    expect((await app.metis.housekeeping()).pictures.incoming).toBe(1);
+    expect((await app.tirwen.housekeeping()).pictures.incoming).toBe(1);
     expect(app.raw.count("incoming")).toBe(0);
   });
 
@@ -473,7 +475,7 @@ describe("a text with a photo, through the signed Linq webhook", () => {
     const parts = Array.from({ length: 1200 }, () => ({ type: "media" }));
     const payload = received(app, [{ type: "text", value: "so many" }, ...parts]);
     expect(await (await deliver(app, payload)).json()).toEqual({ status: "accepted" });
-    const scope = await scopeOf(app.metis, payload.data.sender_handle.handle);
+    const scope = await scopeOf(app.tirwen, payload.data.sender_handle.handle);
     const [message] = await scope.run((tx) =>
       tx.select().from(messages).where(eq(messages.direction, "in")),
     );
@@ -484,13 +486,13 @@ describe("a text with a photo, through the signed Linq webhook", () => {
 describe("where pictures cannot be kept", () => {
   it("counts a text's attachments as not kept in production with no store, and builds no intake", async () => {
     const model = new ScriptedModel(replyOnce("I could not read that."));
-    const metis = createMetis(
+    const tirwen = createTirwen(
       loadConfig({
         TIRWEN_ENV: "production",
-        DATABASE_URL: "postgres://not-used.invalid/metis",
+        DATABASE_URL: "postgres://not-used.invalid/tirwen",
         TIRWEN_VAULT_KEY: Buffer.alloc(32, 3).toString("base64"),
         OPENAI_API_KEY: "test-key-not-real",
-        PUBLIC_BASE_URL: "https://metis.test",
+        PUBLIC_BASE_URL: "https://tirwen.test",
       } as NodeJS.ProcessEnv),
       {
         database,
@@ -499,20 +501,20 @@ describe("where pictures cannot be kept", () => {
         adapters: { messaging: new FakeMessaging(), voice: new FakeVoice() },
       },
     );
-    expect(metis.blobs).toBeUndefined();
-    expect(metis.pictures).toBeUndefined();
-    expect(metis.pictureIntake).toBeUndefined();
-    expect((await metis.housekeeping()).pictures).toEqual({ expired: 0, incoming: 0, kept: 0 });
+    expect(tirwen.blobs).toBeUndefined();
+    expect(tirwen.pictures).toBeUndefined();
+    expect(tirwen.pictureIntake).toBeUndefined();
+    expect((await tirwen.housekeeping()).pictures).toEqual({ expired: 0, incoming: 0, kept: 0 });
 
     const phone = newPhone();
     // Production serves only a number that has signed up, so she signs up first and her
     // first text carries the code.
-    const signedUp = await metis.account.signUp("Maya", undefined);
+    const signedUp = await tirwen.account.signUp("Maya", undefined);
     if (!signedUp.ok) {
       throw new Error("the sign-up was refused");
     }
     accepted(
-      await metis.router.ingestExternal({
+      await tirwen.router.ingestExternal({
         type: "message.received",
         source: "test",
         externalId: `no-store-first-${randomUUID()}`,
@@ -524,7 +526,7 @@ describe("where pictures cannot be kept", () => {
     const before = model.requests.length;
     // An event that names pictures, as if an earlier version of the server had kept them.
     accepted(
-      await metis.router.ingestExternal({
+      await tirwen.router.ingestExternal({
         type: "message.received",
         source: "test",
         externalId: `no-store-${randomUUID()}`,
@@ -535,7 +537,7 @@ describe("where pictures cannot be kept", () => {
         attachmentsNotKept: 2,
       }),
     );
-    const scope = await scopeOf(metis, phone);
+    const scope = await scopeOf(tirwen, phone);
     const [message] = await scope.run((tx) =>
       tx
         .select()
@@ -574,7 +576,7 @@ describe("a text with a photo while a number must have signed up", () => {
   }
 
   async function signUp(app: App): Promise<string> {
-    const result = await app.metis.account.signUp("Maya", undefined);
+    const result = await app.tirwen.account.signUp("Maya", undefined);
     if (!result.ok) {
       throw new Error("the sign-up was refused");
     }
@@ -582,8 +584,8 @@ describe("a text with a photo while a number must have signed up", () => {
   }
 
   /** What the whole database holds in the tables a stranger's text must not reach. */
-  const counts = (metis: Metis) =>
-    systemRun(metis.db, async (tx) => ({
+  const counts = (tirwen: Tirwen) =>
+    systemRun(tirwen.db, async (tx) => ({
       events: await tx.$count(events),
       messages: await tx.$count(messages),
       pictures: await tx.$count(pictures),
@@ -591,16 +593,16 @@ describe("a text with a photo while a number must have signed up", () => {
       runs: await tx.$count(runs),
     }));
 
-  const isCustomer = async (metis: Metis, phone: string) =>
+  const isCustomer = async (tirwen: Tirwen, phone: string) =>
     (
-      await systemRun(metis.db, (tx) =>
+      await systemRun(tirwen.db, (tx) =>
         tx.select().from(customerIdentities).where(eq(customerIdentities.value, phone)),
       )
     ).length > 0;
 
   it("fetches nothing, keeps nothing, asks Linq to delete nothing and stores nothing for a number that has not signed up", async () => {
     const { app, served } = strictApp();
-    const before = await counts(app.metis);
+    const before = await counts(app.tirwen);
     const attachment = randomUUID();
     const payload = received(app, [
       { type: "text", value: "zebra-crossing look at this" },
@@ -620,10 +622,10 @@ describe("a text with a photo while a number must have signed up", () => {
     expect(app.raw.count("kept")).toBe(0);
 
     // No customer, no event, no message, no run, no picture, and none of the words.
-    expect(await counts(app.metis)).toEqual(before);
-    expect(await isCustomer(app.metis, from)).toBe(false);
+    expect(await counts(app.tirwen)).toEqual(before);
+    expect(await isCustomer(app.tirwen, from)).toBe(false);
     expect(app.model.requests).toHaveLength(0);
-    const held = await systemRun(app.metis.db, async (tx) => ({
+    const held = await systemRun(app.tirwen.db, async (tx) => ({
       inEvents: await tx.$count(events, sql`${events.payload}::text like '%zebra-crossing%'`),
       inMessages: await tx.$count(messages, sql`${messages.body} like '%zebra-crossing%'`),
     }));
@@ -642,7 +644,7 @@ describe("a text with a photo while a number must have signed up", () => {
     expect(app.fetched.filter((entry) => entry.method !== "POST")).toEqual([]);
     expect(app.raw.count("incoming")).toBe(0);
     expect(app.raw.count("kept")).toBe(0);
-    expect(await counts(app.metis)).toEqual(before);
+    expect(await counts(app.tirwen)).toEqual(before);
   });
 
   it("keeps the photo of a first text that carries a live sign-up code", async () => {
@@ -654,7 +656,7 @@ describe("a text with a photo while a number must have signed up", () => {
     expect(served.count).toBe(1);
     expect(app.raw.count("incoming")).toBe(0);
     expect(app.raw.count("kept")).toBe(1);
-    const scope = await scopeOf(app.metis, from);
+    const scope = await scopeOf(app.tirwen, from);
     const [row] = await scope.run((tx) => tx.select().from(pictures));
     expect(row).toMatchObject({ source: "hers", deletedAt: null });
     const [message] = await scope.run((tx) =>
@@ -678,7 +680,7 @@ describe("a text with a photo while a number must have signed up", () => {
     expect(await (await deliver(app, second)).json()).toEqual({ status: "accepted" });
     expect(served.count).toBe(1);
     expect(app.raw.count("kept")).toBe(1);
-    const scope = await scopeOf(app.metis, from);
+    const scope = await scopeOf(app.tirwen, from);
     expect(await scope.run((tx) => tx.select().from(pictures))).toHaveLength(1);
   });
 
@@ -686,8 +688,8 @@ describe("a text with a photo while a number must have signed up", () => {
     // The router was asked and said it would take the text. By the time the text was
     // handed over that was no longer so: its answer then is the one that counts.
     const { app, served } = strictApp();
-    const before = await counts(app.metis);
-    vi.spyOn(app.metis.router, "foresee").mockResolvedValue("take");
+    const before = await counts(app.tirwen);
+    vi.spyOn(app.tirwen.router, "foresee").mockResolvedValue("take");
     const payload = received(app, [{ type: "text", value: "look" }, mediaPart()]);
     expect(await (await deliver(app, payload)).json()).toEqual({ status: "turned_away" });
     expect(served.count).toBe(1);
@@ -695,12 +697,12 @@ describe("a text with a photo while a number must have signed up", () => {
     expect(app.raw.count("kept")).toBe(0);
     // Linq is not asked to delete its copy of a photo that was not taken.
     expect(app.fetched.filter((entry) => entry.method === "DELETE")).toEqual([]);
-    expect(await counts(app.metis)).toEqual(before);
+    expect(await counts(app.tirwen)).toEqual(before);
   });
 
   it("is asked nothing for a text with no attachment", async () => {
     const { app } = strictApp();
-    const asked = vi.spyOn(app.metis.router, "foresee");
+    const asked = vi.spyOn(app.tirwen.router, "foresee");
     const payload = received(app, [{ type: "text", value: "hello" }]);
     expect(await (await deliver(app, payload)).json()).toEqual({ status: "turned_away" });
     expect(asked).not.toHaveBeenCalled();
@@ -708,7 +710,7 @@ describe("a text with a photo while a number must have signed up", () => {
 
   it("says what the router would do without writing anything or using up a code", async () => {
     const { app } = strictApp();
-    const router = app.metis.router;
+    const router = app.tirwen.router;
     const from = newPhone();
     const text = (body: string, externalId = `foresee-${randomUUID()}`) => ({
       type: "message.received" as const,
@@ -718,8 +720,8 @@ describe("a text with a photo while a number must have signed up", () => {
       from,
       body,
     });
-    const before = await counts(app.metis);
-    const turnedAwayBefore = await systemRun(app.metis.db, (tx) => tx.$count(turnedAway));
+    const before = await counts(app.tirwen);
+    const turnedAwayBefore = await systemRun(app.tirwen.db, (tx) => tx.$count(turnedAway));
     expect(await router.foresee(text("hello there"))).toBe("turn_away");
     // A word with a code's shape that is no code.
     expect(await router.foresee(text("make-sure you see this"))).toBe("turn_away");
@@ -728,9 +730,9 @@ describe("a text with a photo while a number must have signed up", () => {
     // Asked twice: the code is still live, so asking used nothing up.
     expect(await router.foresee(withCode)).toBe("take");
     expect(await router.foresee(withCode)).toBe("take");
-    expect(await counts(app.metis)).toEqual(before);
-    expect(await systemRun(app.metis.db, (tx) => tx.$count(turnedAway))).toBe(turnedAwayBefore);
-    expect(await isCustomer(app.metis, from)).toBe(false);
+    expect(await counts(app.tirwen)).toEqual(before);
+    expect(await systemRun(app.tirwen.db, (tx) => tx.$count(turnedAway))).toBe(turnedAwayBefore);
+    expect(await isCustomer(app.tirwen, from)).toBe(false);
 
     // The text itself is then taken, and the code is used by it.
     expect((await router.ingestExternal(withCode)).status).toBe("accepted");
@@ -744,7 +746,7 @@ describe("a text with a photo while a number must have signed up", () => {
   it("would take any text while sign-up is not required", async () => {
     const app = linqApp(async () => new Response(await jpeg(), { status: 200 }));
     expect(
-      await app.metis.router.foresee({
+      await app.tirwen.router.foresee({
         type: "message.received",
         source: "linq",
         externalId: `foresee-${randomUUID()}`,
@@ -784,7 +786,7 @@ describe("an answer that is set aside while her photo is in view", () => {
     });
     const payload = received(app, [{ type: "text", value: "delete this one?" }, mediaPart()]);
     expect(await (await deliver(app, payload)).json()).toEqual({ status: "accepted" });
-    const scope = await scopeOf(app.metis, payload.data.sender_handle.handle);
+    const scope = await scopeOf(app.tirwen, payload.data.sender_handle.handle);
     const [row] = await scope.run((tx) => tx.select().from(pictures));
     const id = row?.id ?? "";
     // Nothing was deleted: the answer that asked for it was set aside whole.
@@ -810,8 +812,8 @@ describe("an answer that is set aside while her photo is in view", () => {
     expect(aside).toContain("delete_my_pictures");
     expect(aside).toContain("I will delete them.");
 
-    const kept = (await app.metis.blobs?.get("kept", id)) ?? new Uint8Array();
-    const stored = await everythingStored(app.metis, scope.customerId);
+    const kept = (await app.tirwen.blobs?.get("kept", id)) ?? new Uint8Array();
+    const stored = await everythingStored(app.tirwen, scope.customerId);
     const printed = JSON.stringify(logged);
     for (const piece of [
       ...ADDRESS_PIECES,
@@ -846,8 +848,8 @@ describe("an answer that is set aside while her photo is in view", () => {
     const first = received(app, [{ type: "text", value: "Hi" }]);
     const from = first.data.sender_handle.handle;
     expect(await (await deliver(app, first)).json()).toEqual({ status: "accepted" });
-    const scope = await scopeOf(app.metis, from);
-    await systemRun(app.metis.db, (tx) =>
+    const scope = await scopeOf(app.tirwen, from);
+    await systemRun(app.tirwen.db, (tx) =>
       setImprovementUse(tx, scope.customerId, false, app.clock.now()),
     );
     const before = (await scope.run((tx) => tx.select().from(runSteps))).length;
@@ -969,14 +971,14 @@ describe("who is shown a picture", () => {
     const h = harness(database, { queueMode: "manual", script: replyOnce("Got it.") });
     const phone = newPhone();
     await h.text(phone, "hi");
-    await h.metis.inlineQueue?.drain();
+    await h.tirwen.inlineQueue?.drain();
     // Her photo arrives and waits in a queue that is held up for 49 hours.
     const { ids } = await textWithPictures(h, phone, {
       body: "see this",
       pictures: [await jpeg(21, 21)],
     });
     h.clock.advanceMinutes(49 * 60);
-    await h.metis.inlineQueue?.drain();
+    await h.tirwen.inlineQueue?.drain();
     const [request] = requestOf(h, "see this");
     expect(request).not.toHaveProperty("pictures");
     expect(request?.messages.some((message) => "pictures" in message)).toBe(false);
@@ -1031,7 +1033,7 @@ describe("who is shown a picture", () => {
 
   it("keeps her picture and shows it to the model with her switch off, and writes no trace", async () => {
     const { h, phone, scope } = await start(database, {});
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       setImprovementUse(tx, scope.customerId, false, h.clock.now()),
     );
     const stepsBefore = (await scope.run((tx) => tx.select().from(runSteps))).length;
@@ -1070,8 +1072,8 @@ describe("keeping her pictures", () => {
     expect(stored).toHaveLength(1);
     expect(stored[0]?.media).toEqual([{ picture: ids[0] }, { picture: ids[1] }, { notKept: 1 }]);
     for (const id of ids) {
-      expect(await h.metis.blobs?.get("kept", id)).toBeDefined();
-      expect(await h.metis.blobs?.get("incoming", id)).toBeUndefined();
+      expect(await h.tirwen.blobs?.get("kept", id)).toBeDefined();
+      expect(await h.tirwen.blobs?.get("incoming", id)).toBeUndefined();
     }
   });
 
@@ -1079,7 +1081,7 @@ describe("keeping her pictures", () => {
     const { h, phone, scope } = await start(database, {});
     // Named by the event, and swept or deleted before the run claimed it.
     accepted(
-      await h.metis.router.ingestExternal({
+      await h.tirwen.router.ingestExternal({
         type: "message.received",
         source: "test",
         externalId: `lost-${randomUUID()}`,
@@ -1101,9 +1103,9 @@ describe("keeping her pictures", () => {
     const { ids } = await textWithPictures(first.h, first.phone, { pictures: [await jpeg()] });
     const second = await start(database, {});
     // A second event that names the first customer's picture id.
-    await second.h.metis.blobs?.put("incoming", ids[0] ?? "", await jpeg());
+    await second.h.tirwen.blobs?.put("incoming", ids[0] ?? "", await jpeg());
     accepted(
-      await second.h.metis.router.ingestExternal({
+      await second.h.tirwen.router.ingestExternal({
         type: "message.received",
         source: "test",
         externalId: `borrowed-${randomUUID()}`,
@@ -1132,7 +1134,7 @@ describe("keeping her pictures", () => {
     h.clock.advanceMinutes(7 * DAY_MINUTES - 5);
     await h.text(phone, "still there?");
     expect((await scope.run((tx) => tx.select().from(pictures)))[0]?.deletedAt).toBeNull();
-    expect(await h.metis.blobs?.get("kept", id)).toBeDefined();
+    expect(await h.tirwen.blobs?.get("kept", id)).toBeDefined();
     expect(
       whatTheModelKnows(requestOf(h, "still there?")[0] as ModelRequest).her_pictures,
     ).toHaveLength(1);
@@ -1141,7 +1143,7 @@ describe("keeping her pictures", () => {
     await h.text(phone, "and now?");
     const [row] = await scope.run((tx) => tx.select().from(pictures));
     expect(row?.deletedAt).toEqual(expect.any(Date));
-    expect(await h.metis.blobs?.get("kept", id)).toBeUndefined();
+    expect(await h.tirwen.blobs?.get("kept", id)).toBeUndefined();
     const [request] = requestOf(h, "and now?");
     expect(request).not.toHaveProperty("pictures");
     expect(whatTheModelKnows(request as ModelRequest).her_pictures).toEqual([]);
@@ -1149,40 +1151,40 @@ describe("keeping her pictures", () => {
       role: "user",
       content: `keep this\n${PICTURE_NOT_SHOWN_LINE}`,
     });
-    expect(await h.metis.pictures?.load(scope, [id])).toEqual(new Map());
+    expect(await h.tirwen.pictures?.load(scope, [id])).toEqual(new Map());
   });
 
   it("does not hand over a picture past its time even before its row is marked", async () => {
     const { h, phone, scope } = await start(database, {});
     const { ids } = await textWithPictures(h, phone, { pictures: [await jpeg()] });
-    expect((await h.metis.pictures?.load(scope, ids))?.size).toBe(1);
+    expect((await h.tirwen.pictures?.load(scope, ids))?.size).toBe(1);
     h.clock.advanceMinutes(7 * DAY_MINUTES + 1);
-    expect(await h.metis.pictures?.load(scope, ids)).toEqual(new Map());
+    expect(await h.tirwen.pictures?.load(scope, ids)).toEqual(new Map());
     // Another customer cannot load it at any time.
     const other = await start(database, {});
     h.clock.advanceMinutes(-8 * DAY_MINUTES);
-    expect(await other.h.metis.pictures?.load(other.scope, ids)).toEqual(new Map());
+    expect(await other.h.tirwen.pictures?.load(other.scope, ids)).toEqual(new Map());
   });
 
   it("sweeps an incoming picture no run claimed within the hour, and a kept one a day past its time", async () => {
     const { h, phone } = await start(database, {});
     const orphan = randomUUID();
-    await h.metis.blobs?.put("incoming", orphan, await jpeg());
+    await h.tirwen.blobs?.put("incoming", orphan, await jpeg());
     // A kept blob with no row, as a claim cut short between its two steps would leave.
     const rowless = randomUUID();
-    await h.metis.blobs?.put("kept", rowless, await jpeg());
+    await h.tirwen.blobs?.put("kept", rowless, await jpeg());
     const { ids } = await textWithPictures(h, phone, { pictures: [await jpeg()] });
     h.clock.advanceMinutes(59);
-    expect((await h.metis.housekeeping()).pictures).toMatchObject({ incoming: 0, kept: 0 });
+    expect((await h.tirwen.housekeeping()).pictures).toMatchObject({ incoming: 0, kept: 0 });
     h.clock.advanceMinutes(2);
-    expect((await h.metis.housekeeping()).pictures).toMatchObject({ incoming: 1, kept: 0 });
-    expect(await h.metis.blobs?.get("incoming", orphan)).toBeUndefined();
-    expect(await h.metis.blobs?.get("kept", ids[0] ?? "")).toBeDefined();
+    expect((await h.tirwen.housekeeping()).pictures).toMatchObject({ incoming: 1, kept: 0 });
+    expect(await h.tirwen.blobs?.get("incoming", orphan)).toBeUndefined();
+    expect(await h.tirwen.blobs?.get("kept", ids[0] ?? "")).toBeDefined();
     // The one with a row goes by its row. The one with none goes by age, a day late.
     h.clock.advanceMinutes(8 * DAY_MINUTES);
-    expect((await h.metis.housekeeping()).pictures).toMatchObject({ incoming: 0, kept: 1 });
-    expect(await h.metis.blobs?.get("kept", rowless)).toBeUndefined();
-    expect(await h.metis.blobs?.get("kept", ids[0] ?? "")).toBeUndefined();
+    expect((await h.tirwen.housekeeping()).pictures).toMatchObject({ incoming: 0, kept: 1 });
+    expect(await h.tirwen.blobs?.get("kept", rowless)).toBeUndefined();
+    expect(await h.tirwen.blobs?.get("kept", ids[0] ?? "")).toBeUndefined();
   });
 
   it("deletes a picture whose time is up in the housekeeping pass when she never texts again", async () => {
@@ -1199,25 +1201,25 @@ describe("keeping her pictures", () => {
     const rows = () => scope.run((tx) => tx.select().from(pictures));
 
     h.clock.advanceMinutes(7 * DAY_MINUTES - 5);
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     expect((await rows()).every((row) => row.deletedAt === null)).toBe(true);
-    expect(await h.metis.blobs?.get("kept", hers)).toBeDefined();
+    expect(await h.tirwen.blobs?.get("kept", hers)).toBeDefined();
     expect(h.messaging.forgotten).toEqual([]);
 
     // She never texts again. The pass does what a run of hers would have.
     h.clock.advanceMinutes(6);
-    const swept = (await h.metis.housekeeping()).pictures;
+    const swept = (await h.tirwen.housekeeping()).pictures;
     // Other tests' customers in this database may be due as well.
     expect(swept.expired).toBeGreaterThanOrEqual(1);
     expect(swept).toMatchObject({ incoming: 0, kept: 0 });
-    expect(await h.metis.blobs?.get("kept", hers)).toBeUndefined();
+    expect(await h.tirwen.blobs?.get("kept", hers)).toBeUndefined();
     const after = await rows();
     expect(after).toHaveLength(1);
     expect(after[0]?.deletedAt).toEqual(h.clock.now());
     expect(h.messaging.forgotten).toEqual(["att-1", "att-2"]);
 
     // Nothing of hers is left for the next pass.
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     expect(h.messaging.forgotten).toEqual(["att-1", "att-2"]);
   });
 
@@ -1226,7 +1228,7 @@ describe("keeping her pictures", () => {
     await textWithPictures(h, phone, { pictures: [await jpeg()] });
     const second = await start(database, {});
     await textWithPictures(second.h, second.phone, { pictures: [await jpeg()] });
-    const keeper = h.metis.pictures;
+    const keeper = h.tirwen.pictures;
     if (!keeper) {
       throw new Error("the harness keeps no pictures");
     }
@@ -1238,7 +1240,7 @@ describe("keeping her pictures", () => {
       }
       return expire(its);
     });
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     expect(logged).toContain(
       "pictures: one customer's pictures past their time could not be deleted",
     );
@@ -1270,9 +1272,9 @@ describe("deleting her pictures", () => {
     expect(rows).toHaveLength(2);
     expect(rows.every((row) => row.deletedAt !== null)).toBe(true);
     for (const id of sent.ids) {
-      expect(await h.metis.blobs?.get("kept", id)).toBeUndefined();
+      expect(await h.tirwen.blobs?.get("kept", id)).toBeUndefined();
     }
-    expect(await h.metis.pictures?.load(scope, sent.ids)).toEqual(new Map());
+    expect(await h.tirwen.pictures?.load(scope, sent.ids)).toEqual(new Map());
     expect(lastOutputs(h)[0]).toMatchObject({ ok: true, status: "deleted_and_she_was_told" });
     // The run that deleted them had been shown them. The next run is shown none.
     await h.text(phone, "thanks");
@@ -1339,7 +1341,7 @@ describe("deleting her pictures", () => {
         .set({ providerRefs: ["att-1", "att-2"] })
         .where(eq(pictures.id, id)),
     );
-    const blobs = h.metis.blobs;
+    const blobs = h.tirwen.blobs;
     if (!blobs) {
       throw new Error("the harness keeps no pictures");
     }
@@ -1376,16 +1378,16 @@ describe("deleting her pictures", () => {
   it("leaves the row unmarked when the bytes could not be deleted", async () => {
     const { h, phone, scope } = await start(database, {});
     await textWithPictures(h, phone, { pictures: [await jpeg()] });
-    const blobs = h.metis.blobs;
+    const blobs = h.tirwen.blobs;
     if (!blobs) {
       throw new Error("the harness keeps no pictures");
     }
     vi.spyOn(blobs, "delete").mockRejectedValue(new Error("the store is down"));
-    await expect(h.metis.pictures?.deleteAll(scope)).rejects.toThrow("the store is down");
+    await expect(h.tirwen.pictures?.deleteAll(scope)).rejects.toThrow("the store is down");
     expect((await scope.run((tx) => tx.select().from(pictures)))[0]?.deletedAt).toBeNull();
     // Running out is the same step, and it does not stop her run.
     h.clock.advanceMinutes(8 * DAY_MINUTES);
-    await expect(h.metis.pictures?.expire(scope)).resolves.toBe(0);
+    await expect(h.tirwen.pictures?.expire(scope)).resolves.toBe(0);
     expect((await scope.run((tx) => tx.select().from(pictures)))[0]?.deletedAt).toBeNull();
   });
 });

@@ -1,5 +1,5 @@
 // The QR code on the page that follows sign-up. Someone who signed up on a laptop scans
-// it with her phone's camera, and her messages app opens with the text to Metis ready.
+// it with her phone's camera, and her messages app opens with the text to Tirwen ready.
 // The modules come from the `qr` package. The drawing is done here, as an inline <svg>
 // of plain shapes, because the pages' Content-Security-Policy allows no image address,
 // no data address and no script.
@@ -59,5 +59,5 @@ export function qrSvg(content: string): string {
       x += run;
     }
   });
-  return `<svg class="qr" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${side} ${side}" width="${SIDE_PX}" height="${SIDE_PX}" role="img" aria-label="QR code that opens a text to Metis on your phone" shape-rendering="crispEdges"><rect width="${side}" height="${side}" fill="#fff"/><path fill="#000" d="${path}"/></svg>`;
+  return `<svg class="qr" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${side} ${side}" width="${SIDE_PX}" height="${SIDE_PX}" role="img" aria-label="QR code that opens a text to Tirwen on your phone" shape-rendering="crispEdges"><rect width="${side}" height="${side}" fill="#fff"/><path fill="#000" d="${path}"/></svg>`;
 }

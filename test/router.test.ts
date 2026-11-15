@@ -25,7 +25,7 @@ afterAll(async () => {
 });
 
 async function storedEvent(h: ReturnType<typeof harness>, eventId: string) {
-  const [row] = await systemRun(h.metis.db, (tx) =>
+  const [row] = await systemRun(h.tirwen.db, (tx) =>
     tx.select().from(events).where(eq(events.id, eventId)),
   );
   return row;
@@ -75,7 +75,7 @@ describe("event router", () => {
     await h.text(phone, "hi");
     await h.addNamedSalon(await h.scopeFor(phone));
     const text = await h.text(phone, "book me a cut");
-    const report = await h.metis.router.ingestExternal({
+    const report = await h.tirwen.router.ingestExternal({
       type: "call.ended",
       source: "test",
       externalId: "ended-1",
@@ -91,7 +91,7 @@ describe("event router", () => {
 
   it("does not let a webhook deliver a timer or an approval", async () => {
     const h = harness(database);
-    const forged = await h.metis.router.ingestExternal({
+    const forged = await h.tirwen.router.ingestExternal({
       type: "approval.granted",
       source: "approval",
       externalId: "forged",
@@ -109,7 +109,7 @@ describe("event router", () => {
 
   it("drops a call report for a call it never placed", async () => {
     const h = harness(database);
-    const result = await h.metis.router.ingestExternal({
+    const result = await h.tirwen.router.ingestExternal({
       type: "call.ended",
       source: "test",
       externalId: "ended-unknown",
@@ -124,7 +124,7 @@ describe("event router", () => {
     const phone = newPhone();
     const result = await h.text(
       phone,
-      "my card is 4111 1111 1111 1111 and here https://metis.test/a/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA call me on 555 010 0199",
+      "my card is 4111 1111 1111 1111 and here https://tirwen.test/a/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA call me on 555 010 0199",
     );
     if (result.status !== "accepted") {
       throw new Error("expected the text to be accepted");
@@ -132,7 +132,7 @@ describe("event router", () => {
     const scope = await h.scopeFor(phone);
     const [kept] = await scope.run((tx) => tx.select().from(messages).orderBy(messages.seq));
     expect(kept?.body).toBe(
-      "my card is [card number removed] and here https://metis.test/a/[link removed] call me on 555 010 0199",
+      "my card is [card number removed] and here https://tirwen.test/a/[link removed] call me on 555 010 0199",
     );
     const everywhere =
       JSON.stringify(await storedEvent(h, result.eventId)) + everythingTheModelSaw(h.model);
@@ -144,10 +144,10 @@ describe("event router", () => {
     const h = harness(database, { queueMode: "manual" });
     await h.text(newPhone(), "hi");
     // Pretend the process died after storing the event and before running it.
-    h.metis.inlineQueue?.pending.splice(0);
-    expect(await h.metis.router.requeueStale(5)).toBe(0);
+    h.tirwen.inlineQueue?.pending.splice(0);
+    expect(await h.tirwen.router.requeueStale(5)).toBe(0);
     h.clock.advanceMinutes(6);
-    expect(await h.metis.router.requeueStale(5)).toBeGreaterThanOrEqual(1);
+    expect(await h.tirwen.router.requeueStale(5)).toBeGreaterThanOrEqual(1);
   });
 
   it("queues again an event whose run died part-way", async () => {
@@ -157,22 +157,22 @@ describe("event router", () => {
     if (result.status !== "accepted") {
       throw new Error("expected the text to be accepted");
     }
-    h.metis.inlineQueue?.pending.splice(0);
+    h.tirwen.inlineQueue?.pending.splice(0);
     // Pretend a run claimed the event and the process then died.
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx
         .update(events)
         .set({ status: "processing", claimedAt: h.clock.now(), attempts: 1 })
         .where(eq(events.id, result.eventId)),
     );
     h.clock.advanceMinutes(5);
-    await h.metis.router.requeueStale(5);
-    expect(h.metis.inlineQueue?.pending.map((job) => job.eventId)).not.toContain(result.eventId);
+    await h.tirwen.router.requeueStale(5);
+    expect(h.tirwen.inlineQueue?.pending.map((job) => job.eventId)).not.toContain(result.eventId);
 
     h.clock.advanceMinutes(6);
-    await h.metis.router.requeueStale(5);
-    expect(h.metis.inlineQueue?.pending.map((job) => job.eventId)).toContain(result.eventId);
-    await h.metis.inlineQueue?.drain();
+    await h.tirwen.router.requeueStale(5);
+    expect(h.tirwen.inlineQueue?.pending.map((job) => job.eventId)).toContain(result.eventId);
+    await h.tirwen.inlineQueue?.drain();
     expect(await h.eventStatus(result.eventId)).toBe("done");
     // The sweep works across customers, so look only at what went to her.
     expect(h.messaging.bodies(phone)).toEqual(["hello"]);
@@ -185,17 +185,17 @@ describe("event router", () => {
     if (result.status !== "accepted") {
       throw new Error("expected the text to be accepted");
     }
-    h.metis.inlineQueue?.pending.splice(0);
+    h.tirwen.inlineQueue?.pending.splice(0);
     // Pretend three runs each claimed the event, and the process died every time.
-    await systemRun(h.metis.db, (tx) =>
+    await systemRun(h.tirwen.db, (tx) =>
       tx
         .update(events)
         .set({ status: "processing", claimedAt: h.clock.now(), attempts: 3 })
         .where(eq(events.id, result.eventId)),
     );
     h.clock.advanceMinutes(11);
-    await h.metis.router.requeueStale(5);
-    await h.metis.inlineQueue?.drain();
+    await h.tirwen.router.requeueStale(5);
+    await h.tirwen.inlineQueue?.drain();
     expect(await h.eventStatus(result.eventId)).toBe("dropped");
     expect(h.messaging.bodies(phone)).toEqual([
       "Sorry, I hit a problem with your last message. Could you send it again?",
@@ -206,7 +206,7 @@ describe("event router", () => {
     const h = harness(database, { script: replyOnce("Got it.") });
     const phone = newPhone();
     const send = (source: string, body: string) =>
-      h.metis.router.ingestExternal({
+      h.tirwen.router.ingestExternal({
         type: "message.received",
         source,
         externalId: "1",

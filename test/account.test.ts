@@ -50,7 +50,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const COOKIE = "__Host-metis_session";
+const COOKIE = "__Host-tirwen_session";
 
 function form(fields: Record<string, string>, headers: Record<string, string> = {}): RequestInit {
   return {
@@ -80,8 +80,8 @@ async function withCustomer(): Promise<{ h: Harness; phone: string; customerId: 
 
 /** Asks for a link through the form and waits for the work behind the answer. */
 async function askForLink(h: Harness, typed: string): Promise<Response> {
-  const response = await h.metis.http.request("/signin", form({ phone: typed }));
-  await h.metis.account.settled();
+  const response = await h.tirwen.http.request("/signin", form({ phone: typed }));
+  await h.tirwen.account.settled();
   return response;
 }
 
@@ -89,7 +89,9 @@ async function askForLink(h: Harness, typed: string): Promise<Response> {
 function linkTokens(h: Harness, phone: string): string[] {
   return h.messaging
     .bodies(phone)
-    .flatMap((body) => [...body.matchAll(/https:\/\/metis\.test\/sign-in-link\/([A-Za-z0-9_-]+)/g)])
+    .flatMap((body) => [
+      ...body.matchAll(/https:\/\/tirwen\.test\/sign-in-link\/([A-Za-z0-9_-]+)/g),
+    ])
     .map((match) => String(match[1]));
 }
 
@@ -97,7 +99,7 @@ function linkTokens(h: Harness, phone: string): string[] {
 async function signIn(h: Harness, phone: string): Promise<string> {
   await askForLink(h, phone);
   const token = linkTokens(h, phone).at(-1);
-  const tapped = await h.metis.http.request(`/sign-in-link/${token}`, { method: "POST" });
+  const tapped = await h.tirwen.http.request(`/sign-in-link/${token}`, { method: "POST" });
   expect(tapped.status).toBe(303);
   const set = tapped.headers.get("set-cookie") ?? "";
   const value = new RegExp(`${COOKIE}=([^;]+)`).exec(set)?.[1];
@@ -106,7 +108,7 @@ async function signIn(h: Harness, phone: string): Promise<string> {
 }
 
 async function accountHtml(h: Harness, cookie: string): Promise<string> {
-  const response = await h.metis.http.request("/account", { headers: { cookie } });
+  const response = await h.tirwen.http.request("/account", { headers: { cookie } });
   expect(response.status).toBe(200);
   return response.text();
 }
@@ -120,7 +122,7 @@ function formTokenIn(html: string): string {
 }
 
 async function switchIsOn(h: Harness, customerId: string): Promise<boolean> {
-  const [row] = await systemRun(h.metis.db, (tx) =>
+  const [row] = await systemRun(h.tirwen.db, (tx) =>
     tx
       .select({ offAt: customers.improvementOffAt })
       .from(customers)
@@ -131,7 +133,7 @@ async function switchIsOn(h: Harness, customerId: string): Promise<boolean> {
 
 /** Every stored place the contract names, as one string, for "is nowhere in it" checks. */
 async function storedText(h: Harness): Promise<string> {
-  const rows = await systemRun(h.metis.db, (tx) =>
+  const rows = await systemRun(h.tirwen.db, (tx) =>
     tx.execute(sql`
       select (select coalesce(json_agg(m), '[]')::text from messages m)
           || (select coalesce(json_agg(s), '[]')::text from run_steps s)
@@ -247,7 +249,7 @@ describe("the pages' headers (rules 11 and 12)", () => {
   it("sends the fixed headers on every page, and no-store on all but the start page", async () => {
     const h = harness(database);
     for (const path of ["/", "/signup", "/signin", `/sign-in-link/${"x".repeat(43)}`, "/account"]) {
-      const response = await h.metis.http.request(path);
+      const response = await h.tirwen.http.request(path);
       expect(response.headers.get("content-security-policy"), path).toBe(PAGE_CSP);
       expect(response.headers.get("x-content-type-options"), path).toBe("nosniff");
       expect(response.headers.get("referrer-policy"), path).toBe("no-referrer");
@@ -257,7 +259,7 @@ describe("the pages' headers (rules 11 and 12)", () => {
       "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
     );
     // Other routes are left as they were.
-    expect((await h.metis.http.request("/health")).headers.get("content-security-policy")).toBe(
+    expect((await h.tirwen.http.request("/health")).headers.get("content-security-policy")).toBe(
       null,
     );
   });
@@ -266,10 +268,10 @@ describe("the pages' headers (rules 11 and 12)", () => {
     const h = harness(database);
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const token = "t".repeat(43);
-    vi.spyOn(h.metis.account, "linkIsLive").mockRejectedValue(
+    vi.spyOn(h.tirwen.account, "linkIsLive").mockRejectedValue(
       new Error(`could not look up /sign-in-link/${token} for +15551000001`),
     );
-    const response = await h.metis.http.request(`/sign-in-link/${token}`);
+    const response = await h.tirwen.http.request(`/sign-in-link/${token}`);
     expect(response.status).toBe(500);
     expect(response.headers.get("content-security-policy")).toBe(PAGE_CSP);
     expect(response.headers.get("x-content-type-options")).toBe("nosniff");
@@ -283,7 +285,7 @@ describe("the pages' headers (rules 11 and 12)", () => {
   it("has no script and no outside file on any page", async () => {
     const h = harness(database);
     for (const path of ["/", "/signup", "/signin"]) {
-      const html = await (await h.metis.http.request(path)).text();
+      const html = await (await h.tirwen.http.request(path)).text();
       expect(html, path).not.toMatch(/<script|<link|<img|src=|@import|url\(/i);
       expect(html, path).toContain("#faf9f5");
     }
@@ -310,18 +312,18 @@ describe("the pages' headers (rules 11 and 12)", () => {
 describe("signing up (rules 13, 14, 16 and 18)", () => {
   it("asks for a name and nothing else, and answers with the code and the text", async () => {
     const h = harness(database);
-    const formPage = await (await h.metis.http.request("/signup")).text();
+    const formPage = await (await h.tirwen.http.request("/signup")).text();
     expect(formPage.match(/<input /g)).toHaveLength(1);
     expect(formPage).toContain('name="name"');
 
-    const response = await h.metis.http.request("/signup", form({ name: "  Maya   Lin " }));
+    const response = await h.tirwen.http.request("/signup", form({ name: "  Maya   Lin " }));
     expect(response.status).toBe(200);
     // Rule 16: signing up signs no browser in.
     expect(response.headers.get("set-cookie")).toBe(null);
     const html = await response.text();
     const code = new RegExp(`My sign-up code is (${SIGNUP_CODE_SHAPE.source})`).exec(html)?.[1];
     expect(code).toMatch(/^[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}$/);
-    expect(html).toContain(`Hi Metis! My sign-up code is ${code}`);
+    expect(html).toContain(`Hi Tirwen! My sign-up code is ${code}`);
     expect(html).toContain("Nice to meet you, Maya Lin.");
     // The harness has no texting line, and the page says so instead of showing a number.
     expect(html).toContain("Texting is not connected on this server");
@@ -329,7 +331,7 @@ describe("signing up (rules 13, 14, 16 and 18)", () => {
     // With no number to text there is nothing for a QR code to hold, so none is drawn.
     expect(html).not.toMatch(/<svg|SMSTO/i);
 
-    const rows = await systemRun(h.metis.db, (tx) =>
+    const rows = await systemRun(h.tirwen.db, (tx) =>
       tx.select().from(signups).where(eq(signups.name, "Maya Lin")),
     );
     const row = rows.at(-1);
@@ -351,17 +353,17 @@ describe("signing up (rules 13, 14, 16 and 18)", () => {
     const h = harness(database);
     const app = new Hono();
     registerAccount(app, {
-      account: h.metis.account,
-      baseUrl: "https://metis.test",
+      account: h.tirwen.account,
+      baseUrl: "https://tirwen.test",
       lineNumber: "+15550100000",
     });
     const iphone = await (await app.request("/signup", form({ name: "Maya" }))).text();
     const code = new RegExp(SIGNUP_CODE_SHAPE.source).exec(iphone)?.[0];
     expect(iphone).toContain(
-      `href="sms:+15550100000&amp;body=Hi%20Metis!%20My%20sign-up%20code%20is%20${code}"`,
+      `href="sms:+15550100000&amp;body=Hi%20Tirwen!%20My%20sign-up%20code%20is%20${code}"`,
     );
     expect(iphone).toContain("+15550100000</span>");
-    expect(iphone).toContain(`Hi Metis! My sign-up code is ${code}</span>`);
+    expect(iphone).toContain(`Hi Tirwen! My sign-up code is ${code}</span>`);
 
     const android = await (
       await app.request(
@@ -369,22 +371,22 @@ describe("signing up (rules 13, 14, 16 and 18)", () => {
         form({ name: "Maya" }, { "user-agent": "Mozilla/5.0 (Linux; Android 16; Pixel 10)" }),
       )
     ).text();
-    expect(android).toMatch(/href="sms:\+15550100000\?body=Hi%20Metis!%20My%20sign-up%20code/);
+    expect(android).toMatch(/href="sms:\+15550100000\?body=Hi%20Tirwen!%20My%20sign-up%20code/);
   });
 
   it("draws a QR code that reads back as the number and the prepared text, and nothing else", async () => {
     const h = harness(database);
     const app = new Hono();
     registerAccount(app, {
-      account: h.metis.account,
-      baseUrl: "https://metis.test",
+      account: h.tirwen.account,
+      baseUrl: "https://tirwen.test",
       lineNumber: "+15550100000",
     });
     const response = await app.request("/signup", form({ name: "Maya" }));
     const html = await response.text();
     const code = new RegExp(SIGNUP_CODE_SHAPE.source).exec(html)?.[0];
     expect(code).toBeDefined();
-    expect(readQr(html)).toBe(`SMSTO:+15550100000:Hi Metis! My sign-up code is ${code}`);
+    expect(readQr(html)).toBe(`SMSTO:+15550100000:Hi Tirwen! My sign-up code is ${code}`);
 
     // Drawn in the page itself: the headers allow no image, no data address and no script.
     expect(html).not.toMatch(/<img|<script|<canvas|<object|<embed|<iframe|data:|src=|url\(/i);
@@ -402,7 +404,7 @@ describe("signing up (rules 13, 14, 16 and 18)", () => {
     expect(svg).toContain('fill="#fff"');
     expect(svg).toContain('fill="#000"');
     expect(svg).toContain('role="img"');
-    expect(svg).toContain('aria-label="QR code that opens a text to Metis on your phone"');
+    expect(svg).toContain('aria-label="QR code that opens a text to Tirwen on your phone"');
     expect(svg).not.toContain(String(code));
     expect(svg).not.toContain("+15550100000");
     const side = Number(/viewBox="0 0 (\d+)/.exec(svg)?.[1]);
@@ -422,8 +424,8 @@ describe("signing up (rules 13, 14, 16 and 18)", () => {
     const h = harness(database);
     const app = new Hono();
     registerAccount(app, {
-      account: h.metis.account,
-      baseUrl: "https://metis.test",
+      account: h.tirwen.account,
+      baseUrl: "https://tirwen.test",
       lineNumber: "+15550100000",
     });
     const order = async (agent: string) => {
@@ -449,7 +451,7 @@ describe("signing up (rules 13, 14, 16 and 18)", () => {
   });
 
   it("draws the same code for the same words, and a longer text still reads back", () => {
-    const content = signUpQrContent("+15550100000", "Hi Metis! My sign-up code is K7QM-2XHD");
+    const content = signUpQrContent("+15550100000", "Hi Tirwen! My sign-up code is K7QM-2XHD");
     expect(qrSvg(content)).toBe(qrSvg(content));
     const accented = String.fromCharCode(233);
     const long = signUpQrContent("+15550100000", `caf${accented} & <b>"x"</b>: ${"z".repeat(200)}`);
@@ -458,14 +460,14 @@ describe("signing up (rules 13, 14, 16 and 18)", () => {
 
   it("cleans the name, cuts it, and keeps markup out of the page", async () => {
     const h = harness(database);
-    const response = await h.metis.http.request(
+    const response = await h.tirwen.http.request(
       "/signup",
       form({ name: `<script>alert("x")</script> Maya {{secret:signin_link}} ${"z".repeat(80)}` }),
     );
     const html = await response.text();
     expect(html).not.toContain("<script>");
     expect(html).not.toContain("{{");
-    const [row] = await systemRun(h.metis.db, (tx) =>
+    const [row] = await systemRun(h.tirwen.db, (tx) =>
       tx
         .select({ name: signups.name })
         .from(signups)
@@ -477,24 +479,24 @@ describe("signing up (rules 13, 14, 16 and 18)", () => {
 
   it("asks again when the name has nothing usable in it, and stores nothing", async () => {
     const h = harness(database);
-    const before = await systemRun(h.metis.db, (tx) => tx.$count(signups));
+    const before = await systemRun(h.tirwen.db, (tx) => tx.$count(signups));
     for (const fields of [{ name: "   " }, { name: "{}<>" }, { other: "x" }]) {
-      const response = await h.metis.http.request("/signup", form(fields as never));
+      const response = await h.tirwen.http.request("/signup", form(fields as never));
       expect(response.status).toBe(400);
       expect(await response.text()).toContain('name="name"');
     }
-    expect(await systemRun(h.metis.db, (tx) => tx.$count(signups))).toBe(before);
+    expect(await systemRun(h.tirwen.db, (tx) => tx.$count(signups))).toBe(before);
   });
 
   it("keeps the address of a sign-up only as a hash that needs the vault key to make", async () => {
     const h = harness(database);
     const address = "203.0.113.77";
-    expect((await h.metis.account.signUp("Maya", address)).ok).toBe(true);
-    const rows = await systemRun(h.metis.db, (tx) =>
+    expect((await h.tirwen.account.signUp("Maya", address)).ok).toBe(true);
+    const rows = await systemRun(h.tirwen.db, (tx) =>
       tx.select({ addressHash: signups.addressHash }).from(signups),
     );
     const kept = rows.map((row) => row.addressHash);
-    expect(kept).toContain(h.metis.vault.keyedHash("metis sign-up address", address));
+    expect(kept).toContain(h.tirwen.vault.keyedHash("metis sign-up address", address));
     // Trying every address against a plain hash finds nothing, and neither does a hash
     // keyed with the vault key itself or made under another key.
     for (const guess of [
@@ -504,8 +506,8 @@ describe("signing up (rules 13, 14, 16 and 18)", () => {
     ]) {
       expect(kept).not.toContain(guess);
     }
-    expect(h.metis.vault.keyedHash("another purpose", address)).not.toBe(
-      h.metis.vault.keyedHash("metis sign-up address", address),
+    expect(h.tirwen.vault.keyedHash("another purpose", address)).not.toBe(
+      h.tirwen.vault.keyedHash("metis sign-up address", address),
     );
     expect(JSON.stringify(rows)).not.toContain(address);
   });
@@ -514,8 +516,8 @@ describe("signing up (rules 13, 14, 16 and 18)", () => {
     const h = harness(database);
     const app = new Hono();
     registerAccount(app, {
-      account: h.metis.account,
-      baseUrl: "https://metis.test",
+      account: h.tirwen.account,
+      baseUrl: "https://tirwen.test",
       clientAddressHeader: "x-forwarded-for",
     });
     // The last address in the header is the one the nearest proxy wrote.
@@ -530,7 +532,7 @@ describe("signing up (rules 13, 14, 16 and 18)", () => {
     // A day later the address may sign up again, and the old sign-ups have been swept.
     h.clock.advanceMinutes(24 * 60 + 1);
     expect((await app.request("/signup", from("203.0.113.7"))).status).toBe(200);
-    const stale = await systemRun(h.metis.db, (tx) =>
+    const stale = await systemRun(h.tirwen.db, (tx) =>
       tx.$count(signups, sql`${signups.expiresAt} < ${h.clock.now()}`),
     );
     expect(stale).toBe(0);
@@ -541,15 +543,15 @@ describe("signing up (rules 13, 14, 16 and 18)", () => {
     const own = await freshDatabase();
     try {
       const h = harness(own);
-      await systemRun(h.metis.db, (tx) =>
+      await systemRun(h.tirwen.db, (tx) =>
         tx.execute(sql`
           insert into signups (code_hash, name, expires_at, created_at)
           select 'filler-' || n, 'Filler', ${h.clock.now()}::timestamptz + interval '1 day', ${h.clock.now()}::timestamptz
           from generate_series(1, ${SIGNUPS_IN_ALL - 1}) n
         `),
       );
-      expect((await h.metis.http.request("/signup", form({ name: "Maya" }))).status).toBe(200);
-      expect((await h.metis.http.request("/signup", form({ name: "Maya" }))).status).toBe(429);
+      expect((await h.tirwen.http.request("/signup", form({ name: "Maya" }))).status).toBe(200);
+      expect((await h.tirwen.http.request("/signup", form({ name: "Maya" }))).status).toBe(429);
     } finally {
       await own.close();
     }
@@ -558,7 +560,7 @@ describe("signing up (rules 13, 14, 16 and 18)", () => {
 
 describe("the function left for the texting side (rule 15's lookup)", () => {
   async function signUpCode(h: Harness, name: string): Promise<string> {
-    const html = await (await h.metis.http.request("/signup", form({ name }))).text();
+    const html = await (await h.tirwen.http.request("/signup", form({ name }))).text();
     return String(new RegExp(SIGNUP_CODE_SHAPE.source).exec(html)?.[0]);
   }
 
@@ -567,11 +569,11 @@ describe("the function left for the texting side (rule 15's lookup)", () => {
     const code = await signUpCode(h, "Maya");
     const now = h.clock.now();
     // Letters may arrive in either case, with space around them.
-    const first = await systemRun(h.metis.db, (tx) =>
+    const first = await systemRun(h.tirwen.db, (tx) =>
       claimSignUp(tx, ` ${code.toLowerCase()} `, now),
     );
     expect(first).toEqual({ name: "Maya" });
-    expect(await systemRun(h.metis.db, (tx) => claimSignUp(tx, code, now))).toBeUndefined();
+    expect(await systemRun(h.tirwen.db, (tx) => claimSignUp(tx, code, now))).toBeUndefined();
   });
 
   it("gives nothing for a wrong, stale or misshapen code, and changes nothing", async () => {
@@ -579,7 +581,7 @@ describe("the function left for the texting side (rule 15's lookup)", () => {
     const code = await signUpCode(h, "Maya");
     const now = h.clock.now();
     const claim = (written: string, at = now) =>
-      systemRun(h.metis.db, (tx) => claimSignUp(tx, written, at));
+      systemRun(h.tirwen.db, (tx) => claimSignUp(tx, written, at));
     const other = code.startsWith("A") ? `B${code.slice(1)}` : `A${code.slice(1)}`;
     for (const written of [other, code.replace("-", ""), `${code}X`, `code ${code}`, ""]) {
       expect(await claim(written), written).toBeUndefined();
@@ -593,12 +595,12 @@ describe("the function left for the texting side (rule 15's lookup)", () => {
     const code = await signUpCode(h, "Maya");
     const now = h.clock.now();
     await expect(
-      systemRun(h.metis.db, async (tx) => {
+      systemRun(h.tirwen.db, async (tx) => {
         expect(await claimSignUp(tx, code, now)).toEqual({ name: "Maya" });
         throw new Error("the rest of the step failed");
       }),
     ).rejects.toThrow("the rest of the step failed");
-    expect(await systemRun(h.metis.db, (tx) => claimSignUp(tx, code, now))).toEqual({
+    expect(await systemRun(h.tirwen.db, (tx) => claimSignUp(tx, code, now))).toEqual({
       name: "Maya",
     });
   });
@@ -614,10 +616,10 @@ describe("asking for a sign-in link (rules 1, 2, 3 and 5)", () => {
     const [token] = linkTokens(h, phone);
     expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(texts.at(-1)).toBe(
-      `Your Metis sign-in link: https://metis.test/sign-in-link/${token} It works once and expires in 10 minutes. If you did not ask for it, ignore this text.`,
+      `Your Tirwen sign-in link: https://tirwen.test/sign-in-link/${token} It works once and expires in 10 minutes. If you did not ask for it, ignore this text.`,
     );
 
-    const recorded = await systemRun(h.metis.db, (tx) =>
+    const recorded = await systemRun(h.tirwen.db, (tx) =>
       tx
         .select()
         .from(actions)
@@ -632,7 +634,7 @@ describe("asking for a sign-in link (rules 1, 2, 3 and 5)", () => {
     // It went out with the key it was recorded with.
     expect(h.messaging.sent.at(-1)?.idempotencyKey).toBe(recorded[0]?.idempotencyKey);
 
-    const links = await systemRun(h.metis.db, (tx) =>
+    const links = await systemRun(h.tirwen.db, (tx) =>
       tx.select().from(signinLinks).where(eq(signinLinks.customerId, customerId)),
     );
     expect(links).toHaveLength(1);
@@ -640,7 +642,7 @@ describe("asking for a sign-in link (rules 1, 2, 3 and 5)", () => {
     expect(links[0] && links[0].expiresAt.getTime() - links[0].createdAt.getTime()).toBe(600_000);
 
     // Her thread shows that a link was sent, with the placeholder where the link went.
-    const [kept] = await systemRun(h.metis.db, (tx) =>
+    const [kept] = await systemRun(h.tirwen.db, (tx) =>
       tx
         .select({ body: messages.body, direction: messages.direction })
         .from(messages)
@@ -656,14 +658,14 @@ describe("asking for a sign-in link (rules 1, 2, 3 and 5)", () => {
     expect(everythingTheModelSaw(h.model)).not.toContain(String(token));
     const stored = await storedText(h);
     expect(stored).not.toContain(String(token));
-    expect(stored).not.toContain("metis.test/sign-in-link/");
+    expect(stored).not.toContain("tirwen.test/sign-in-link/");
   });
 
   it("removes a sign-in link she pastes into the chat before it is stored", async () => {
     const { h, phone } = await withCustomer();
     await askForLink(h, phone);
     const [token] = linkTokens(h, phone);
-    await h.text(phone, `is this safe? https://metis.test/sign-in-link/${token}`);
+    await h.text(phone, `is this safe? https://tirwen.test/sign-in-link/${token}`);
     expect(await storedText(h)).not.toContain(String(token));
     expect(everythingTheModelSaw(h.model)).not.toContain(String(token));
     expect(everythingTheModelSaw(h.model)).toContain("/sign-in-link/[link removed]");
@@ -679,7 +681,7 @@ describe("asking for a sign-in link (rules 1, 2, 3 and 5)", () => {
     ];
     const stranger = newPhone();
     const sentBefore = h.messaging.attempts;
-    const linksBefore = await systemRun(h.metis.db, (tx) => tx.$count(signinLinks));
+    const linksBefore = await systemRun(h.tirwen.db, (tx) => tx.$count(signinLinks));
 
     const hers = await askForLink(h, phone);
     const sentForHer = h.messaging.attempts;
@@ -687,20 +689,20 @@ describe("asking for a sign-in link (rules 1, 2, 3 and 5)", () => {
     for (const typed of [stranger, "not a number", "", "+44 20 7946 0958"]) {
       answers.push(await askForLink(h, typed));
     }
-    answers.push(await h.metis.http.request("/signin", { method: "POST" }));
-    await h.metis.account.settled();
+    answers.push(await h.tirwen.http.request("/signin", { method: "POST" }));
+    await h.tirwen.account.settled();
 
     const bodies = await Promise.all(answers.map((answer) => answer.text()));
     expect(new Set(bodies).size).toBe(1);
     expect(new Set(answers.map((answer) => answer.status))).toEqual(new Set([200]));
-    expect(bodies[0]).toContain("If that number has texted Metis");
+    expect(bodies[0]).toContain("If that number has texted Tirwen");
     expect(bodies[0]).not.toContain(phone.slice(-4));
 
     // One text, to her. Nothing to the stranger, and no link stored for anyone else.
     expect(sentForHer - sentBefore).toBe(1);
     expect(h.messaging.attempts).toBe(sentForHer);
     expect(h.messaging.bodies(stranger)).toEqual([]);
-    expect(await systemRun(h.metis.db, (tx) => tx.$count(signinLinks))).toBe(linksBefore + 1);
+    expect(await systemRun(h.tirwen.db, (tx) => tx.$count(signinLinks))).toBe(linksBefore + 1);
     // Nothing about any number is logged.
     const logged = JSON.stringify(logs.flatMap((log) => log.mock.calls));
     for (const number of [phone, stranger]) {
@@ -717,19 +719,19 @@ describe("asking for a sign-in link (rules 1, 2, 3 and 5)", () => {
         release = resolve;
       });
     // The provider is still holding the text when the page comes back.
-    const response = await h.metis.http.request("/signin", form({ phone }));
+    const response = await h.tirwen.http.request("/signin", form({ phone }));
     expect(response.status).toBe(200);
     expect(linkTokens(h, phone)).toEqual([]);
     await vi.waitFor(() => expect(release).toBeDefined());
     release?.();
-    await h.metis.account.settled();
+    await h.tirwen.account.settled();
     expect(linkTokens(h, phone)).toHaveLength(1);
   });
 
   it("logs fixed words, and nothing of the number, when the work behind the answer fails", async () => {
     const { h, phone } = await withCustomer();
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
-    vi.spyOn(h.metis.outbox, "record").mockRejectedValue(new Error(`insert failed for ${phone}`));
+    vi.spyOn(h.tirwen.outbox, "record").mockRejectedValue(new Error(`insert failed for ${phone}`));
     const response = await askForLink(h, phone);
     expect(response.status).toBe(200);
     expect(logged.mock.calls).toEqual([["account: a request for a sign-in link failed (Error)"]]);
@@ -758,7 +760,7 @@ describe("asking for a sign-in link (rules 1, 2, 3 and 5)", () => {
     }
     expect(linkTokens(h, phone)).toHaveLength(LINKS_PER_DAY);
     expect(
-      await systemRun(h.metis.db, (tx) =>
+      await systemRun(h.tirwen.db, (tx) =>
         tx.$count(signinLinks, eq(signinLinks.customerId, customerId)),
       ),
     ).toBe(LINKS_PER_DAY);
@@ -771,11 +773,11 @@ describe("asking for a sign-in link (rules 1, 2, 3 and 5)", () => {
   it("sends no link when the provider reported her last text as not delivered", async () => {
     const { h, phone } = await withCustomer();
     const last = h.messaging.sent.at(-1);
-    expect(await h.metis.outbox.markUndelivered("fake-messaging", String(last?.providerRef))).toBe(
+    expect(await h.tirwen.outbox.markUndelivered("fake-messaging", String(last?.providerRef))).toBe(
       true,
     );
     const response = await askForLink(h, phone);
-    expect(await response.text()).toContain("If that number has texted Metis");
+    expect(await response.text()).toContain("If that number has texted Tirwen");
     expect(linkTokens(h, phone)).toEqual([]);
     // Once a later text has reached her, a link goes out again.
     h.clock.advanceMinutes(1);
@@ -787,7 +789,7 @@ describe("asking for a sign-in link (rules 1, 2, 3 and 5)", () => {
   it("does not send a link's text late, and raises no other text about it", async () => {
     const { h, phone, customerId } = await withCustomer();
     // As if the process died between writing the text down and sending it.
-    const dispatch = vi.spyOn(h.metis.outbox, "dispatch").mockResolvedValueOnce({
+    const dispatch = vi.spyOn(h.tirwen.outbox, "dispatch").mockResolvedValueOnce({
       status: "skipped",
     });
     await askForLink(h, phone);
@@ -795,9 +797,9 @@ describe("asking for a sign-in link (rules 1, 2, 3 and 5)", () => {
     expect(linkTokens(h, phone)).toEqual([]);
     const textsBefore = h.messaging.attempts;
     h.clock.advanceMinutes(3);
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     expect(h.messaging.attempts).toBe(textsBefore);
-    const [action] = await systemRun(h.metis.db, (tx) =>
+    const [action] = await systemRun(h.tirwen.db, (tx) =>
       tx
         .select({ status: actions.status, error: actions.error })
         .from(actions)
@@ -820,9 +822,9 @@ describe("asking for a sign-in link (rules 1, 2, 3 and 5)", () => {
     expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
     const attempts = h.messaging.attempts;
     h.clock.advanceMinutes(1);
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     expect(h.messaging.attempts).toBe(attempts);
-    const [action] = await systemRun(h.metis.db, (tx) =>
+    const [action] = await systemRun(h.tirwen.db, (tx) =>
       tx
         .select({ status: actions.status, error: actions.error })
         .from(actions)
@@ -842,16 +844,16 @@ describe("the link (rule 4)", () => {
     const { h, phone, customerId } = await withCustomer();
     await askForLink(h, phone);
     const [token] = linkTokens(h, phone);
-    const sessionsBefore = await systemRun(h.metis.db, (tx) => tx.$count(webSessions));
+    const sessionsBefore = await systemRun(h.tirwen.db, (tx) => tx.$count(webSessions));
     for (let i = 0; i < 3; i += 1) {
-      const opened = await h.metis.http.request(`/sign-in-link/${token}`);
+      const opened = await h.tirwen.http.request(`/sign-in-link/${token}`);
       expect(opened.status).toBe(200);
       expect(opened.headers.get("set-cookie")).toBe(null);
       const html = await opened.text();
       expect(html).toContain('<form method="post"><button type="submit">Sign in</button></form>');
     }
-    expect(await systemRun(h.metis.db, (tx) => tx.$count(webSessions))).toBe(sessionsBefore);
-    const [unused] = await systemRun(h.metis.db, (tx) =>
+    expect(await systemRun(h.tirwen.db, (tx) => tx.$count(webSessions))).toBe(sessionsBefore);
+    const [unused] = await systemRun(h.tirwen.db, (tx) =>
       tx
         .select({ usedAt: signinLinks.usedAt })
         .from(signinLinks)
@@ -859,20 +861,20 @@ describe("the link (rule 4)", () => {
     );
     expect(unused?.usedAt).toBe(null);
 
-    const tapped = await h.metis.http.request(`/sign-in-link/${token}`, { method: "POST" });
+    const tapped = await h.tirwen.http.request(`/sign-in-link/${token}`, { method: "POST" });
     expect(tapped.status).toBe(303);
     expect(tapped.headers.get("location")).toBe("/account");
     expect(tapped.headers.get("cache-control")).toBe("no-store");
     // Rule 6: the cookie's flags. The base address is https here, so it is Secure.
     const cookie = tapped.headers.get("set-cookie") ?? "";
-    expect(cookie).toMatch(/^__Host-metis_session=[A-Za-z0-9_-]{43}; /);
+    expect(cookie).toMatch(/^__Host-tirwen_session=[A-Za-z0-9_-]{43}; /);
     for (const flag of ["HttpOnly", "SameSite=Lax", "Path=/", "Secure", "Max-Age=2592000"]) {
       expect(cookie.split("; "), flag).toContain(flag);
     }
     expect(cookie).not.toMatch(/Domain=/i);
     // Only a hash of the session's secret is stored.
     const secret = /=([A-Za-z0-9_-]{43});/.exec(cookie)?.[1] ?? "";
-    const sessions = await systemRun(h.metis.db, (tx) =>
+    const sessions = await systemRun(h.tirwen.db, (tx) =>
       tx.select().from(webSessions).where(eq(webSessions.customerId, customerId)),
     );
     expect(sessions).toHaveLength(1);
@@ -884,7 +886,7 @@ describe("the link (rule 4)", () => {
     const { h, phone } = await withCustomer();
     await askForLink(h, phone);
     const [used] = linkTokens(h, phone);
-    expect((await h.metis.http.request(`/sign-in-link/${used}`, { method: "POST" })).status).toBe(
+    expect((await h.tirwen.http.request(`/sign-in-link/${used}`, { method: "POST" })).status).toBe(
       303,
     );
 
@@ -893,11 +895,11 @@ describe("the link (rule 4)", () => {
     const expired = linkTokens(h, phone).at(-1);
     h.clock.advanceMinutes(10);
 
-    const sessionsBefore = await systemRun(h.metis.db, (tx) => tx.$count(webSessions));
+    const sessionsBefore = await systemRun(h.tirwen.db, (tx) => tx.$count(webSessions));
     const pages = new Set<string>();
     for (const token of [used, expired, "u".repeat(43), "short", "x".repeat(300), "%3Cb%3E"]) {
       for (const method of ["GET", "POST"]) {
-        const response = await h.metis.http.request(`/sign-in-link/${token}`, { method });
+        const response = await h.tirwen.http.request(`/sign-in-link/${token}`, { method });
         expect(response.status, `${method} ${token}`).toBe(404);
         expect(response.headers.get("set-cookie")).toBe(null);
         pages.add(await response.text());
@@ -905,7 +907,7 @@ describe("the link (rule 4)", () => {
     }
     expect(pages.size).toBe(1);
     expect([...pages][0]).toContain("This link does not work");
-    expect(await systemRun(h.metis.db, (tx) => tx.$count(webSessions))).toBe(sessionsBefore);
+    expect(await systemRun(h.tirwen.db, (tx) => tx.$count(webSessions))).toBe(sessionsBefore);
   });
 
   it("works one minute before its ten are up", async () => {
@@ -913,8 +915,8 @@ describe("the link (rule 4)", () => {
     await askForLink(h, phone);
     const [token] = linkTokens(h, phone);
     h.clock.advanceMinutes(9);
-    expect((await h.metis.http.request(`/sign-in-link/${token}`)).status).toBe(200);
-    expect((await h.metis.http.request(`/sign-in-link/${token}`, { method: "POST" })).status).toBe(
+    expect((await h.tirwen.http.request(`/sign-in-link/${token}`)).status).toBe(200);
+    expect((await h.tirwen.http.request(`/sign-in-link/${token}`, { method: "POST" })).status).toBe(
       303,
     );
   });
@@ -924,11 +926,11 @@ describe("the link (rule 4)", () => {
     await askForLink(h, phone);
     const [token] = linkTokens(h, phone);
     const taps = await Promise.all(
-      [1, 2, 3].map(() => h.metis.http.request(`/sign-in-link/${token}`, { method: "POST" })),
+      [1, 2, 3].map(() => h.tirwen.http.request(`/sign-in-link/${token}`, { method: "POST" })),
     );
     expect(taps.map((tap) => tap.status).sort()).toEqual([303, 404, 404]);
     expect(
-      await systemRun(h.metis.db, (tx) =>
+      await systemRun(h.tirwen.db, (tx) =>
         tx.$count(webSessions, eq(webSessions.customerId, customerId)),
       ),
     ).toBe(1);
@@ -944,12 +946,12 @@ describe("sessions (rule 6)", () => {
       { cookie: `${COOKIE}=x` },
     ];
     for (const headers of without) {
-      const response = await h.metis.http.request("/account", { headers });
+      const response = await h.tirwen.http.request("/account", { headers });
       expect(response.status).toBe(303);
       expect(response.headers.get("location")).toBe("/signin");
     }
     const cookie = await signIn(h, phone);
-    const response = await h.metis.http.request("/account", { headers: { cookie } });
+    const response = await h.tirwen.http.request("/account", { headers: { cookie } });
     expect(response.headers.get("cache-control")).toBe("no-store");
     const html = await response.text();
     // Rule 8: her number with all but the last four digits hidden.
@@ -963,13 +965,13 @@ describe("sessions (rule 6)", () => {
   it("is not Secure, and has no __Host- name, when the address is plain http", async () => {
     const { h, phone } = await withCustomer();
     const app = new Hono();
-    registerAccount(app, { account: h.metis.account, baseUrl: "http://localhost:3000" });
+    registerAccount(app, { account: h.tirwen.account, baseUrl: "http://localhost:3000" });
     await askForLink(h, phone);
     const tapped = await app.request(`/sign-in-link/${linkTokens(h, phone).at(-1)}`, {
       method: "POST",
     });
     const cookie = tapped.headers.get("set-cookie") ?? "";
-    expect(cookie).toMatch(/^metis_session=/);
+    expect(cookie).toMatch(/^tirwen_session=/);
     expect(cookie).toContain("HttpOnly");
     expect(cookie).not.toContain("Secure");
   });
@@ -978,9 +980,9 @@ describe("sessions (rule 6)", () => {
     const { h, phone } = await withCustomer();
     const cookie = await signIn(h, phone);
     h.clock.advanceMinutes(14 * 24 * 60 - 1);
-    expect((await h.metis.http.request("/account", { headers: { cookie } })).status).toBe(200);
+    expect((await h.tirwen.http.request("/account", { headers: { cookie } })).status).toBe(200);
     h.clock.advanceMinutes(14 * 24 * 60 + 1);
-    expect((await h.metis.http.request("/account", { headers: { cookie } })).status).toBe(303);
+    expect((await h.tirwen.http.request("/account", { headers: { cookie } })).status).toBe(303);
   });
 
   it("ends after thirty days however much it is used", async () => {
@@ -988,12 +990,12 @@ describe("sessions (rule 6)", () => {
     const cookie = await signIn(h, phone);
     for (let day = 10; day <= 20; day += 10) {
       h.clock.advanceMinutes(10 * 24 * 60);
-      expect((await h.metis.http.request("/account", { headers: { cookie } })).status).toBe(200);
+      expect((await h.tirwen.http.request("/account", { headers: { cookie } })).status).toBe(200);
     }
     h.clock.advanceMinutes(10 * 24 * 60 - 1);
-    expect((await h.metis.http.request("/account", { headers: { cookie } })).status).toBe(200);
+    expect((await h.tirwen.http.request("/account", { headers: { cookie } })).status).toBe(200);
     h.clock.advanceMinutes(2);
-    expect((await h.metis.http.request("/account", { headers: { cookie } })).status).toBe(303);
+    expect((await h.tirwen.http.request("/account", { headers: { cookie } })).status).toBe(303);
   });
 
   it("keeps her other sessions when she signs in again, and ends only this one on sign-out", async () => {
@@ -1002,20 +1004,20 @@ describe("sessions (rule 6)", () => {
     const second = await signIn(h, phone);
     expect(second).not.toBe(first);
     const token = formTokenIn(await accountHtml(h, first));
-    const out = await h.metis.http.request("/signout", form({ form: token }, { cookie: first }));
+    const out = await h.tirwen.http.request("/signout", form({ form: token }, { cookie: first }));
     expect(out.status).toBe(303);
     expect(out.headers.get("location")).toBe("/");
-    expect(out.headers.get("set-cookie")).toMatch(/^__Host-metis_session=; .*Max-Age=0/);
-    expect((await h.metis.http.request("/account", { headers: { cookie: first } })).status).toBe(
+    expect(out.headers.get("set-cookie")).toMatch(/^__Host-tirwen_session=; .*Max-Age=0/);
+    expect((await h.tirwen.http.request("/account", { headers: { cookie: first } })).status).toBe(
       303,
     );
-    expect((await h.metis.http.request("/account", { headers: { cookie: second } })).status).toBe(
+    expect((await h.tirwen.http.request("/account", { headers: { cookie: second } })).status).toBe(
       200,
     );
     // Housekeeping removes the ended one and keeps the live one.
-    await h.metis.housekeeping();
+    await h.tirwen.housekeeping();
     expect(
-      await systemRun(h.metis.db, (tx) =>
+      await systemRun(h.tirwen.db, (tx) =>
         tx.$count(webSessions, eq(webSessions.customerId, customerId)),
       ),
     ).toBe(1);
@@ -1033,7 +1035,7 @@ describe("a form that is too large (rule 11)", () => {
       "/account/improve",
       "/signout",
     ]) {
-      const response = await h.metis.http.request(
+      const response = await h.tirwen.http.request(
         path,
         form(
           { name: "n".repeat(9000), phone: "2".repeat(9000), form: "f".repeat(9000) },
@@ -1048,7 +1050,7 @@ describe("a form that is too large (rule 11)", () => {
       expect(await response.text(), path).toBe("That form is too large.");
     }
     // Nothing was done with any of them: she is still signed in.
-    expect((await h.metis.http.request("/account", { headers: { cookie } })).status).toBe(200);
+    expect((await h.tirwen.http.request("/account", { headers: { cookie } })).status).toBe(200);
   });
 });
 
@@ -1062,11 +1064,11 @@ describe("forms that change something (rules 7, 8 and 9)", () => {
     const otherCookie = await signIn(h, other);
     const page = await accountHtml(h, cookie);
     const token = formTokenIn(page);
-    expect(page).toContain("On: your conversations may be used to improve Metis.");
+    expect(page).toContain("On: your conversations may be used to improve Tirwen.");
     expect(formTokenIn(await accountHtml(h, otherCookie))).not.toBe(token);
 
     const post = (fields: Record<string, string>, headers: Record<string, string>) =>
-      h.metis.http.request("/account/improve", form(fields, headers));
+      h.tirwen.http.request("/account/improve", form(fields, headers));
 
     // No token, a wrong one, another session's, and no session at all: nothing changes.
     const otherToken = formTokenIn(await accountHtml(h, otherCookie));
@@ -1095,7 +1097,7 @@ describe("forms that change something (rules 7, 8 and 9)", () => {
     expect(await switchIsOn(h, customerId)).toBe(false);
     expect(await switchIsOn(h, otherId)).toBe(true);
     expect(await accountHtml(h, cookie)).toContain(
-      "Off: your conversations are not used to improve Metis.",
+      "Off: your conversations are not used to improve Tirwen.",
     );
     expect(await accountHtml(h, otherCookie)).toContain("On: your conversations may be used");
 
@@ -1108,7 +1110,7 @@ describe("forms that change something (rules 7, 8 and 9)", () => {
     const cookie = await signIn(h, phone);
     const token = formTokenIn(await accountHtml(h, cookie));
     const steps = () =>
-      systemRun(h.metis.db, (tx) =>
+      systemRun(h.tirwen.db, (tx) =>
         tx.execute(sql`select count(*)::int as n from run_steps where customer_id = ${customerId}`),
       ).then((rows) =>
         Number(
@@ -1118,7 +1120,7 @@ describe("forms that change something (rules 7, 8 and 9)", () => {
       );
     const before = await steps();
     expect(before).toBeGreaterThan(0);
-    await h.metis.http.request("/account/improve", form({ use: "off", form: token }, { cookie }));
+    await h.tirwen.http.request("/account/improve", form({ use: "off", form: token }, { cookie }));
     await h.text(phone, "one more");
     expect(await steps()).toBe(before);
   });
@@ -1134,7 +1136,7 @@ describe("forms that change something (rules 7, 8 and 9)", () => {
       { origin: "not an origin" },
     ];
     for (const headers of foreign) {
-      const response = await h.metis.http.request(
+      const response = await h.tirwen.http.request(
         "/account/improve",
         form({ use: "off", form: token }, { cookie, ...headers }),
       );
@@ -1145,7 +1147,7 @@ describe("forms that change something (rules 7, 8 and 9)", () => {
     // A link cannot be used up, or a browser signed in, from another site either.
     await askForLink(h, phone);
     const link = linkTokens(h, phone).at(-1);
-    const crossSite = await h.metis.http.request(`/sign-in-link/${link}`, {
+    const crossSite = await h.tirwen.http.request(`/sign-in-link/${link}`, {
       method: "POST",
       headers: { "sec-fetch-site": "cross-site" },
     });
@@ -1156,10 +1158,10 @@ describe("forms that change something (rules 7, 8 and 9)", () => {
     const own: Record<string, string>[] = [
       { "sec-fetch-site": "same-origin", origin: "null" },
       { origin: "null" },
-      { origin: "https://metis.test" },
+      { origin: "https://tirwen.test" },
     ];
     for (const headers of own) {
-      const response = await h.metis.http.request(
+      const response = await h.tirwen.http.request(
         "/account/improve",
         form({ use: "on", form: token }, { cookie, ...headers }),
       );
@@ -1170,14 +1172,14 @@ describe("forms that change something (rules 7, 8 and 9)", () => {
   it("does not sign her out without the form token", async () => {
     const { h, phone } = await withCustomer();
     const cookie = await signIn(h, phone);
-    const response = await h.metis.http.request("/signout", form({}, { cookie }));
+    const response = await h.tirwen.http.request("/signout", form({}, { cookie }));
     expect(response.status).toBe(403);
-    expect((await h.metis.http.request("/account", { headers: { cookie } })).status).toBe(200);
+    expect((await h.tirwen.http.request("/account", { headers: { cookie } })).status).toBe(200);
   });
 
   it("turns away a form that is too large before reading it", async () => {
     const h = harness(database);
-    const response = await h.metis.http.request("/signup", form({ name: "m".repeat(20_000) }));
+    const response = await h.tirwen.http.request("/signup", form({ name: "m".repeat(20_000) }));
     expect(response.status).toBe(413);
   });
 });
@@ -1189,7 +1191,7 @@ describe("the tables behind the website (rule 10)", () => {
     h: Harness,
     query: ReturnType<typeof sql>,
   ): Promise<Record<string, unknown>[]> {
-    const rows = await systemRun(h.metis.db, (tx) => tx.execute(query));
+    const rows = await systemRun(h.tirwen.db, (tx) => tx.execute(query));
     return (Array.isArray(rows) ? rows : (rows as { rows: unknown[] }).rows) as Record<
       string,
       unknown
@@ -1296,7 +1298,7 @@ describe("the tables behind the website (rule 10)", () => {
   it("does not put a name on her card or change anything else by signing in", async () => {
     const { h, phone, customerId } = await withCustomer();
     const card = () =>
-      systemRun(h.metis.db, (tx) =>
+      systemRun(h.tirwen.db, (tx) =>
         tx.select().from(customerCards).where(eq(customerCards.customerId, customerId)),
       );
     const before = JSON.stringify(await card());

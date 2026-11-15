@@ -239,7 +239,7 @@ async function whatToWatch(
     return {
       ok: false,
       error:
-        "no business that takes bookings from Metis directly has that name, so it cannot be watched",
+        "no business that takes bookings from Tirwen directly has that name, so it cannot be watched",
     };
   }
   const [business] = same;
@@ -277,7 +277,7 @@ async function whatToWatch(
 const watchOpenTimes: ToolDef<z.infer<typeof watchArgs>> = {
   name: "watch_open_times",
   description:
-    "Use this when she asks to be told if a time opens at a place: an earlier one than she has, or a particular one. Give the stretch of time to watch, as ISO 8601 times with an offset, and either offer_id (an open time she was shown, for more like it) or place and service (the name of a business that takes bookings from Metis directly, and the service). Code texts her the numbered times when one opens. It does not report times that are open now: find_open_times shows those.",
+    "Use this when she asks to be told if a time opens at a place: an earlier one than she has, or a particular one. Give the stretch of time to watch, as ISO 8601 times with an offset, and either offer_id (an open time she was shown, for more like it) or place and service (the name of a business that takes bookings from Tirwen directly, and the service). Code texts her the numbered times when one opens. It does not report times that are open now: find_open_times shows those.",
   args: watchArgs,
   // Only her own message sets up something that will text her later.
   trust: ["customer"],
@@ -313,7 +313,7 @@ const watchOpenTimes: ToolDef<z.infer<typeof watchArgs>> = {
     if (!ctx.booking.canBook(business) || businessName === "") {
       return {
         ok: false,
-        error: "that business cannot take bookings from Metis just now, so it cannot be watched",
+        error: "that business cannot take bookings from Tirwen just now, so it cannot be watched",
       };
     }
 

@@ -274,7 +274,7 @@ export function cancelSummary(booked: BookedWords): { title: string; lines: stri
   const lines = [`${booked.serviceName} with ${booked.staffName}.`, `${whenOf(booked)}.`];
   if (booked.cancellationFeeCents > 0) {
     lines.push(
-      `${booked.businessName} may charge a ${money(booked.cancellationFeeCents)} fee for cancelling late or not coming. Metis cannot tell whether it applies now.`,
+      `${booked.businessName} may charge a ${money(booked.cancellationFeeCents)} fee for cancelling late or not coming. Tirwen cannot tell whether it applies now.`,
     );
   }
   return { title: `Cancel ${booked.businessName}?`, lines };
@@ -303,7 +303,7 @@ export function moveSummary(
   }
   if (old.cancellationFeeCents > 0) {
     lines.push(
-      `${old.businessName} may charge a ${money(old.cancellationFeeCents)} fee for cancelling the old time late. Metis cannot tell whether it applies now.`,
+      `${old.businessName} may charge a ${money(old.cancellationFeeCents)} fee for cancelling the old time late. Tirwen cannot tell whether it applies now.`,
     );
   }
   lines.push("Your old time is cancelled only after the new one is booked.");

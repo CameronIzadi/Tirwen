@@ -1,6 +1,6 @@
 # Architecture
 
-This note explains how one event travels through Metis, what each part is responsible for, and what is still a stand-in. It describes the code as it stands on 15 November 2026, after the provider work, direct booking, her bookings, reminders and watches, finding a place and pictures were added. `docs/booking.md` holds the contracts direct booking and her bookings were built to.
+This note explains how one event travels through Tirwen, what each part is responsible for, and what is still a stand-in. It describes the code as it stands on 15 November 2026, after the provider work, direct booking, her bookings, reminders and watches, finding a place and pictures were added. `docs/booking.md` holds the contracts direct booking and her bookings were built to.
 
 ## One event, start to finish
 
@@ -186,7 +186,7 @@ Every link between two tables is paired with the customer id, so a row cannot po
 
 ## Crash windows, and what covers each
 
-Housekeeping (`Metis.housekeeping` in `src/app.ts`) runs every minute and calls the three recoveries below.
+Housekeeping (`Tirwen.housekeeping` in `src/app.ts`) runs every minute and calls the three recoveries below.
 
 | If the process dies                                                      | What is left                                                                        | What recovers it                                                                                                                                                                          |
 | ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -312,7 +312,7 @@ It was run on the local dev server on 14 November 2026. What that showed:
 - **A run that writes nothing for ten minutes can be replaced.**
 - **A provider gets 60 seconds to answer a request.** After that the outcome is unknown.
 - **Approval links last 30 minutes,** counted from when their text is sent.
-- **Only the message that started the run can pick an offer.** The contract says her messages since the options text. One message is narrower: an old pick cannot outlive a change of mind. The cost is a tap when a booking could not go ahead in the run her pick started, for example while Metis did not know her name.
+- **Only the message that started the run can pick an offer.** The contract says her messages since the options text. One message is narrower: an old pick cannot outlive a change of mind. The cost is a tap when a booking could not go ahead in the run her pick started, for example while Tirwen did not know her name.
 - **A pick by names needs the rest of the message to be joining words or that offer's own time.** The contract says the business's name as whole words. Read that widely and "not Luna", "is Luna any good" or "Luna at 3pm" would count as a pick of Luna's 11:00. The rule was tightened five times while it was built, each time because the person implementing it found messages that picked an offer she had not plainly chosen. `docs/reviews.md` has the list.
 - **A business may have one short name on file** ("Luna" for "Luna Salon"), set by us when it is connected, and it counts as the business's name.
 - **A newer list retires all older offers when it is recorded as sent,** not before. A confirmed booking retires the rest of its list. A refusal by the platform retires that one offer. A retired offer is refused at the tap and again at send time, however its booking came to be approved. The database lets an offer's life run one way only (a trigger in `drizzle/0003_booking_security.sql`).
@@ -352,7 +352,7 @@ It was run on the local dev server on 14 November 2026. What that showed:
 - **The trace keeps the context of every run in full,** up to 200,000 characters of JSON for that step and 20,000 for any other. Over its limit a step is replaced by a marker and its length.
 - **A step that cannot be stored is skipped,** the rest of that run's steps are not tried, and the run goes on and answers her. The run's outcome says so. The one exception is a run that was replaced, which stops as at any other write.
 - **The trace has no limit of age.** Nothing deletes `run_steps` rows, and the run role cannot.
-- **The use of her conversations to improve Metis is on by default,** and she switches it off on the settings page of the website, not in the chat: there is no tool for the model, and the model is told to say where the setting is, without a web address.
+- **The use of her conversations to improve Tirwen is on by default,** and she switches it off on the settings page of the website, not in the chat: there is no tool for the model, and the model is told to say where the setting is, without a web address.
 - **While her switch is off, only the trace stops.** Her messages, her card, her runs' outcomes and token counts are still stored.
 - **Rows of the trace written before she switched it off are kept,** and not shown in the development pages. Switching it on again shows them again. Nothing deletes them.
 - **A run that had already started when she switched it off finishes its trace.** The switch is read once, when the run starts.

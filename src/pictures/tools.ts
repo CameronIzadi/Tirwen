@@ -131,7 +131,7 @@ export function pictureTools(kit: PictureToolKit): ToolDef<any>[] {
   const deleteMyPictures = kit.tool({
     name: "delete_my_pictures",
     description:
-      "Delete every picture Metis keeps for her: the photos she sent and any pictures made for her. Use it when she asks to delete her photos or pictures. Code deletes them and texts her how many were deleted, so do not tell her yourself.",
+      "Delete every picture Tirwen keeps for her: the photos she sent and any pictures made for her. Use it when she asks to delete her photos or pictures. Code deletes them and texts her how many were deleted, so do not tell her yourself.",
     // Strict and empty: there is nothing for the model to choose. It is all of them.
     args: z.strictObject({}),
     trust: kit.HER_WORDS_ONLY,
@@ -259,7 +259,7 @@ export function pictureTools(kit: PictureToolKit): ToolDef<any>[] {
                 ok: false,
                 status: "reply_first",
                 error:
-                  "pictures cannot be the first thing she gets from Metis. Reply to her in words first with reply_to_customer, then call make_pictures again.",
+                  "pictures cannot be the first thing she gets from Tirwen. Reply to her in words first with reply_to_customer, then call make_pictures again.",
               },
             };
           }

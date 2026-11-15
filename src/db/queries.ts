@@ -50,7 +50,7 @@ export async function customerPhone(tx: Tx): Promise<string | undefined> {
 }
 
 /**
- * The thread between Metis and the customer on one channel. Created on first use.
+ * The thread between Tirwen and the customer on one channel. Created on first use.
  * With no channel given, the thread she used most recently, or iMessage for a new customer.
  */
 export async function ensureCustomerConversation(
@@ -239,9 +239,9 @@ export async function sheWroteAfter(tx: Tx, eventId: string): Promise<boolean> {
 }
 
 /**
- * Turns the use of one customer's conversations to improve Metis off or on. While it is
+ * Turns the use of one customer's conversations to improve Tirwen off or on. While it is
  * off, no run_steps rows are written for her runs. Her messages are still stored: they
- * are her conversation and what Metis remembers.
+ * are her conversation and what Tirwen remembers.
  *
  * Call it in a transaction of the owner role, from the settings page she signs in to. The
  * run role has no right to write this column, so nothing a model does can change it.

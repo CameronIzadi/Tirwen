@@ -59,7 +59,7 @@ describe("the list text", () => {
     });
   });
 
-  it("lists a direct booking as booked by Metis, on the business's clock", async () => {
+  it("lists a direct booking as booked by Tirwen, on the business's clock", async () => {
     const { h, phone, scope } = await start(db(), {
       [ASK_HAIRCUT]: lookForHaircut,
       "1": bookFirst,
@@ -72,7 +72,7 @@ describe("the list text", () => {
     const [booked] = await scope.run((tx) => tx.select().from(appointments));
     expect(lastOutputs(h)[0]?.items).toEqual([
       {
-        source: "booked_by_metis",
+        source: "booked_by_tirwen",
         appointment_id: booked?.id,
         business: "Luna Salon",
         service: "Haircut",
@@ -496,7 +496,7 @@ describe("a run that her own message did not start", () => {
 
     const runsBeforeTimer = h.model.requests.length;
     const textsBeforeTimer = h.messaging.bodies(phone).length;
-    const timer = await h.metis.router.ingest({
+    const timer = await h.tirwen.router.ingest({
       type: "timer.fired",
       source: "schedule",
       externalId: `timer-${phone}`,

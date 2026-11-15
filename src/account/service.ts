@@ -52,7 +52,7 @@ export const SIGNUPS_PER_ADDRESS = 10;
 export const SIGNUPS_IN_ALL = 2000;
 
 /** The words of the text that carries the link. Fixed, with the link put in at send time. */
-export const SIGNIN_TEXT = `Your Metis sign-in link: ${secretPlaceholder("signin_link")} It works once and expires in ${LINK_LIFE_MINUTES} minutes. If you did not ask for it, ignore this text.`;
+export const SIGNIN_TEXT = `Your Tirwen sign-in link: ${secretPlaceholder("signin_link")} It works once and expires in ${LINK_LIFE_MINUTES} minutes. If you did not ask for it, ignore this text.`;
 
 /**
  * Where a texted sign-in link points. A path of its own that no shop's address has, so
@@ -69,7 +69,7 @@ export interface AccountDeps {
   clock: Clock;
   vault: Vault;
   outbox: Outbox;
-  /** Where the pages are served, such as https://metis.example. */
+  /** Where the pages are served, such as https://tirwen.example. */
   baseUrl: string;
 }
 
@@ -171,7 +171,7 @@ export class Account {
         .limit(1),
     );
     if (!identity) {
-      // Not a customer's number. Metis never texts a number that has not texted it.
+      // Not a customer's number. Tirwen never texts a number that has not texted it.
       return;
     }
     const customerId = identity.customerId;
@@ -383,7 +383,7 @@ export class Account {
   }
 
   /**
-   * Turns the use of her conversations to improve Metis off or on, as the owner role. The
+   * Turns the use of her conversations to improve Tirwen off or on, as the owner role. The
    * customer id must come from the session and from nowhere else.
    */
   async setImprovement(customerId: string, on: boolean): Promise<boolean> {
