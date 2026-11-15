@@ -342,17 +342,40 @@ describe("upkeep", () => {
     expect((await upkeepOf(scope))[0]?.nextDueAt).toBeNull();
   });
 
-  it("takes an unraised timer away with a deleted item", async () => {
+  it("keeps the timer of a deleted item, which then says nothing", async () => {
     const h = harness(database);
     const { phone, scope } = await newCustomer(h);
     const id = await addUpkeep(scope, { label: "manicure", nextDueAt: START });
     expect(await h.metis.timerSweep.plan()).toBe(1);
-    expect(await allTimers(h)).toHaveLength(1);
 
     await scope.run((tx) => tx.delete(upkeepItems).where(eq(upkeepItems.id, id)));
-    expect(await allTimers(h)).toEqual([]);
-    expect(await h.metis.timerSweep.raise()).toBe(0);
+    // The row stays, with its link emptied and its customer untouched.
+    expect(await allTimers(h)).toMatchObject([
+      { upkeepItemId: null, customerId: scope.customerId, raisedAt: null },
+    ]);
+    expect(await h.metis.timerSweep.raise()).toBe(1);
     expect(h.messaging.bodies(phone)).toEqual([]);
+    expect((await allTimers(h))[0]).toMatchObject({ outcome: "skipped: the item is gone" });
+  });
+
+  it("still counts the nudges of deleted items toward her day", async () => {
+    const h = harness(database);
+    const { phone, scope } = await newCustomer(h);
+    const first = ["manicure", "brow wax", "facial"];
+    for (const label of first) {
+      await addUpkeep(scope, { label, nextDueAt: START });
+    }
+    expect((await h.metis.housekeeping()).timers.raised).toBe(3);
+    expect(h.messaging.bodies(phone)).toHaveLength(3);
+
+    // The three items go, and three others come due a few minutes later.
+    await scope.run((tx) => tx.delete(upkeepItems));
+    h.clock.advanceMinutes(5);
+    for (const label of ["massage", "haircut", "pedicure"]) {
+      await addUpkeep(scope, { label, nextDueAt: h.clock.now() });
+    }
+    expect((await h.metis.housekeeping()).timers).toMatchObject({ planned: 3, raised: 0 });
+    expect(h.messaging.bodies(phone)).toHaveLength(3);
   });
 
   it("cleans a label that holds a link and a line break before it goes into the text", async () => {

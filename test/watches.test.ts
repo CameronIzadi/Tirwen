@@ -752,6 +752,29 @@ describe("crash windows of a watch", () => {
   });
 });
 
+describe("a second try after the watch has ended", () => {
+  it("sends the list the first try wrote down, and says so", async () => {
+    const { h, use, fake } = await rig({ slots: [DANA] });
+    const { phone, scope } = await newCustomer(h);
+    await use(phone, WATCH, watchLuna);
+    fake.addSlot("luna-salon", PRIYA);
+
+    vi.spyOn(h.metis.outbox, "dispatch").mockRejectedValueOnce(new Error("the process died"));
+    await pass(h, 15);
+    const [event] = await timerEvents(h);
+    expect(event?.status).toBe("failed");
+    // The watch ends between the two tries.
+    await scope.run((tx) =>
+      tx.update(watches).set({ endedAt: h.clock.now(), endReason: "stopped" }),
+    );
+
+    await h.metis.runner.processEvent(event?.id ?? "");
+    // The text was on record as approved, and housekeeping would have sent it either way.
+    expect(h.messaging.bodies(phone)).toEqual([found(`1. ${PRIYA_LINE}`)]);
+    expect((await allTimers(h))[0]).toMatchObject({ outcome: "sent" });
+  });
+});
+
 describe("the limits on texting her, for a watch", () => {
   it("does not ask the business or send anything in her quiet hours", async () => {
     const { h, use, fake, counting } = await rig({ slots: [DANA] });

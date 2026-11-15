@@ -43,6 +43,14 @@ export const TIMER_LIMITS = {
   timersRaisedPerPass: 50,
   /** The most rows one planning query takes in one pass. The rest wait for the next. */
   plannedPerPass: 200,
+  /** The most customers with a timer waiting that one pass looks at, longest waiting first. */
+  customersPerPass: 5000,
+  /**
+   * Nothing is raised this close to the start of her quiet hours. A raised timer is sent
+   * by a run that the queue starts a moment later, and that moment must not carry the
+   * text past the hour.
+   */
+  quietMarginMinutes: 10,
 } as const;
 
 /** The settings as the rest of the code uses them, read from the checked configuration. */
@@ -99,4 +107,13 @@ export function isQuiet(at: Date, timezone: string, settings: TimerSettings): bo
   }
   const hour = localHour(at, timezone);
   return start < end ? hour >= start && hour < end : hour >= start || hour < end;
+}
+
+/**
+ * Whether a timer must wait: it is quiet hours on her clock, or will be within the margin.
+ * This is what the housekeeping pass asks before it raises a timer or polls a watch.
+ */
+export function mustWait(at: Date, timezone: string, settings: TimerSettings): boolean {
+  const soon = new Date(at.getTime() + TIMER_LIMITS.quietMarginMinutes * 60_000);
+  return isQuiet(at, timezone, settings) || isQuiet(soon, timezone, settings);
 }

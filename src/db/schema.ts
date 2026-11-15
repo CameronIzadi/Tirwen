@@ -544,8 +544,11 @@ export const timers = pgTable(
     /** Unique for the thing the timer is about, so that planning it twice writes one row. */
     dedupeKey: text("dedupe_key").notNull(),
     appointmentId: uuid("appointment_id").references(() => appointments.id),
-    /** An item that is deleted takes its timers with it. */
-    upkeepItemId: uuid("upkeep_item_id").references(() => upkeepItems.id, { onDelete: "cascade" }),
+    /**
+     * Emptied when the item is deleted. The timer row stays: the count of what she was
+     * sent in a day is made from these rows.
+     */
+    upkeepItemId: uuid("upkeep_item_id").references(() => upkeepItems.id, { onDelete: "set null" }),
     watchId: uuid("watch_id").references(() => watches.id),
     /**
      * The instant the timer was made for: the appointment's start or the item's due time

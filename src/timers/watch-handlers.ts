@@ -41,6 +41,15 @@ export function watchHandlers(deps: WatchHandlersDeps): Partial<Record<TimerKind
           : [];
         return row;
       });
+    const key = idempotencyKey("timer", timer.id);
+    // A second try at this event. The list was written down the first time, and its offers
+    // with it, so the business is not asked again: that text is sent, or reported on. This
+    // comes before every other check, because housekeeping would send that text in any
+    // case, and the outcome must say what really became of it.
+    const before = await scope.run((tx) => deps.outbox.findByKey(tx, key));
+    if (before) {
+      return dispatchTimerText(deps, scope, before.id);
+    }
     const watch = await loadWatch();
     if (!watch || watch.endedAt !== null) {
       return "skipped: the watch has ended";
@@ -48,13 +57,6 @@ export function watchHandlers(deps: WatchHandlersDeps): Partial<Record<TimerKind
     const data = FoundKeys.safeParse(timer.data);
     if (!data.success) {
       return "skipped: the timer names no times";
-    }
-    const key = idempotencyKey("timer", timer.id);
-    // A second try at this event. The list was written down the first time, and its offers
-    // with it, so the business is not asked again: that text is sent, or reported on.
-    const before = await scope.run((tx) => deps.outbox.findByKey(tx, key));
-    if (before) {
-      return dispatchTimerText(deps, scope, before.id);
     }
     const business = await scope.run(async (tx) => {
       const [row] = await tx

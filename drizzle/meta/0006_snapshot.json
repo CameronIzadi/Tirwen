@@ -2364,7 +2364,7 @@
             "id"
           ],
           "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "set null"
         },
         "timers_watch_id_watches_id_fk": {
           "name": "timers_watch_id_watches_id_fk",

@@ -3,7 +3,19 @@
 // cannot start from one customer. It sends nothing itself and reads none of her words. See
 // docs/timers.md.
 
-import { and, asc, eq, gt, inArray, isNotNull, isNull, lte, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  notInArray,
+  or,
+  sql,
+} from "drizzle-orm";
 import type { BookingDesk } from "../booking/desk.js";
 import type { Clock } from "../core/clock.js";
 import type { Db, Tx } from "../db/client.js";
@@ -19,7 +31,7 @@ import {
 import { systemRun } from "../db/scope.js";
 import type { IngestResult } from "../events/router.js";
 import type { InboundEvent } from "../events/types.js";
-import { isQuiet, TIMER_LIMITS, type TimerSettings } from "./settings.js";
+import { mustWait, TIMER_LIMITS, type TimerSettings } from "./settings.js";
 import { bookable, FULL_ANSWER, newKeys, slotKey } from "./watch.js";
 
 const DAY_MS = 86_400_000;
@@ -304,7 +316,7 @@ export class TimerSweep {
       // In her quiet hours or at her cap there would be nobody to tell, so the business
       // is not asked. The watch comes round again at its next turn.
       if (
-        isQuiet(now, timezone, this.deps.settings) ||
+        mustWait(now, timezone, this.deps.settings) ||
         (counts.get(watch.customerId) ?? 0) >= this.deps.settings.unaskedPerDay
       ) {
         await systemRun(this.deps.db, (tx) =>
@@ -415,25 +427,48 @@ export class TimerSweep {
    */
   async raise(): Promise<number> {
     const now = this.deps.clock.now();
+    const cap = this.deps.settings.unaskedPerDay;
     // Read in one short transaction that is closed before anything is handed over: with
     // the in-process queue the run happens inside ingest, and it needs the connection.
     const { due, counts } = await systemRun(this.deps.db, async (tx) => {
-      const rows = await tx
-        .select({
-          id: timers.id,
-          customerId: timers.customerId,
-          kind: timers.kind,
-          timezone: customers.timezone,
-        })
+      // Who may be texted now is decided for each customer first, and only then are
+      // timers read. Read the other way round, the timers of customers who are asleep or
+      // at their cap would fill the pass and keep everyone behind them waiting.
+      const waiting = await tx
+        .select({ customerId: timers.customerId, timezone: customers.timezone })
         .from(timers)
         .innerJoin(customers, eq(timers.customerId, customers.id))
         .where(and(isNull(timers.raisedAt), lte(timers.dueAt, now)))
+        .groupBy(timers.customerId, customers.timezone)
+        .orderBy(sql`min(${timers.dueAt})`, asc(timers.customerId))
+        .limit(TIMER_LIMITS.customersPerPass);
+      // Quiet hours hold everything of hers, a reminder included. It stays due.
+      const awake = waiting
+        .filter((row) => !mustWait(now, row.timezone, this.deps.settings))
+        .map((row) => row.customerId);
+      if (awake.length === 0) {
+        return { due: [], counts: new Map<string, number>() };
+      }
+      const lately = await this.raisedLately(tx, awake, now);
+      const capped = awake.filter((customerId) => (lately.get(customerId) ?? 0) >= cap);
+      const rows = await tx
+        .select({ id: timers.id, customerId: timers.customerId, kind: timers.kind })
+        .from(timers)
+        .where(
+          and(
+            isNull(timers.raisedAt),
+            lte(timers.dueAt, now),
+            inArray(timers.customerId, awake),
+            // At her cap only a reminder still goes.
+            capped.length === 0
+              ? undefined
+              : or(eq(timers.kind, "appointment_reminder"), notInArray(timers.customerId, capped)),
+          ),
+        )
         .orderBy(asc(timers.dueAt), asc(timers.createdAt), asc(timers.id))
-        // More are read than are raised, so that timers held back by quiet hours or the
-        // cap do not fill the pass and keep the ones behind them waiting.
+        // More than are raised: a customer can reach her cap part-way through the pass.
         .limit(TIMER_LIMITS.timersRaisedPerPass * 10);
-      const who = rows.map((row) => row.customerId);
-      return { due: rows, counts: await this.raisedLately(tx, who, now) };
+      return { due: rows, counts: lately };
     });
 
     let raised = 0;
@@ -441,14 +476,10 @@ export class TimerSweep {
       if (raised >= TIMER_LIMITS.timersRaisedPerPass) {
         break;
       }
-      // Quiet hours hold everything, a reminder included. It stays due for a later pass.
-      if (isQuiet(now, timer.timezone, this.deps.settings)) {
-        continue;
-      }
       const soFar = counts.get(timer.customerId) ?? 0;
       // A reminder that arrives after the appointment is no reminder, so it is never held
       // back by the cap. It still counts toward it.
-      if (timer.kind !== "appointment_reminder" && soFar >= this.deps.settings.unaskedPerDay) {
+      if (timer.kind !== "appointment_reminder" && soFar >= cap) {
         continue;
       }
       try {

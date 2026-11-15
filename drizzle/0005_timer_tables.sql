@@ -36,7 +36,7 @@ CREATE TABLE "watches" (
 --> statement-breakpoint
 ALTER TABLE "timers" ADD CONSTRAINT "timers_customer_id_customers_id_fk" FOREIGN KEY ("customer_id") REFERENCES "public"."customers"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "timers" ADD CONSTRAINT "timers_appointment_id_appointments_id_fk" FOREIGN KEY ("appointment_id") REFERENCES "public"."appointments"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "timers" ADD CONSTRAINT "timers_upkeep_item_id_upkeep_items_id_fk" FOREIGN KEY ("upkeep_item_id") REFERENCES "public"."upkeep_items"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "timers" ADD CONSTRAINT "timers_upkeep_item_id_upkeep_items_id_fk" FOREIGN KEY ("upkeep_item_id") REFERENCES "public"."upkeep_items"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "timers" ADD CONSTRAINT "timers_watch_id_watches_id_fk" FOREIGN KEY ("watch_id") REFERENCES "public"."watches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "watches" ADD CONSTRAINT "watches_customer_id_customers_id_fk" FOREIGN KEY ("customer_id") REFERENCES "public"."customers"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "watches" ADD CONSTRAINT "watches_connected_business_id_connected_businesses_id_fk" FOREIGN KEY ("connected_business_id") REFERENCES "public"."connected_businesses"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint

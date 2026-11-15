@@ -2363,7 +2363,7 @@
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
+          "onDelete": "set null",
           "onUpdate": "no action"
         },
         "timers_watch_id_watches_id_fk": {

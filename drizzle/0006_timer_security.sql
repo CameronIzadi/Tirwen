@@ -52,8 +52,11 @@ CREATE UNIQUE INDEX watches_customer_and_id ON watches (customer_id, id);
 ALTER TABLE timers ADD CONSTRAINT timers_appointment_id_same_customer
   FOREIGN KEY (customer_id, appointment_id) REFERENCES appointments (customer_id, id);
 --> statement-breakpoint
+-- A deleted item empties the link and leaves the timer: the count of what she was sent in
+-- a day is made from these rows. Only the item's column is emptied, never the customer's.
 ALTER TABLE timers ADD CONSTRAINT timers_upkeep_item_id_same_customer
-  FOREIGN KEY (customer_id, upkeep_item_id) REFERENCES upkeep_items (customer_id, id) ON DELETE CASCADE;
+  FOREIGN KEY (customer_id, upkeep_item_id) REFERENCES upkeep_items (customer_id, id)
+  ON DELETE SET NULL (upkeep_item_id);
 --> statement-breakpoint
 ALTER TABLE timers ADD CONSTRAINT timers_watch_id_same_customer
   FOREIGN KEY (customer_id, watch_id) REFERENCES watches (customer_id, id);

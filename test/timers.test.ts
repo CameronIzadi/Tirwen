@@ -9,10 +9,17 @@ import { createMetis } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { ManualClock } from "../src/core/clock.js";
 import type { Database } from "../src/db/client.js";
-import { appointments, customerIdentities, customers, events, timers } from "../src/db/schema.js";
+import {
+  appointments,
+  customerIdentities,
+  customers,
+  events,
+  timers,
+  watches,
+} from "../src/db/schema.js";
 import { customerScope, systemRun } from "../src/db/scope.js";
 import { TimerHandlers } from "../src/timers/handlers.js";
-import { DEFAULT_TIMER_SETTINGS, isQuiet } from "../src/timers/settings.js";
+import { DEFAULT_TIMER_SETTINGS, isQuiet, mustWait } from "../src/timers/settings.js";
 import { EVENT_RECEIVED } from "../src/workflows/inngest.js";
 import { freshDatabase, harness, newPhone, refusal } from "./helpers.js";
 import {
@@ -644,5 +651,118 @@ describe("what the lead's reading of the first version added", () => {
     // The second try sends that one text and records what happened to it.
     expect(h.messaging.bodies(phone)).toEqual([REMINDER]);
     expect((await allTimers(h))[0]).toMatchObject({ outcome: "sent" });
+  });
+});
+
+describe("what the first review found", () => {
+  it("raises nothing in the last minutes before her quiet hours, so that queue delay cannot carry a text into them", async () => {
+    const h = harness(database);
+    const { phone, scope } = await newCustomer(h);
+    await addUpkeep(scope, { label: "manicure", nextDueAt: h.clock.now() });
+    // 8:55 PM on Friday in New York: five minutes before quiet hours start.
+    advanceTo(h, "2026-11-14T01:55:00.000Z");
+    expect((await h.metis.housekeeping()).timers).toMatchObject({ planned: 1, raised: 0 });
+    expect(h.messaging.bodies(phone)).toEqual([]);
+    expect(
+      mustWait(new Date("2026-11-14T01:49:00.000Z"), "America/New_York", DEFAULT_TIMER_SETTINGS),
+    ).toBe(false);
+    expect(
+      mustWait(new Date("2026-11-14T01:50:00.000Z"), "America/New_York", DEFAULT_TIMER_SETTINGS),
+    ).toBe(true);
+
+    // 8:00 AM on Saturday.
+    advanceTo(h, "2026-11-14T13:00:00.000Z");
+    expect((await h.metis.housekeeping()).timers.raised).toBe(1);
+    expect(h.messaging.bodies(phone)).toEqual([nudge("manicure")]);
+  });
+
+  it("is not kept waiting by any number of timers of a customer who is asleep", async () => {
+    const h = harness(database);
+    const asleep = await newCustomer(h);
+    const awake = await newCustomer(h);
+    // 10:00 AM in New York is 7:00 AM in Los Angeles: quiet hours there.
+    await systemRun(h.metis.db, (tx) =>
+      tx
+        .update(customers)
+        .set({ timezone: "America/Los_Angeles" })
+        .where(eq(customers.id, asleep.scope.customerId)),
+    );
+    const item = await addUpkeep(asleep.scope, { label: "massage", nextDueAt: null });
+    const now = h.clock.now();
+    // Six hundred of hers are due first: more than one pass reads.
+    await systemRun(h.metis.db, (tx) =>
+      tx.insert(timers).values(
+        Array.from({ length: 600 }, (_unused, index) => ({
+          customerId: asleep.scope.customerId,
+          kind: "upkeep_due" as const,
+          dueAt: new Date(now.getTime() - HOUR),
+          dedupeKey: `asleep-${index}`,
+          upkeepItemId: item,
+          createdAt: now,
+        })),
+      ),
+    );
+    await addUpkeep(awake.scope, { label: "haircut", nextDueAt: now });
+
+    expect((await h.metis.housekeeping()).timers.raised).toBe(1);
+    expect(h.messaging.bodies(awake.phone)).toEqual([nudge("haircut")]);
+    expect(h.messaging.bodies(asleep.phone)).toEqual([]);
+  });
+
+  it("will not link a timer or a watch to another customer's rows, whoever writes it", async () => {
+    const h = harness(database);
+    const mine = await newCustomer(h);
+    const theirs = await newCustomer(h);
+    const appointmentId = await addAppointment(h, theirs.scope, { startsAt: MONDAY_11 });
+    const upkeepItemId = await addUpkeep(theirs.scope, { label: "manicure", nextDueAt: null });
+    const [appointment] = await systemRun(h.metis.db, (tx) =>
+      tx.select().from(appointments).where(eq(appointments.id, appointmentId)),
+    );
+    const [theirEvent] = await systemRun(h.metis.db, (tx) =>
+      tx
+        .select({ id: events.id })
+        .from(events)
+        .where(eq(events.customerId, theirs.scope.customerId)),
+    );
+    const watch = (customerId: string, createdByEventId?: string) => ({
+      customerId,
+      connectedBusinessId: appointment?.connectedBusinessId ?? "",
+      businessName: "Luna Salon",
+      serviceIds: ["haircut"],
+      windowFrom: h.clock.now(),
+      windowTo: new Date(h.clock.now().getTime() + DAY),
+      nextPollAt: h.clock.now(),
+      ...(createdByEventId ? { createdByEventId } : {}),
+    });
+    const [theirWatch] = await systemRun(h.metis.db, (tx) =>
+      tx.insert(watches).values(watch(theirs.scope.customerId)).returning({ id: watches.id }),
+    );
+    const timer = (link: Record<string, string>, key: string) => ({
+      customerId: mine.scope.customerId,
+      kind: "upkeep_due" as const,
+      dueAt: h.clock.now(),
+      dedupeKey: key,
+      ...link,
+    });
+    // As the owner role, which row security does not hold back: only the paired links do.
+    const asOwner = (values: ReturnType<typeof timer>) =>
+      refusal(systemRun(h.metis.db, (tx) => tx.insert(timers).values(values)));
+    expect(await asOwner(timer({ appointmentId }, "x1"))).toContain(
+      "timers_appointment_id_same_customer",
+    );
+    expect(await asOwner(timer({ upkeepItemId }, "x2"))).toContain(
+      "timers_upkeep_item_id_same_customer",
+    );
+    expect(await asOwner(timer({ watchId: theirWatch?.id ?? "" }, "x3"))).toContain(
+      "timers_watch_id_same_customer",
+    );
+    expect(
+      await refusal(
+        systemRun(h.metis.db, (tx) =>
+          tx.insert(watches).values(watch(mine.scope.customerId, theirEvent?.id)),
+        ),
+      ),
+    ).toContain("watches_created_by_event_id_same_customer");
+    expect(await allTimers(h)).toEqual([]);
   });
 });
