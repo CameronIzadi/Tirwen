@@ -374,6 +374,8 @@ What the real Postgres run found: no difference from PGlite that needed a change
 
 What the Inngest run found before any review: the SDK chooses between its dev mode, which checks no signatures, and its cloud mode from the `INNGEST_DEV` environment variable. The mode is now set from `METIS_ENV`. It also found that Inngest does not keep one customer's events in the order they arrived. That is not fixed and is a known limit.
 
+2026-11-15: order within a customer is now kept by the runner. Each event gets a number from the database on arrival (`events.arrival`, migration `0005_arrival_order.sql`), and a queue job runs the customer's oldest unfinished event by that number (`Runner.processWaiting`), on the in-process queue and through Inngest. It has run in tests only, not on Inngest's dev server, and no second model has read it. The README's known limits say what it costs.
+
 ### First round: fail, fourteen findings
 
 **The Linq adapter and the web server: seven errors.**
@@ -458,6 +460,8 @@ What is still open, and stated in the README's known limits:
 1. **The Linq adapter has not met the live service.** Two of its rules may prove too strict against real traffic: a message must say that its thread is not a group and which line it was sent to, and a success must carry a UUID as its message id. Both fail loudly if so.
 2. **A text that Linq accepted and later failed to deliver stays recorded as sent.** The `message.failed` webhook is logged and not acted on.
 3. **Inngest does not keep one customer's events in order.**
+
+   2026-11-15: no longer open in this form. The runner keeps the order, by an arrival number the database gives each event. See the dated line above.
 4. **The check on Inngest's environment variables is made once, at start.**
 5. **A database error's own text is still stored on a failed event by the runner,** values included, when a write fails inside a run. The checks added to the model client stop the ways the reviews found of causing that from outside. The runner and the function that cleans error text are outside this branch.
 6. **The last fixes have not been read by a second model.**
@@ -700,6 +704,8 @@ Each fix in these two rounds was then taken out in turn, 44 removals in all, to 
 | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | With the application's clock set back between two of her messages, the later one carries the earlier time, and an older pick tried again after it booked | Listed. It needs a clock fault. An order number given to each event as it arrives would close it and needs a migration |
 | An action that an earlier try at the same event had recorded as approved before a crash was still sent after a resend that could not be confirmed        | Listed. It needs a crash and two delivery faults, and housekeeping would send that action in any case                  |
+
+2026-11-15: the order number that the first row asks for now exists (`events.arrival`). The checks behind rule 10 were not changed to use it and still read the time of arrival, so that row's limit stands.
 
 **Telling her a result.** All six reproductions fixed.
 

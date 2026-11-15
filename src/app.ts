@@ -178,7 +178,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
   if (config.QUEUE === "inngest") {
     const workflows = createWorkflows(
       {
-        processEvent: (eventId) => runner.processEvent(eventId),
+        processWaiting: (customerId) => runner.processWaiting(customerId),
         housekeeping,
       },
       {
@@ -192,7 +192,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     inngestHandler = workflows.handler;
   } else {
     inlineQueue = new InlineQueue(overrides.inlineQueueMode ?? "immediate");
-    inlineQueue.setHandler((job) => runner.processEvent(job.eventId));
+    inlineQueue.setHandler((job) => runner.processWaiting(job.customerId));
     queue = inlineQueue;
   }
 
