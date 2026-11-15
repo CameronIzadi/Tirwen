@@ -54,6 +54,28 @@ export function businessLabel(name: string | null | undefined): string {
   return cleanLabel(name, 120) || "the business";
 }
 
+// A clock time standing as a word of its own, such as "5:30", "5:30pm" or "17:05,".
+const CLOCK_TIME = /^\d{1,2}:\d\d(?:am|pm)?[.,)]?$/i;
+
+/**
+ * What someone said in a sentence, made safe to show: the report of a call, and what she
+ * asked the call for. It is cleaned word by word like any name from outside. The one
+ * difference is that a clock time keeps its colon: a name has no use for a colon, but a
+ * report is mostly about a time, and "5 30" reads badly. Only a whole word made of nothing
+ * but one or two digits, a colon and two digits is kept that way, so no link, placeholder
+ * or markup can ride on it.
+ */
+export function cleanSaid(value: unknown, max: number): string {
+  if (typeof value !== "string") {
+    return "";
+  }
+  const words = value
+    .split(/\s+/)
+    .map((word) => (CLOCK_TIME.test(word) ? word : cleanLabel(word, max)))
+    .filter((word) => word !== "");
+  return Array.from(words.join(" ")).slice(0, Math.max(0, max)).join("").trim();
+}
+
 /** The names of the businesses these calls went to, by call id. Call inside her scope. */
 export async function callBusinessNames(
   tx: Tx,
@@ -165,9 +187,9 @@ export async function loadHerList(tx: Tx, now: Date): Promise<HerList> {
       // What she asked for is the model's wording of her request, and the report is the
       // voice provider's wording of what a business said. Both are cleaned like any name
       // from outside before they are shown.
-      service: cleanLabel(asked.data.service, 80) || "an appointment",
-      askedFor: cleanLabel(asked.data.when, 80) || "a time that was not written down",
-      report: cleanLabel(call.outcome?.summary, 160),
+      service: cleanSaid(asked.data.service, 80) || "an appointment",
+      askedFor: cleanSaid(asked.data.when, 80) || "a time that was not written down",
+      report: cleanSaid(call.outcome?.summary, 160),
     });
   }
 

@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { call } from "../src/agent/models/scripted.js";
 import { toolsFor } from "../src/agent/tools.js";
 import { actions, appointments, ownEntries } from "../src/db/schema.js";
-import { herListText, loadHerList } from "../src/her-bookings/list.js";
+import { cleanSaid, herListText, loadHerList } from "../src/her-bookings/list.js";
 import { listText, listWhen, type TimedWords } from "../src/her-bookings/wording.js";
 import { startedBy, type Turn } from "./helpers.js";
 import {
@@ -479,5 +479,25 @@ describe("a run that her own message did not start", () => {
     // Her entries are as they were, and nothing but the one call she asked for went out.
     expect(await scope.run((tx) => tx.select().from(ownEntries))).toEqual(before);
     expect(h.voice.attempts).toBe(1);
+  });
+});
+
+describe("what a report said keeps a clock time and nothing else unusual", () => {
+  it("keeps the colon of a time that stands as a word of its own", () => {
+    expect(cleanSaid("Booked. Thursday at 5:30 with Kim", 160)).toBe(
+      "Booked. Thursday at 5:30 with Kim",
+    );
+    expect(cleanSaid("after 5:30pm, before 17:05.", 80)).toBe("after 5:30pm, before 17:05.");
+  });
+
+  it("still takes out links, placeholders, markup and line breaks, colons included", () => {
+    expect(cleanSaid("Pay at https://pay.test/5:30 now", 160)).toBe("Pay at now");
+    expect(cleanSaid("see pay.test:80 or www.x.test", 160)).toBe("see or");
+    expect(cleanSaid("{{secret:approval_link}} 5:30", 160)).toBe("secret approval link 5:30");
+    expect(cleanSaid("Booked\n12:00:00 <b>5:30</b> a:b 123:45 5:3", 160)).toBe(
+      "Booked 12 00 00 b 5 30 /b a b 123 45 5 3",
+    );
+    expect(cleanSaid("x".repeat(300), 160)).toHaveLength(160);
+    expect(cleanSaid(undefined, 160)).toBe("");
   });
 });
