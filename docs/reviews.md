@@ -768,3 +768,11 @@ It found four of its nine statements to hold in full: only four fields of a list
 It found one of its ten statements to hold in full: a run started by outside content is offered neither tool and cannot run them.
 
 Each of the six fixes has a test, and the two for ordinary use were checked by taking the fix out: the test fails without it.
+
+### Second round: one narrow check of the six fixes
+
+Sol was given the two earlier results and the diff of what had changed, and told to stop after checking the fixes. It confirmed five of the six: each does what it claims, its test fails without it, and it brought no new fault. It ran 142,000 generated phone fields through `cleanPhone` with no mismatch.
+
+It called the sixth partly fixed, on one case. Her list held a number of hers for the business, a call to a found place waited for her tap, she then gave the business the very number the place has, and her tap on the older link placed the call. That is left as it is: the call goes to the number the page named, which is also the number she has just given. The check asks only that the number on file is still what it was, or is already the place's.
+
+Review of this part stopped here, after two rounds, as the rule set at the start says. Nothing in it has been read by a second model since commit `a7b7abe`, and that commit's code is what the second round read.
