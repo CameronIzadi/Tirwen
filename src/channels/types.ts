@@ -2,11 +2,32 @@
 // for calls) gets one adapter behind these interfaces. Linq has one, in linq.ts, which met
 // the live service once, in part, on 2026-11-15. Voice has none.
 
+/**
+ * One picture on an outgoing text. Code builds every one of these from a stored row at
+ * send time (docs/pictures.md): the model never supplies an address or bytes.
+ *
+ * `url` is for a public picture, such as a product's: the provider fetches it. `bytes` is
+ * for a picture of hers, which has no address anywhere: the adapter hands the bytes to the
+ * provider itself. `pictureId` says which row in `pictures` the bytes belong to.
+ */
+export type OutboundMedia =
+  | { url: string }
+  | { bytes: Uint8Array; mediaType: string; filename: string; pictureId: string };
+
 export interface OutboundMessage {
   to: string;
   channel: "imessage" | "sms";
   body: string;
-  media?: { url: string }[];
+  media?: OutboundMedia[];
+}
+
+export interface SendResult {
+  providerRef: string;
+  /**
+   * For each picture that was handed over as bytes: the provider's own name for the copy
+   * it now holds, so that copy can be removed later with forgetMedia.
+   */
+  mediaRefs?: { pictureId: string; ref: string }[];
 }
 
 export interface MessagingAdapter {
@@ -16,7 +37,13 @@ export interface MessagingAdapter {
    * When false, a send whose outcome is unknown is never tried again.
    */
   readonly idempotent: boolean;
-  send(message: OutboundMessage, idempotencyKey: string): Promise<{ providerRef: string }>;
+  send(message: OutboundMessage, idempotencyKey: string): Promise<SendResult>;
+  /**
+   * Removes the provider's own copy of a picture, by the name `send` returned for it or
+   * the id an incoming picture came with. Left out by a provider that keeps none.
+   * Errors carry fixed wording only.
+   */
+  forgetMedia?(ref: string): Promise<void>;
 }
 
 /** Everything the voice agent is given for one call. Built by code, not by the model. */

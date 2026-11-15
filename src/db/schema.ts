@@ -29,7 +29,8 @@ export type ActionKind =
   | "call.place"
   | "payment.make"
   | "booking.make"
-  | "booking.cancel";
+  | "booking.cancel"
+  | "picture.make";
 export type ActionStatus =
   | "awaiting_approval"
   | "approved"
@@ -169,7 +170,15 @@ export const messages = pgTable(
     senderKind: text("sender_kind").$type<"customer" | "metis">().notNull(),
     /** For outgoing messages this is the text with secrets left as placeholders. */
     body: text("body").notNull(),
-    media: jsonb("media").$type<{ url: string; contentType?: string }[]>().notNull().default([]),
+    /**
+     * The pictures that came with or went out with this message, by the id of their row in
+     * `pictures`, and a count of the attachments that came with it and were not kept.
+     * Never an address and never bytes (docs/pictures.md).
+     */
+    media: jsonb("media")
+      .$type<({ picture: string } | { notKept: number })[]>()
+      .notNull()
+      .default([]),
     externalId: text("external_id"),
     createdAt: createdAt(),
   },
@@ -710,5 +719,117 @@ export const places = pgTable(
   (t) => [
     uniqueIndex("places_text_option").on(t.textActionId, t.optionNumber),
     index("places_customer_retired").on(t.customerId, t.retiredAt),
+  ],
+);
+
+/**
+ * A product a search found for her, as cleaned by the product desk. Stored before anything
+ * is shown: a text can show her a product only by naming its row here, and the picture
+ * that goes with it is the address stored on that row (docs/pictures.md).
+ */
+export const products = pgTable(
+  "products",
+  {
+    id: id(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    /** Which provider found it, such as "fake". */
+    provider: text("provider").notNull(),
+    /** The provider's own id for the product. */
+    providerRef: text("provider_ref").notNull(),
+    name: text("name").notNull(),
+    shop: text("shop").notNull(),
+    priceCents: integer("price_cents").notNull(),
+    /** Sizes or shades, each a short cleaned label. */
+    options: jsonb("options").$type<string[]>().notNull().default([]),
+    /** The product's page: https, on a host the provider's adapter names. Null when it had none that passed. */
+    pageUrl: text("page_url"),
+    /** The product's picture, under the same rule. Null when it had none that passed. */
+    pictureUrl: text("picture_url"),
+    expiresAt: ts("expires_at").notNull(),
+    /** Set by code, once, when a text that shows it is recorded as sent. */
+    shownAt: ts("shown_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [index("products_customer_created").on(t.customerId, t.createdAt)],
+);
+
+export type PictureMakeStatus = "planned" | "asking" | "made" | "failed" | "unknown";
+
+/**
+ * One picture asked of the image maker. Written, as "planned", in the step that records
+ * the request, and marked "asking" before the maker is asked. A row that reached "asking"
+ * is never asked for again, whatever became of it.
+ */
+export const pictureMakes = pgTable(
+  "picture_makes",
+  {
+    id: id(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    /** The picture.make action this is one part of. */
+    actionId: uuid("action_id")
+      .notNull()
+      .references(() => actions.id),
+    /** Its place in the request, from 1. Pictures are sent to her in this order. */
+    position: integer("position").notNull(),
+    /** The model's short name for it, such as a day of the week. Cleaned by code. */
+    label: text("label").notNull(),
+    /** The model's description of the picture. The maker is given it inside fixed wording. */
+    description: text("description").notNull(),
+    /** The ids of her own pictures that are handed to the maker with it. */
+    uses: jsonb("uses").$type<string[]>().notNull(),
+    status: text("status").$type<PictureMakeStatus>().notNull(),
+    /** Why it failed, in fixed words. Never the maker's own words. */
+    error: text("error"),
+    /** What it cost, in millionths of a US dollar. Null until the maker has answered. */
+    costMicros: bigint("cost_micros", { mode: "number" }),
+    createdAt: createdAt(),
+    askedAt: ts("asked_at"),
+    settledAt: ts("settled_at"),
+  },
+  (t) => [
+    uniqueIndex("picture_makes_action_position").on(t.actionId, t.position),
+    index("picture_makes_customer_created").on(t.customerId, t.createdAt),
+  ],
+);
+
+export type PictureSource = "hers" | "made";
+
+/**
+ * A picture Metis keeps for her: one she sent, or one it made for her. This row holds no
+ * bytes and no address. The bytes are in the blob store, sealed, under this row's id.
+ */
+export const pictures = pgTable(
+  "pictures",
+  {
+    /** Also the name of the blob. For a picture she sent, the intake chose it on arrival. */
+    id: id(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    source: text("source").$type<PictureSource>().notNull(),
+    /** For one Metis made: the row in picture_makes that made it. */
+    makeId: uuid("make_id").references(() => pictureMakes.id),
+    mediaType: text("media_type").notNull(),
+    bytes: integer("bytes").notNull(),
+    width: integer("width").notNull(),
+    height: integer("height").notNull(),
+    /**
+     * The texting provider's own names for copies it holds of this picture, such as an
+     * attachment id, so that they can be removed when the picture is.
+     */
+    providerRefs: jsonb("provider_refs").$type<string[]>().notNull().default([]),
+    /** When the bytes are due to be deleted. */
+    expiresAt: ts("expires_at").notNull(),
+    /** Set once, when the bytes were deleted: at her word, or because the time ran out. */
+    deletedAt: ts("deleted_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("pictures_customer_created").on(t.customerId, t.createdAt),
+    uniqueIndex("pictures_make").on(t.makeId),
   ],
 );

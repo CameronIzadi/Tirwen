@@ -12,7 +12,25 @@ export const MessageReceived = z.object({
   channel: z.enum(["imessage", "sms"]),
   from: z.string().regex(E164),
   body: z.string().min(1).max(10_000),
-  media: z.array(z.object({ url: z.url(), contentType: z.string().optional() })).optional(),
+  /**
+   * The pictures that came with the text and were kept: fetched once on arrival, checked,
+   * re-encoded and put in the blob store's "incoming" area under these ids (the picture
+   * intake, src/pictures/intake.ts). The event never holds an address or bytes: a
+   * provider's address for a picture can be a signed one, and events are stored.
+   */
+  pictures: z
+    .array(
+      z.object({
+        id: z.uuid(),
+        bytes: z.number().int().positive(),
+        width: z.number().int().positive(),
+        height: z.number().int().positive(),
+      }),
+    )
+    .max(20)
+    .optional(),
+  /** How many attachments came with the text and were not kept, whatever the reason. */
+  attachmentsNotKept: z.number().int().positive().max(1000).optional(),
 });
 
 /** The result of a booking call, as reported by the voice provider. Outside content: not trusted. */

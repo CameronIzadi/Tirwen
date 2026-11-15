@@ -62,8 +62,33 @@ export const MessagePayload = z.object({
       ends: z.object({ id: z.uuid(), as: z.enum(["replaced", "removed"]) }).optional(),
     })
     .optional(),
+  /**
+   * The pictures this text carries, each named by a stored row: a product a search found,
+   * or a picture Metis made for her. Never an address and never bytes. Code resolves each
+   * row at send time: a product's stored picture address, or a made picture's bytes from
+   * the blob store. A text whose pictures cannot all be resolved is not sent.
+   */
+  pictures: z
+    .array(z.union([z.object({ product: z.uuid() }), z.object({ made: z.uuid() })]))
+    .min(1)
+    .max(10)
+    .optional(),
 });
 export type MessagePayload = z.infer<typeof MessagePayload>;
+
+/**
+ * A request to the image maker: the rows in picture_makes written in the same step as this
+ * action. Everything the maker is given is read from those rows and from her stored
+ * pictures at the moment it is asked. The model names her pictures by id and describes
+ * what it wants, and supplies no picture and no address.
+ */
+export const PictureMakePayload = z.object({
+  conversationId: z.uuid(),
+  makeIds: z.array(z.uuid()).min(1).max(20),
+  size: z.string().regex(/^[0-9]{3,4}x[0-9]{3,4}$/),
+  quality: z.enum(["low", "medium", "high"]),
+});
+export type PictureMakePayload = z.infer<typeof PictureMakePayload>;
 
 /** A booking call to one of her businesses. */
 export const CallPayload = z.object({

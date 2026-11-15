@@ -1155,10 +1155,16 @@ describe("the Linq webhook", () => {
     const response = await deliver(app, payload);
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ status: "accepted" });
-    expect((await stored(app.metis, messageId(payload)))[0]?.payload).toMatchObject({
-      body: LINQ_MEDIA_ONLY_BODY,
-      media: [{ url: "https://cdn.linqapp.com/c.jpg", contentType: `image/${mark}jp${mark}eg` }],
-    });
+    const row = (await stored(app.metis, messageId(payload)))[0]?.payload;
+    expect(row).toMatchObject({ body: LINQ_MEDIA_ONLY_BODY });
+    // No address is stored with the event, usable or not.
+    expect(row).not.toHaveProperty("media");
+    expect(JSON.stringify(row)).not.toContain("cdn.linqapp.com");
+    const read = readLinqEvent(payload, { ourNumber: OUR_NUMBER, now: app.clock.now() });
+    expect(read.kind === "message" && read.attachments).toBe(3);
+    expect(read.kind === "message" && read.media).toEqual([
+      { url: "https://cdn.linqapp.com/c.jpg", mimeType: `image/${mark}jp${mark}eg` },
+    ]);
 
     // Attachments with no usable address at all still count as a message.
     const none = received(app.clock, {
@@ -1240,16 +1246,50 @@ describe("the Linq webhook", () => {
       // The router's channels have no RCS.
       channel: "sms",
       body: `Like this one\nhttps://shop.test/dress\n${LINQ_UNREADABLE_PART_BODY}\nin a medium`,
-      media: [{ url: photo.url, contentType: "image/jpeg" }],
     });
+    // The attachment's address is handed on beside the event and is not in what is stored.
+    const storedMixed = (await stored(app.metis, messageId(mixed)))[0]?.payload;
+    expect(storedMixed).not.toHaveProperty("media");
+    expect(JSON.stringify(storedMixed)).not.toContain("signature=abc");
+    const readMixed = readLinqEvent(mixed, { ourNumber: OUR_NUMBER, now: app.clock.now() });
+    expect(readMixed.kind === "message" && readMixed.attachments).toBe(2);
+    expect(readMixed.kind === "message" && readMixed.media).toEqual([
+      { url: photo.url, id: photo.id, mimeType: "image/jpeg" },
+    ]);
 
     const only = received(app.clock, { parts: [photo], service: "SMS" });
     expect(await (await deliver(app, only)).json()).toEqual({ status: "accepted" });
     expect((await stored(app.metis, messageId(only)))[0]?.payload).toMatchObject({
       channel: "sms",
       body: LINQ_MEDIA_ONLY_BODY,
-      media: [{ url: photo.url, contentType: "image/jpeg" }],
     });
+    expect((await stored(app.metis, messageId(only)))[0]?.payload).not.toHaveProperty("media");
+  });
+
+  it("hands on an attachment's address only when it is https on Linq's own host", () => {
+    const clock = new ManualClock();
+    const addresses = [
+      "https://cdn.linqapp.com/a.jpg",
+      "http://cdn.linqapp.com/b.jpg",
+      "https://cdn.linqapp.com.evil.test/c.jpg",
+      "https://evil.test/cdn.linqapp.com/d.jpg",
+      "https://user:pass@cdn.linqapp.com/e.jpg",
+      "https://cdn.linqapp.com:8443/f.jpg",
+      "https://cdn.linqapp.com@evil.test/g.jpg",
+      "https://169.254.169.254/latest/meta-data",
+      "file:///etc/passwd",
+      "not an address",
+    ];
+    const read = readLinqEvent(
+      received(clock, {
+        parts: addresses.map((url) => ({ type: "media", url, mime_type: "image/jpeg" })),
+      }),
+      { ourNumber: OUR_NUMBER, now: clock.now() },
+    );
+    expect(read.kind === "message" && read.attachments).toBe(addresses.length);
+    expect(read.kind === "message" && read.media.map((entry) => entry.url)).toEqual([
+      "https://cdn.linqapp.com/a.jpg",
+    ]);
   });
 
   it("keeps none of a text that is too long, so that no cut instruction is acted on", async () => {
@@ -1261,10 +1301,8 @@ describe("the Linq webhook", () => {
     });
     expect(await (await deliver(app, long)).json()).toEqual({ status: "accepted" });
     const [row] = await stored(app.metis, messageId(long));
-    expect(row?.payload).toMatchObject({
-      body: LINQ_TOO_LONG_BODY,
-      media: [{ url: photo.url, contentType: "image/jpeg" }],
-    });
+    expect(row?.payload).toMatchObject({ body: LINQ_TOO_LONG_BODY });
+    expect(row?.payload).not.toHaveProperty("media");
     expect(JSON.stringify(row?.payload)).not.toContain("aaaa");
     expect(JSON.stringify(row?.payload)).not.toContain("Do NOT book it");
 
@@ -1319,7 +1357,7 @@ describe("the Linq webhook", () => {
     expect(bodyOf([{ type: "text", value: `${room}z` }, clip])).toBe(`${room}z`);
   });
 
-  it("keeps every attachment that comes in, however many", () => {
+  it("counts every attachment that comes in, and hands on the addresses of the first forty", () => {
     const clock = new ManualClock();
     const many = received(clock, {
       parts: Array.from({ length: 45 }, (_, index) => ({
@@ -1329,7 +1367,8 @@ describe("the Linq webhook", () => {
       })),
     });
     const read = readLinqEvent(many, { ourNumber: OUR_NUMBER, now: clock.now() });
-    expect(read.kind === "message" && read.event.media).toHaveLength(45);
+    expect(read.kind === "message" && read.attachments).toBe(45);
+    expect(read.kind === "message" && read.media).toHaveLength(40);
   });
 
   it("never throws, whatever it is handed", () => {

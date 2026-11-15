@@ -598,6 +598,8 @@ export class Outbox {
         return this.makeBooking(scope, action);
       case "booking.cancel":
         return this.cancelBooking(scope, action);
+      case "picture.make":
+        throw new DefiniteFailure("making pictures is not connected yet");
     }
   }
 

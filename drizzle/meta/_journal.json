@@ -99,6 +99,20 @@
       "when": 1794769380661,
       "tag": "0013_places_security",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1794770322875,
+      "tag": "0014_pictures_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1794770335421,
+      "tag": "0015_pictures_security",
+      "breakpoints": true
     }
   ]
 }

@@ -30,6 +30,27 @@ export const LINQ_TOO_LONG_BODY = "[a message too long to be read here. Its word
 export const LINQ_UNREADABLE_PART_BODY = "[a card or app message, which cannot be read here]";
 /** The one webhook layout this file reads. */
 export const LINQ_WEBHOOK_VERSION = "2026-02-03";
+/**
+ * The only hosts an incoming attachment is fetched from. Linq's attachments guide, read on
+ * 2026-11-15: "Allowlist exactly one outbound domain: cdn.linqapp.com."
+ */
+export const LINQ_MEDIA_HOSTS: readonly string[] = ["cdn.linqapp.com"];
+/** The most attachments of one message whose addresses are handed on. All of them are counted. */
+export const LINQ_MAX_MEDIA_READ = 40;
+
+/**
+ * One attachment of an incoming message, for the picture intake to fetch at once. It is
+ * handed over beside the event and is never part of it: the address can be a signed one,
+ * and the event is stored.
+ */
+export interface LinqInboundMedia {
+  /** https, on one of LINQ_MEDIA_HOSTS, exactly as Linq wrote it. */
+  url: string;
+  /** Linq's id for the attachment, when it gave one in the form of a UUID. */
+  id?: string;
+  /** What Linq says the file is. Never trusted: the bytes are identified again. */
+  mimeType?: string;
+}
 
 /** The same pattern the router uses for a customer's number. */
 const E164 = /^\+[1-9]\d{6,14}$/;
@@ -147,7 +168,11 @@ export class LinqMessaging implements MessagingAdapter {
     if (media.length > MAX_MEDIA) {
       throw new DefiniteFailure("not sent to Linq: more than 40 attachments");
     }
-    if (media.some((entry) => !entry.url.startsWith("https://"))) {
+    const byAddress = media.flatMap((entry) => ("url" in entry ? [entry] : []));
+    if (byAddress.length !== media.length) {
+      throw new DefiniteFailure("not sent to Linq: a picture given as bytes cannot be sent yet");
+    }
+    if (byAddress.some((entry) => !entry.url.startsWith("https://"))) {
       throw new DefiniteFailure("not sent to Linq: an attachment's address is not https");
     }
     if (!E164.test(message.to)) {
@@ -162,7 +187,7 @@ export class LinqMessaging implements MessagingAdapter {
       message: {
         parts: [
           { type: "text", value: message.body },
-          ...media.map((entry) => ({ type: "media", url: entry.url })),
+          ...byAddress.map((entry) => ({ type: "media", url: entry.url })),
         ],
         idempotency_key: idempotencyKey,
       },
@@ -358,7 +383,14 @@ export function verifyLinqSignature(
 }
 
 export type LinqEvent =
-  | { kind: "message"; event: ReceivedEvent }
+  | {
+      kind: "message";
+      event: ReceivedEvent;
+      /** The attachments whose addresses may be fetched. Not stored anywhere by this file. */
+      media: LinqInboundMedia[];
+      /** How many attachments the message had, fetchable or not. */
+      attachments: number;
+    }
   | {
       kind: "ignored";
       reason: string;
@@ -387,7 +419,26 @@ const ReceivedData = z.object({
   reconciled_at: z.unknown().optional(),
 });
 
-const MediaUrl = z.url();
+/**
+ * Whether an attachment's address is one the intake may fetch: https, on one of Linq's
+ * own hosts, on the default port and with no user name or password in it. Anything else
+ * is a place someone else chose, and is not handed on.
+ */
+function fetchableMedia(address: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(address);
+  } catch {
+    return false;
+  }
+  return (
+    url.protocol === "https:" &&
+    LINQ_MEDIA_HOSTS.includes(url.hostname) &&
+    url.port === "" &&
+    url.username === "" &&
+    url.password === ""
+  );
+}
 
 /** Why a message.failed is called out: see ignoredFailure. */
 export const LINQ_FAILED_REASON =
@@ -495,7 +546,7 @@ function read(raw: unknown, options: { ourNumber: string; now: Date }): LinqEven
   }
 
   const words: string[] = [];
-  const media: { url: string; contentType?: string }[] = [];
+  const media: LinqInboundMedia[] = [];
   let attachments = 0;
   // Where among her words the first card stood, if there was one.
   let cardAt: number | undefined;
@@ -509,16 +560,22 @@ function read(raw: unknown, options: { ourNumber: string; now: Date }): LinqEven
       }
     } else if (part.type === "media") {
       attachments += 1;
-      // Stored as Linq hands it over. The address may stop working later. One that could
-      // not be stored, or is not an address, is left out, and the attachment still counts.
+      // Handed on beside the event, for the intake to fetch once, and never stored. An
+      // address that is not on Linq's own host is left out, and the attachment still counts.
       if (
+        media.length < LINQ_MAX_MEDIA_READ &&
         typeof part.url === "string" &&
+        part.url.length <= 4000 &&
+        // An address with a NUL or half a character in it is not one Linq wrote.
         storable(part.url) === part.url &&
-        MediaUrl.safeParse(part.url).success
+        fetchableMedia(part.url)
       ) {
         media.push({
           url: part.url,
-          ...(typeof part.mime_type === "string" ? { contentType: storable(part.mime_type) } : {}),
+          ...(typeof part.id === "string" && UUID.test(part.id) ? { id: part.id } : {}),
+          ...(typeof part.mime_type === "string" && part.mime_type.length <= 100
+            ? { mimeType: storable(part.mime_type) }
+            : {}),
         });
       }
     } else if (cardAt === undefined) {
@@ -577,11 +634,10 @@ function read(raw: unknown, options: { ourNumber: string; now: Date }): LinqEven
     channel: data.service === "iMessage" ? "imessage" : "sms",
     from,
     body,
-    ...(media.length > 0 ? { media } : {}),
   });
   if (!event.success) {
     // Checked here so the router never drops, in silence, an event this file built.
     return unreadable("the message could not be put in the router's form");
   }
-  return { kind: "message", event: event.data };
+  return { kind: "message", event: event.data, media, attachments };
 }

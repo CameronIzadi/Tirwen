@@ -16,7 +16,18 @@ export interface ToolCall {
 }
 
 export type ModelMessage =
-  | { role: "user"; content: string }
+  | {
+      role: "user";
+      content: string;
+      /**
+       * Her pictures that came with this message, each named by the id of its row in
+       * `pictures`, in order. A picture is never carried here: these messages are also
+       * what the trace of a run records, and the trace must never hold a picture's bytes.
+       * The bytes travel beside the messages, in ModelRequest.pictures, for the length of
+       * one request.
+       */
+      pictures?: string[];
+    }
   | { role: "assistant"; content: string }
   | { role: "assistant_tool_calls"; calls: ToolCall[] }
   | { role: "tool"; callId: string; content: string };
@@ -35,6 +46,12 @@ export interface ModelRequest {
   tools: ToolSpec[];
   /** Left out, the provider's own default applies. */
   effort?: ReasoningEffort | undefined;
+  /**
+   * The bytes of the pictures the messages name, by picture id. Held in memory for this
+   * request only and never stored or logged. A picture a message names that is not here
+   * is given to the model as a fixed line of text saying it is no longer kept.
+   */
+  pictures?: ReadonlyMap<string, { bytes: Uint8Array; mediaType: string }> | undefined;
 }
 
 export interface ModelResponse {

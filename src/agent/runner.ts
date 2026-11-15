@@ -300,7 +300,6 @@ export class Runner {
               direction: "in",
               senderKind: "customer",
               body: message.body,
-              media: message.media ?? [],
               // Two providers can hand out the same id, so the provider's name is part of it.
               externalId: `${message.source}:${message.externalId}`,
               createdAt: this.deps.clock.now(),
