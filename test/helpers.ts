@@ -181,6 +181,8 @@ export function harness(
     placeProviders?: readonly PlaceProvider[];
     /** How long a place search may take. */
     placeReadTimeoutMs?: number;
+    /** Settings on top of the harness's own, such as different models for talking and acting. */
+    settings?: Record<string, string>;
     /** Turns on the rule that a number must have signed up. Off unless a test asks. */
     signUpRequired?: boolean;
     /** Says a contact card is set up for the line. Off unless a test asks. */
@@ -201,6 +203,11 @@ export function harness(
     // that has not signed up is switched on by the tests that are about it.
     SIGNUP_REQUIRED: options.signUpRequired ? "on" : "off",
     CONTACT_CARD: options.contactCard ? "on" : "off",
+    // One model for talking and acting, so a run never moves between models. The scripts
+    // in these tests are one model's answers in order, and the rules they test are checked
+    // by code whichever model proposed. The move itself is tested in test/runner.test.ts.
+    MODEL_TALK: "gpt-6.1-sol",
+    ...options.settings,
   } as NodeJS.ProcessEnv);
   const metis = createMetis(config, {
     database,

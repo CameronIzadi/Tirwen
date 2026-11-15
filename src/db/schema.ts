@@ -218,6 +218,16 @@ export const events = pgTable(
   ],
 );
 
+export interface TokenCounts {
+  inputTokens: number;
+  outputTokens: number;
+}
+
+export interface RunUsage extends Partial<TokenCounts> {
+  /** Left out on runs from before 2026-11-15, which had one model each. */
+  byModel?: Record<string, TokenCounts>;
+}
+
 /** One short model run for one event. */
 export const runs = pgTable(
   "runs",
@@ -233,14 +243,21 @@ export const runs = pgTable(
     trust: text("trust").$type<Trust>().notNull(),
     steps: integer("steps").notNull().default(0),
     outcome: text("outcome"),
-    usage: jsonb("usage").$type<Record<string, number>>(),
+    /** Token totals for the run, and under `byModel` the same counts for each model that answered. */
+    usage: jsonb("usage").$type<RunUsage>(),
     startedAt: ts("started_at").notNull().defaultNow(),
     finishedAt: ts("finished_at"),
   },
   (t) => [index("runs_customer").on(t.customerId)],
 );
 
-export type RunStepKind = "context" | "model" | "tool_result";
+/**
+ * "model_set_aside" is an answer from the first model that asked for a tool that acts.
+ * None of it was carried out or sent: the step was asked again of the acting model. It
+ * has a kind of its own so that nothing reading "model" steps takes its tool calls for
+ * ones that ran.
+ */
+export type RunStepKind = "context" | "model" | "model_set_aside" | "tool_result";
 
 /**
  * How a run got to its reply: what the model was given, each answer it gave and what code

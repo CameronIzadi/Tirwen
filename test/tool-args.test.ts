@@ -16,9 +16,9 @@ import {
   readArguments,
 } from "../src/agent/arguments.js";
 import { OpenAIModel } from "../src/agent/models/openai.js";
-import { call } from "../src/agent/models/scripted.js";
+import { call, type Script } from "../src/agent/models/scripted.js";
 import { NOTHING_SAID_TEXT } from "../src/agent/runner.js";
-import { executeTool, type ToolContext, toolsFor } from "../src/agent/tools.js";
+import { executeTool, type ToolContext, toolActs, toolsFor } from "../src/agent/tools.js";
 import type { Database } from "../src/db/client.js";
 import { actions, events, ownEntries, places, runs, type Trust, tasks } from "../src/db/schema.js";
 import { systemRun } from "../src/db/scope.js";
@@ -725,6 +725,157 @@ describe("a run her own text started never ends with nothing said to her", () =>
     });
     expect(report.status).toBe("accepted");
     expect(h.messaging.bodies(phone)).toEqual(["Calling them now."]);
+  });
+});
+
+describe("reading arguments and moving between two models", () => {
+  const TERRA = "gpt-6.1-terra";
+  const SOL = "gpt-6.1-sol";
+  const TWO_MODELS = { MODEL_TALK: TERRA, MODEL_ACT: SOL };
+  const DINNER = {
+    title: "Dinner with Jen",
+    starts_at: "2026-11-19T19:00:00-05:00",
+    place: "Lilia",
+    call_id: ZERO,
+  };
+  /** The first model's answer, and then whatever the acting model does with the step. */
+  const firstThen =
+    (
+      first: ReturnType<typeof call>[],
+      acting: (outputs: Record<string, unknown>[]) => ReturnType<typeof call>[],
+    ): Script =>
+    (request) => {
+      const outputs = toolOutputs(request);
+      if (request.model === SOL) {
+        return { toolCalls: acting(outputs) };
+      }
+      return { toolCalls: outputs.length === 0 ? first : [] };
+    };
+
+  it("decides whether a tool acts from its declaration alone, whatever the arguments hold", async () => {
+    expect(toolActs("book_offer")).toBe(true);
+    expect(toolActs("add_own_entry")).toBe(false);
+    // An offer_id the shared step would refuse. The answer is set aside all the same:
+    // nothing of the arguments is read to decide it.
+    const acts = harness(database, {
+      settings: TWO_MODELS,
+      script: firstThen([call("book_offer", { offer_id: ZERO })], (outputs) =>
+        outputs.length === 0 ? [call("reply_to_customer", { text: "Which time?" })] : [],
+      ),
+    });
+    await acts.text(newPhone(), "2");
+    expect(acts.model.requests.map((request) => request.model)).toEqual([TERRA, SOL, SOL]);
+    // Nothing that is not valid JSON is read either.
+    const broken = harness(database, {
+      settings: TWO_MODELS,
+      script: firstThen(
+        [{ id: "call_1", name: "book_offer", arguments: "{not json" }],
+        (outputs) =>
+          outputs.length === 0 ? [call("reply_to_customer", { text: "Which time?" })] : [],
+      ),
+    });
+    await broken.text(newPhone(), "2");
+    expect(broken.model.requests.map((request) => request.model)).toEqual([TERRA, SOL, SOL]);
+
+    // A tool that does not act stays with the first model, and its all-zeros id is read
+    // as absent there as anywhere.
+    const stays = harness(database, {
+      settings: TWO_MODELS,
+      script: firstThen([call("add_own_entry", DINNER)], () => []),
+    });
+    const phone = newPhone();
+    await stays.text(phone, "dinner w jen thursday 7pm at lilia, add it");
+    expect(stays.model.requests.map((request) => request.model)).toEqual([TERRA, TERRA]);
+    expect(stays.messaging.bodies(phone)).toEqual([
+      "On your list: Dinner with Jen at Lilia, Thu, Nov 19 at 7:00 PM. Tell me if any of that is wrong.",
+    ]);
+  });
+
+  it("neither reads nor carries out the calls of an answer that was set aside", async () => {
+    const h = harness(database, {
+      settings: TWO_MODELS,
+      // Set aside: an entry that would be stored if it were read, beside a call that acts
+      // and that the shared step would answer with a refusal.
+      script: firstThen(
+        [call("add_own_entry", DINNER), call("book_offer", { offer_id: ZERO })],
+        (outputs) => (outputs.length === 0 ? [call("reply_to_customer", { text: "Hi." })] : []),
+      ),
+    });
+    const phone = newPhone();
+    await h.text(phone, "2");
+    expect(h.model.requests.map((request) => request.model)).toEqual([TERRA, SOL, SOL]);
+    expect(h.messaging.bodies(phone)).toEqual(["Hi."]);
+    const scope = await h.scopeFor(phone);
+    expect(await scope.run((tx) => tx.select().from(ownEntries))).toEqual([]);
+    // The only tool result any model was shown is the reply's. A set-aside call that had
+    // been read would have left the step's refusal, or an entry, behind it.
+    const shown = h.model.requests.flatMap((request) => toolOutputs(request));
+    expect(JSON.stringify(shown)).not.toContain("all-zeros placeholder");
+    expect(shown.every((output) => output.status === "sent")).toBe(true);
+    const [run] = await scope.run((tx) => tx.select().from(runs));
+    expect(run?.outcome).toBe("reply_to_customer");
+  });
+
+  it("sends the fixed line once when a run moved to the acting model and then said nothing", async () => {
+    const h = harness(database, {
+      settings: TWO_MODELS,
+      nothingSaidLine: true,
+      script: firstThen([call("book_offer", { offer_id: ZERO })], () => []),
+    });
+    const phone = newPhone();
+    await h.text(phone, "2");
+    expect(h.model.requests.map((request) => request.model)).toEqual([TERRA, SOL]);
+    expect(h.messaging.bodies(phone)).toEqual([NOTHING_SAID_TEXT]);
+  });
+
+  it("sends no fixed line when the first answer was set aside and the second replied", async () => {
+    const h = harness(database, {
+      settings: TWO_MODELS,
+      nothingSaidLine: true,
+      script: firstThen(
+        // The set-aside answer had a reply of its own, which is not sent and does not count.
+        [
+          call("reply_to_customer", { text: "TERRA says booked." }),
+          call("book_offer", { offer_id: ZERO }),
+        ],
+        (outputs) =>
+          outputs.length === 0 ? [call("reply_to_customer", { text: "Which time?" })] : [],
+      ),
+    });
+    const phone = newPhone();
+    await h.text(phone, "2");
+    expect(h.messaging.bodies(phone)).toEqual(["Which time?"]);
+  });
+
+  it("declares the tools the same way whichever model is asked", async () => {
+    const bodies: { model: string; tools: Record<string, unknown>[] }[] = [];
+    const model = new OpenAIModel({
+      apiKey: "test-key",
+      fetch: (async (_url: unknown, init?: RequestInit) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return new Response(JSON.stringify({ status: "completed", output: [] }), { status: 200 });
+      }) as typeof fetch,
+    });
+    for (const name of [TERRA, SOL]) {
+      await model.respond({ model: name, system: "", messages: [], tools: toolsFor("customer") });
+    }
+    expect(bodies.map((body) => body.model)).toEqual([TERRA, SOL]);
+    expect(bodies[0]?.tools).toEqual(bodies[1]?.tools);
+    for (const body of bodies) {
+      const sent = body.tools.find((tool) => tool.name === "add_own_entry")?.parameters as {
+        required: string[];
+        properties: Record<string, { type: unknown }>;
+      };
+      expect(sent.required).toEqual(["title", "starts_at", "place", "call_id"]);
+      expect(sent.properties.call_id?.type).toEqual(["string", "null"]);
+    }
+    // And the runner hands both models the same tools to declare.
+    const h = harness(database, {
+      settings: TWO_MODELS,
+      script: firstThen([call("book_offer", { offer_id: ZERO })], () => []),
+    });
+    await h.text(newPhone(), "2");
+    expect(h.model.requests[1]?.tools).toEqual(h.model.requests[0]?.tools);
   });
 });
 

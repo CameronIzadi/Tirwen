@@ -2,6 +2,8 @@
 // that is not (her name, the code, her number) goes through escapeHtml. There is no
 // script and no outside file: the headers forbid both, and the pages need neither.
 
+import { qrSvg } from "./qr.js";
+
 export function escapeHtml(value: string): string {
   return value
     .replaceAll("&", "&amp;")
@@ -27,6 +29,8 @@ button.plain{background:transparent;color:#c15f3c;border:1px solid #c15f3c}
 .small{font-size:.85rem;color:#6b6a64}
 .brand{font-weight:700;letter-spacing:.02em;color:#141413;margin:0 0 2rem}
 .error{color:#9a3412}
+.scan{text-align:center}
+.qr{display:block;margin:0 auto 1rem;max-width:100%;height:auto;border:1px solid #e3e0d6;border-radius:10px}
 form{margin:0 0 1rem}`;
 
 function page(title: string, body: string): string {
@@ -78,18 +82,47 @@ export interface SignUpDone {
   name: string;
   /** The text to send, with the code in it. */
   text: string;
-  /** The line to text and the address that opens her messages app. Absent when texting is a stand-in. */
-  line?: { number: string; href: string } | undefined;
+  /**
+   * The line to text, the address that opens her messages app, and what the QR code holds.
+   * Absent when texting is a stand-in.
+   */
+  line?: { number: string; href: string; scan: string } | undefined;
+  /** Whether she is reading this on a phone, which cannot scan its own screen. */
+  onPhone?: boolean | undefined;
+}
+
+/**
+ * The three ways to send the first text. All three are on the page for every visitor,
+ * because the guess at her device can be wrong. Only the order changes: a laptop gets the
+ * QR code first, and a phone gets the button first.
+ */
+function withLine(line: NonNullable<SignUpDone["line"]>, text: string, onPhone: boolean): string {
+  const code = qrSvg(line.scan);
+  const button = `<a class="button" href="${escapeHtml(line.href)}">Text Metis</a>`;
+  const written = `<p>If that does not open your messages, send this yourself:</p>
+<div class="box">
+<p>To: <span class="value">${escapeHtml(line.number)}</span></p>
+<p>Message: <span class="value">${escapeHtml(text)}</span></p>
+</div>`;
+  return onPhone
+    ? `<p>${button}</p>
+${written}
+<div class="scan">
+<p>On a computer? Scan this with your phone's camera instead.</p>
+${code}
+</div>`
+    : `<div class="scan">
+${code}
+<p>Scan this with your phone's camera. It opens your messages with the text to Metis ready to send.</p>
+</div>
+<p>Already on your phone?</p>
+<p>${button}</p>
+${written}`;
 }
 
 export function signUpDonePage(done: SignUpDone): string {
   const start = done.line
-    ? `<p><a class="button" href="${escapeHtml(done.line.href)}">Text Metis</a></p>
-<p>If the button does not open your messages, send this yourself:</p>
-<div class="box">
-<p>To: <span class="value">${escapeHtml(done.line.number)}</span></p>
-<p>Message: <span class="value">${escapeHtml(done.text)}</span></p>
-</div>`
+    ? withLine(done.line, done.text, done.onPhone === true)
     : `<div class="box">
 <p>Texting is not connected on this server, so there is no number to text. This is the message a first text would carry:</p>
 <p><span class="value">${escapeHtml(done.text)}</span></p>

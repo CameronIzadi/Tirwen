@@ -5,6 +5,15 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
+import {
+  executeTool,
+  mustBeActing,
+  propose,
+  type ToolContext,
+  type ToolDef,
+  toolMarks,
+} from "../src/agent/tools.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 
@@ -137,5 +146,123 @@ describe("boundaries in the code", () => {
       .join("\n");
     expect(security).toContain("GRANT SELECT, INSERT ON messages TO metis_app;");
     expect(security).not.toMatch(/GRANT[^;]*(UPDATE|DELETE)[^;]* ON messages/);
+  });
+
+  it("marks every tool that can propose an outside action as one that acts", () => {
+    // Read from the source, so the marks are not kept right by memory: a tool's
+    // declaration runs from its name to the closing line at the declaration's own depth.
+    // `propose` records calls, payments, bookings and cancellations and nothing else, so
+    // a handler that reaches it is a tool that acts.
+    const declared = files.flatMap((file) =>
+      [...file.text.matchAll(/^( +)name: "([a-z_]+)",$/gm)].flatMap((match) => {
+        const [, indent = "", name = ""] = match;
+        const rest = file.text.slice(match.index);
+        const close = new RegExp(`^ {${indent.length - 2}}\\}\\)?;$`, "m").exec(rest);
+        // The description must follow the name: other objects have a `name` line too.
+        if (!close || !/^\s+name: "[a-z_]+",\n\s+description:/.test(rest)) {
+          return [];
+        }
+        const body = rest.slice(0, close.index);
+        return [
+          {
+            name,
+            proposes: /\bpropose\(/.test(body),
+            marked: /^\s+acts: true,$/m.test(body),
+          },
+        ];
+      }),
+    );
+    const marks = toolMarks();
+    // Every tool the runner knows was found in the source once, so none escapes the check
+    // by being declared in a way this test does not read.
+    expect(declared.map((tool) => tool.name).sort()).toEqual(marks.map((tool) => tool.name).sort());
+    for (const tool of declared) {
+      expect(tool.marked, `${tool.name} is marked as acting`).toBe(tool.proposes);
+      expect(marks.find((mark) => mark.name === tool.name)?.acts, tool.name).toBe(tool.proposes);
+    }
+    expect(
+      marks
+        .filter((tool) => tool.acts)
+        .map((tool) => tool.name)
+        .sort(),
+    ).toEqual(
+      declared
+        .filter((tool) => tool.proposes)
+        .map((tool) => tool.name)
+        .sort(),
+    );
+    // Guards against the check passing because it found nothing.
+    expect(declared.filter((tool) => tool.proposes).length).toBeGreaterThanOrEqual(5);
+    expect(declared.find((tool) => tool.name === "book_offer")?.proposes).toBe(true);
+    expect(declared.find((tool) => tool.name === "find_open_times")?.proposes).toBe(false);
+  });
+
+  it("refuses an unmarked tool whose handler reaches propose through a helper", async () => {
+    // The scope stands in for the database: `propose` opens its deciding transaction
+    // through it, so a call to it means the guard let the tool through.
+    let opened = 0;
+    const ctx = {
+      trust: "customer",
+      toolErrors: [] as string[],
+      clock: { now: () => new Date() },
+      scope: {
+        customerId: "none",
+        run: async () => {
+          opened += 1;
+          throw new Error("reached the deciding transaction");
+        },
+      },
+    } as unknown as ToolContext;
+    const helper = (inner: ToolContext) =>
+      propose(inner, {
+        kind: "call.place",
+        key: "test",
+        load: async () => {
+          throw new Error("loaded a subject");
+        },
+      });
+    const through = (acts: boolean): ToolDef<Record<string, never>> => ({
+      name: acts ? "marked_helper_tool" : "unmarked_helper_tool",
+      description: "test",
+      args: z.strictObject({}),
+      trust: ["customer"],
+      ...(acts ? { acts: true as const } : {}),
+      run: async (inner) => ({ proposal: await helper(inner) }),
+    });
+    const registry = [through(true), through(false)];
+
+    // A marked tool first, on the same context: the mark must not carry over to the next call.
+    expect(await executeTool(ctx, "marked_helper_tool", "{}", registry)).toEqual({
+      ok: false,
+      error: "the tool failed. Do not try it again in this run.",
+    });
+    expect(opened).toBe(1);
+    expect(ctx.toolErrors.at(-1)).toContain("reached the deciding transaction");
+
+    expect(await executeTool(ctx, "unmarked_helper_tool", "{}", registry)).toEqual({
+      ok: false,
+      error: "the tool failed. Do not try it again in this run.",
+    });
+    expect(opened).toBe(1);
+    expect(ctx.toolErrors.at(-1)).toContain("not marked as acting");
+  });
+
+  it("refuses to propose an action from a tool that is not marked as acting", () => {
+    // A handler that reaches `propose` through a helper is not seen by the test above.
+    // This is what stops it at run time.
+    expect(() => mustBeActing({})).toThrow("not marked as acting");
+    expect(() => mustBeActing({ actingTool: false })).toThrow("not marked as acting");
+    expect(() => mustBeActing({ actingTool: true })).not.toThrow();
+  });
+
+  it("asks which model answers of the tool's declaration, never of the model", () => {
+    // The model's name must not reach a policy decision, and no tool is told which model
+    // asked: code checks an action the same way whoever proposed it.
+    for (const file of files) {
+      if (file.name === "src/agent/policy.ts" || /\/tools\.ts$/.test(file.name)) {
+        expect(file.text, file.name).not.toMatch(/models\.(talk|act|outside)|answering\.model/);
+        expect(file.text, file.name).not.toMatch(/MODEL_(TALK|ACT|OUTSIDE)/);
+      }
+    }
   });
 });

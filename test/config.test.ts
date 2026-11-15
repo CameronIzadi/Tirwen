@@ -402,7 +402,8 @@ describe("what an entry point prints when it fails", () => {
     const refusals = [
       () => loadConfig(env({ PORT: "x" })),
       () => loadConfig(env({ METIS_ENV: "production" })),
-      () => loadConfig(env({ MODEL_MAIN_EFFORT: "none" })),
+      () => loadConfig(env({ MODEL_ACT_EFFORT: "none" })),
+      () => loadConfig(env({ MODEL_MAIN: "gpt-6.1-sol" })),
       () => loadConfig(env({ LINQ_API_KEY: "k" })),
       () =>
         loadConfig(
@@ -571,48 +572,116 @@ describe("the structure of the two entry files", () => {
   });
 });
 
+const EFFORT_SETTINGS = ["MODEL_TALK_EFFORT", "MODEL_ACT_EFFORT", "MODEL_OUTSIDE_EFFORT"];
+
 describe("model effort and output cap", () => {
-  it("defaults to medium for main runs, low for routine runs and a cap of 8000", () => {
+  it("defaults to Terra for talking, Sol for acting and for outside words, all at medium", () => {
     const config = loadConfig(env({}));
-    expect(config.MODEL_MAIN_EFFORT).toBe("medium");
-    expect(config.MODEL_ROUTINE_EFFORT).toBe("low");
+    expect(config.MODEL_TALK).toBe("gpt-6.1-terra");
+    expect(config.MODEL_ACT).toBe("gpt-6.1-sol");
+    expect(config.MODEL_OUTSIDE).toBe("gpt-6.1-sol");
+    expect(config.MODEL_TALK_EFFORT).toBe("medium");
+    expect(config.MODEL_ACT_EFFORT).toBe("medium");
+    expect(config.MODEL_OUTSIDE_EFFORT).toBe("medium");
     expect(config.MODEL_MAX_OUTPUT_TOKENS).toBe(8000);
   });
 
-  it("refuses an effort the main model does not accept, naming the setting", () => {
-    for (const effort of ["none", "minimal"]) {
-      const said = whatItSays(() => loadConfig(env({ MODEL_MAIN_EFFORT: effort })));
-      expect(said).toContain(
-        "MODEL_MAIN_EFFORT: gpt-6.1-sol does not accept this effort. It accepts: low, medium, high, xhigh, max",
-      );
-      expect(said).not.toContain("MODEL_ROUTINE_EFFORT");
+  it("refuses an effort a model does not accept, naming that setting and no other", () => {
+    const sol =
+      "gpt-6.1-sol does not accept this effort. It accepts: low, medium, high, xhigh, max";
+    const terra =
+      "gpt-6.1-terra does not accept this effort. It accepts: none, low, medium, high, xhigh, max";
+    const cases = [
+      ["MODEL_TALK_EFFORT", "minimal", terra],
+      ["MODEL_ACT_EFFORT", "none", sol],
+      ["MODEL_ACT_EFFORT", "minimal", sol],
+      ["MODEL_OUTSIDE_EFFORT", "none", sol],
+      ["MODEL_OUTSIDE_EFFORT", "minimal", sol],
+    ] as const;
+    for (const [setting, effort, words] of cases) {
+      const said = whatItSays(() => loadConfig(env({ [setting]: effort })));
+      expect(said).toContain(`${setting}: ${words}`);
+      for (const other of EFFORT_SETTINGS.filter((name) => name !== setting)) {
+        expect(said).not.toContain(other);
+      }
     }
-  });
-
-  it("refuses an effort the routine model does not accept, naming the setting", () => {
-    const said = whatItSays(() => loadConfig(env({ MODEL_ROUTINE_EFFORT: "minimal" })));
-    expect(said).toContain(
-      "MODEL_ROUTINE_EFFORT: gpt-6.1-terra does not accept this effort. It accepts: none, low, medium, high, xhigh, max",
-    );
-    expect(said).not.toContain("MODEL_MAIN_EFFORT");
   });
 
   it("accepts every effort each default model lists", () => {
-    for (const effort of ["low", "medium", "high", "xhigh", "max"]) {
-      expect(loadConfig(env({ MODEL_MAIN_EFFORT: effort })).MODEL_MAIN_EFFORT).toBe(effort);
-    }
     for (const effort of ["none", "low", "medium", "high", "xhigh", "max"]) {
-      expect(loadConfig(env({ MODEL_ROUTINE_EFFORT: effort })).MODEL_ROUTINE_EFFORT).toBe(effort);
+      expect(loadConfig(env({ MODEL_TALK_EFFORT: effort })).MODEL_TALK_EFFORT).toBe(effort);
+    }
+    for (const effort of ["low", "medium", "high", "xhigh", "max"]) {
+      expect(loadConfig(env({ MODEL_ACT_EFFORT: effort })).MODEL_ACT_EFFORT).toBe(effort);
+      expect(loadConfig(env({ MODEL_OUTSIDE_EFFORT: effort })).MODEL_OUTSIDE_EFFORT).toBe(effort);
     }
   });
 
-  it("checks by model, not by kind of run", () => {
-    const swapped = loadConfig(env({ MODEL_MAIN: "gpt-6.1-terra", MODEL_MAIN_EFFORT: "none" }));
-    expect(swapped.MODEL_MAIN_EFFORT).toBe("none");
-    const said = whatItSays(() =>
-      loadConfig(env({ MODEL_ROUTINE: "gpt-6.1-sol", MODEL_ROUTINE_EFFORT: "none" })),
+  it("checks by model, not by the work the model does", () => {
+    const swapped = loadConfig(env({ MODEL_ACT: "gpt-6.1-terra", MODEL_ACT_EFFORT: "none" }));
+    expect(swapped.MODEL_ACT_EFFORT).toBe("none");
+    const outside = loadConfig(
+      env({ MODEL_OUTSIDE: "gpt-6.1-terra", MODEL_OUTSIDE_EFFORT: "none" }),
     );
-    expect(said).toContain("MODEL_ROUTINE_EFFORT: gpt-6.1-sol does not accept this effort");
+    expect(outside.MODEL_OUTSIDE_EFFORT).toBe("none");
+    const said = whatItSays(() =>
+      loadConfig(env({ MODEL_TALK: "gpt-6.1-sol", MODEL_TALK_EFFORT: "none" })),
+    );
+    expect(said).toContain("MODEL_TALK_EFFORT: gpt-6.1-sol does not accept this effort");
+  });
+
+  it("takes the same model for talking and acting", () => {
+    const config = loadConfig(env({ MODEL_TALK: "gpt-6.1-sol", MODEL_ACT: "gpt-6.1-sol" }));
+    expect(config.MODEL_TALK).toBe(config.MODEL_ACT);
+  });
+
+  it("refuses each setting name from before the models were split, saying what replaced it", () => {
+    const retired = {
+      MODEL_MAIN: "MODEL_MAIN: this setting was renamed. Use MODEL_TALK and MODEL_ACT",
+      MODEL_MAIN_EFFORT:
+        "MODEL_MAIN_EFFORT: this setting was renamed. Use MODEL_TALK_EFFORT and MODEL_ACT_EFFORT",
+      MODEL_ROUTINE: "MODEL_ROUTINE: this setting was renamed. Use MODEL_OUTSIDE",
+      MODEL_ROUTINE_EFFORT:
+        "MODEL_ROUTINE_EFFORT: this setting was renamed. Use MODEL_OUTSIDE_EFFORT",
+    };
+    for (const [name, words] of Object.entries(retired)) {
+      const said = whatItSays(() => loadConfig(env({ [name]: LOOKS_SECRET })));
+      expect(said).toContain(words);
+      expect(said).not.toContain(LOOKS_SECRET);
+      // Present and empty is the same as absent, as for every other setting file line.
+      expect(() => loadConfig(env({ [name]: "" }))).not.toThrow();
+    }
+  });
+
+  it("refuses a model name with a control character, a space or anything outside visible ASCII", () => {
+    // A NUL got through start and then failed the first text: the database cannot hold
+    // it in runs.model. The others would fail at the provider, or hide in a log.
+    const bad = [
+      `bad${String.fromCharCode(0)}model`,
+      "gpt-6.1-sol\n",
+      "gpt-6.1\tsol",
+      "gpt 6.1 sol",
+      `gpt${String.fromCharCode(0x7f)}`,
+      `gpt-${String.fromCharCode(0xe9)}`,
+      `gpt-${String.fromCharCode(0xd83d)}`,
+    ];
+    for (const name of ["MODEL_TALK", "MODEL_ACT", "MODEL_OUTSIDE"]) {
+      for (const value of bad) {
+        const said = whatItSays(() => loadConfig(env({ [name]: value })));
+        expect(said).toContain(`these settings are not valid: ${name}`);
+      }
+      expect(loadConfig(env({ [name]: "org/some_model:v2.1-preview" }))[name as "MODEL_TALK"]).toBe(
+        "org/some_model:v2.1-preview",
+      );
+    }
+  });
+
+  it("refuses an empty model name", () => {
+    for (const name of ["MODEL_TALK", "MODEL_ACT", "MODEL_OUTSIDE"]) {
+      expect(whatItSays(() => loadConfig(env({ [name]: "" })))).toContain(
+        `these settings are not valid: ${name}`,
+      );
+    }
   });
 
   it("lets a model it does not know through with any of the seven efforts", () => {
@@ -620,22 +689,29 @@ describe("model effort and output cap", () => {
       for (const effort of ["none", "minimal", "low", "medium", "high", "xhigh", "max"]) {
         const config = loadConfig(
           env({
-            MODEL_MAIN: model,
-            MODEL_MAIN_EFFORT: effort,
-            MODEL_ROUTINE: model,
-            MODEL_ROUTINE_EFFORT: effort,
+            MODEL_TALK: model,
+            MODEL_TALK_EFFORT: effort,
+            MODEL_ACT: model,
+            MODEL_ACT_EFFORT: effort,
+            MODEL_OUTSIDE: model,
+            MODEL_OUTSIDE_EFFORT: effort,
           }),
         );
-        expect(config.MODEL_MAIN_EFFORT).toBe(effort);
-        expect(config.MODEL_ROUTINE_EFFORT).toBe(effort);
+        expect(config.MODEL_TALK_EFFORT).toBe(effort);
+        expect(config.MODEL_ACT_EFFORT).toBe(effort);
+        expect(config.MODEL_OUTSIDE_EFFORT).toBe(effort);
       }
     }
   });
 
   it("refuses an effort outside the seven by name, for a known model and an unknown one", () => {
-    for (const name of ["MODEL_MAIN_EFFORT", "MODEL_ROUTINE_EFFORT"]) {
+    for (const name of EFFORT_SETTINGS) {
       for (const value of [LOOKS_SECRET, "Medium", "medium ", "", "ultra"]) {
-        const unknown = { MODEL_MAIN: "some-other-model", MODEL_ROUTINE: "another" };
+        const unknown = {
+          MODEL_TALK: "some-other-model",
+          MODEL_ACT: "another",
+          MODEL_OUTSIDE: "a-third",
+        };
         for (const models of [{}, unknown] as Record<string, string>[]) {
           const said = whatItSays(() => loadConfig(env({ ...models, [name]: value })));
           expect(said).toContain(`these settings are not valid: ${name}`);
@@ -663,11 +739,11 @@ describe("the .env file", () => {
   it("fills in what the environment does not have", () => {
     const path = settingsFile(
       "present.env",
-      ["# a comment", "PORT=4100", 'MODEL_MAIN="quoted value"', "", "QUEUE=inline"].join("\n"),
+      ["# a comment", "PORT=4100", 'PGLITE_DATA_DIR="quoted value"', "", "QUEUE=inline"].join("\n"),
     );
     const target = env({});
     expect(loadEnvFile(path, target)).toBe("loaded");
-    expect(target).toEqual({ PORT: "4100", MODEL_MAIN: "quoted value", QUEUE: "inline" });
+    expect(target).toEqual({ PORT: "4100", PGLITE_DATA_DIR: "quoted value", QUEUE: "inline" });
     expect(loadConfig(target).PORT).toBe(4100);
   });
 
@@ -678,10 +754,10 @@ describe("the .env file", () => {
   });
 
   it("lets the environment win over the file, even when the environment's value is empty", () => {
-    const path = settingsFile("override.env", "PORT=4100\nMODEL_MAIN=from-file\nQUEUE=inngest\n");
-    const target = env({ PORT: "4300", MODEL_MAIN: "" });
+    const path = settingsFile("override.env", "PORT=4100\nMODEL_TALK=from-file\nQUEUE=inngest\n");
+    const target = env({ PORT: "4300", MODEL_TALK: "" });
     expect(loadEnvFile(path, target)).toBe("loaded");
-    expect(target).toEqual({ PORT: "4300", MODEL_MAIN: "", QUEUE: "inngest" });
+    expect(target).toEqual({ PORT: "4300", MODEL_TALK: "", QUEUE: "inngest" });
   });
 
   it("accepts a file URL", () => {

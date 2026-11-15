@@ -559,6 +559,7 @@ export function placeTools(kit: PlaceToolKit): ToolDef<any>[] {
       notes: shortText(300).optional().describe("Null when there is nothing to add."),
     }),
     trust: ["customer"],
+    acts: true,
     async run(ctx, args) {
       const proposal = await kit.propose(ctx, {
         kind: "call.place",

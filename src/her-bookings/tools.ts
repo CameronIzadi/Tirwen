@@ -494,6 +494,7 @@ export function herBookingTools(
     // Strict: the model names one stored booking. It cannot describe a cancellation.
     args: z.strictObject({ appointment_id: z.uuid() }),
     trust: kit.HER_WORDS_ONLY,
+    acts: true,
     async run(ctx, args) {
       // She is told how a cancellation went by a text from code, and that text is one of
       // the run's three. A run that has none left does not cancel.

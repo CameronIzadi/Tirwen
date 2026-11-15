@@ -1232,7 +1232,7 @@ describe("ids and config", () => {
     expect(() => loadConfig({ METIS_ENV: "production" } as NodeJS.ProcessEnv)).toThrow(
       /DATABASE_URL, METIS_VAULT_KEY, OPENAI_API_KEY/,
     );
-    expect(loadConfig({} as NodeJS.ProcessEnv).MODEL_MAIN).toBe("gpt-6.1-sol");
+    expect(loadConfig({} as NodeJS.ProcessEnv).MODEL_ACT).toBe("gpt-6.1-sol");
   });
 });
 

@@ -85,17 +85,26 @@ export class Trace {
     this.on = enabled;
   }
 
+  /**
+   * `marks` are a few short facts code sets about the step, such as which model answered.
+   * They are added after the content is fitted, so a step too long to keep still says
+   * who gave it.
+   */
   async record(
     kind: RunStepKind,
     content: Record<string, unknown>,
     toolName?: string,
+    marks?: Record<string, string>,
   ): Promise<void> {
     if (!this.on) {
       return;
     }
     this.step += 1;
     try {
-      const fitted = fitToStore(content, kind === "context" ? MAX_CONTEXT_CHARS : MAX_STEP_CHARS);
+      const fitted = {
+        ...fitToStore(content, kind === "context" ? MAX_CONTEXT_CHARS : MAX_STEP_CHARS),
+        ...(marks ? fitToStore(marks) : {}),
+      };
       await this.scope.run((tx) =>
         tx.insert(runSteps).values({
           customerId: this.scope.customerId,

@@ -18,6 +18,7 @@ import {
   startPage,
 } from "../account/pages.js";
 import { normaliseUsPhone } from "../account/phone.js";
+import { signUpQrContent } from "../account/qr.js";
 import {
   type Account,
   SESSION_LIFE_MS,
@@ -157,14 +158,20 @@ export function registerAccount(app: Hono, deps: AccountHttpDeps): void {
     // and iPhone and Mac take &body=, so the one that fits the visitor's device is used.
     // The number and the text are written out beside the button for a device where
     // neither works.
-    const android = /android/i.test(c.req.header("user-agent") ?? "");
+    const agent = c.req.header("user-agent") ?? "";
+    const android = /android/i.test(agent);
+    // A phone cannot scan its own screen, so it is shown the button before the QR code.
+    // A guess from the user agent is enough: a wrong one only changes the order, and an
+    // iPad that calls itself a Mac gets the laptop's order with the button still there.
+    const onPhone = android || /iphone|ipod|mobile/i.test(agent);
     const line = deps.lineNumber
       ? {
           number: deps.lineNumber,
           href: `sms:${deps.lineNumber}${android ? "?" : "&"}body=${encodeURIComponent(text)}`,
+          scan: signUpQrContent(deps.lineNumber, text),
         }
       : undefined;
-    return c.html(signUpDonePage({ name: cleanSignUpName(typed), text, line }));
+    return c.html(signUpDonePage({ name: cleanSignUpName(typed), text, line, onPhone }));
   });
 
   app.get("/signin", (c) => c.html(signInForm()));
