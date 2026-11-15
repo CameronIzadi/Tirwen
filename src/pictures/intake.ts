@@ -11,7 +11,7 @@
 // none), whether an iPhone's photo arrives as HEIC, and how large one can be.
 
 import { randomUUID } from "node:crypto";
-import { checkPicture } from "./check.js";
+import { checkPicture, NotAPhoto } from "./check.js";
 import type { BlobStore } from "./types.js";
 
 /** One attachment as the texting provider's adapter hands it over. */
@@ -167,15 +167,33 @@ export class PictureIntake {
     signal: AbortSignal,
   ): Promise<{ picture: TakenPicture; ref: string | undefined } | undefined> {
     // The adapter filters addresses too. This is the second lock, at the door itself.
+    // Each way out says why in the log, in words fixed here: a photo that is quietly not
+    // kept cannot be told from one that never arrived. Nothing of the photo or its address
+    // is in these lines.
     if (typeof entry.url !== "string" || !this.allowed(entry.url)) {
+      console.warn(
+        "pictures: an attachment was not fetched: its address is not one that is fetched",
+      );
       return undefined;
     }
     const bytes = await this.fetchOnce(entry.url, signal);
     if (!bytes || signal.aborted) {
+      console.warn(
+        `pictures: an attachment could not be fetched whole${signal.aborted ? ", in the time allowed" : ""}`,
+      );
       return undefined;
     }
-    const checked = await checkPicture(bytes, { maxBytes: this.options.maxBytes });
+    let checked: Awaited<ReturnType<typeof checkPicture>>;
+    try {
+      checked = await checkPicture(bytes, { maxBytes: this.options.maxBytes });
+    } catch (error) {
+      console.warn(
+        `pictures: an attachment was not kept: ${error instanceof NotAPhoto ? error.reason : "the check failed"} (${bytes.length} bytes)`,
+      );
+      return undefined;
+    }
     if (signal.aborted) {
+      console.warn("pictures: an attachment was checked too late to keep");
       return undefined;
     }
     const id = randomUUID();
@@ -218,6 +236,9 @@ export class PictureIntake {
       return undefined;
     };
     if (response.status !== 200 || response.redirected || !reader) {
+      console.warn(
+        `pictures: fetching an attachment answered ${response.status}${response.redirected ? ", after a redirect" : ""}`,
+      );
       return giveUp();
     }
     const stated = Number(response.headers.get("content-length") ?? "");
