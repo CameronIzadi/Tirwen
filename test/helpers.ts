@@ -185,6 +185,11 @@ export function harness(
     signUpRequired?: boolean;
     /** Says a contact card is set up for the line. Off unless a test asks. */
     contactCard?: boolean;
+    /**
+     * Sends the fixed line when a run her text started told her nothing. Off unless a test
+     * asks: the scripted model often says nothing on purpose, and a real one does not.
+     */
+    nothingSaidLine?: boolean;
   } = {},
 ): Harness {
   const clock = new ManualClock();
@@ -203,6 +208,7 @@ export function harness(
     clock,
     vault: Vault.ephemeral(),
     inlineQueueMode: options.queueMode ?? "immediate",
+    nothingSaidLine: options.nothingSaidLine === true,
     ...(options.bookingAdapters ? { bookingAdapters: options.bookingAdapters } : {}),
     ...(options.bookingReadTimeoutMs === undefined
       ? {}

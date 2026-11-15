@@ -265,12 +265,15 @@ export function herBookingTools(
   const addOwnEntry = tool({
     name: "add_own_entry",
     description:
-      "Put something she booked herself on her list, when she tells you about it in her own message: a concert, a dinner, an appointment she made. Give a short title, the time as she gave it as an ISO 8601 time with an offset, and the place if she named one. If she gave no time of day, ask her before using this. Give call_id only to record the time of a booking made by one of her phone calls. Code reads the entry back to her in its own words, so do not repeat it.",
+      "Put something she booked herself on her list, when she tells you about it in her own message: a concert, a dinner, an appointment she made. Give a short title, the time as she gave it as an ISO 8601 time with an offset, and the place if she named one. If she gave no time of day, ask her before using this. call_id is null, except to record the time of a booking made by one of her phone calls. Code reads the entry back to her in its own words, so do not repeat it.",
     args: z.strictObject({
       title: shortText(80),
       starts_at: z.iso.datetime({ offset: true }),
-      place: shortText(80).optional(),
-      call_id: z.uuid().optional(),
+      place: shortText(80).optional().describe("Where, in her words. Null if she did not say."),
+      call_id: z
+        .uuid()
+        .optional()
+        .describe("Null, unless this records a booking made by that phone call."),
     }),
     trust: kit.HER_WORDS_ONLY,
     async run(ctx, args) {
@@ -348,7 +351,7 @@ export function herBookingTools(
   const changeOwnEntry = tool({
     name: "change_own_entry",
     description:
-      "Correct one of her own entries when she tells you it is wrong or has moved. Give its entry_id and only what changes: the title, the time as an ISO 8601 time with an offset, or the place. Code reads the change back to her, so do not repeat it.",
+      "Correct one of her own entries when she tells you it is wrong or has moved. Give its entry_id and only what changes: the title, the time as an ISO 8601 time with an offset, or the place. Give null for what stays the same. Code reads the change back to her, so do not repeat it.",
     args: z.strictObject({
       entry_id: z.uuid(),
       title: shortText(80).optional(),

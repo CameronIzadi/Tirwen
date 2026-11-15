@@ -624,6 +624,8 @@ function linqApp(fetchFn: typeof fetch, reply: string | Script = "Got it.") {
     clock,
     vault: Vault.ephemeral(),
     fetch: fetchFn,
+    // Some scripts here say nothing to a text on purpose, which a real model does not.
+    nothingSaidLine: false,
   });
   return { metis, clock };
 }

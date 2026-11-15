@@ -1,3 +1,4 @@
+import { declareForStrictMode } from "../arguments.js";
 import type { ModelClient, ModelMessage, ModelRequest, ModelResponse, ToolCall } from "../model.js";
 
 export interface OpenAIModelOptions {
@@ -25,7 +26,25 @@ const KNOWN_STATUSES = ["completed", "failed", "in_progress", "cancelled", "queu
 /**
  * OpenAI's Responses API, called over plain HTTPS.
  *
- * Run against the live API on 2026-11-14, as the file stood at commit b76da22: five calls,
+ * Run against the live API twice.
+ *
+ * On 2026-11-15, before optional arguments were declared as they are now: 238 calls
+ * through `npm run eval` on another branch, which sends 27 made-up conversations through the runner with stand-in
+ * texting, voice, booking and place search. Half the calls had `gpt-6.1-sol` at effort
+ * `medium` as the main model and half `gpt-6.1-terra` at `medium`, each with
+ * `gpt-6.1-terra` at `low` for routine runs, `max_output_tokens` 8000 and `store: false`.
+ * The report of that run shows no call that failed. That covered runs of several turns, with tool
+ * calls and their outputs handed back up to four times, two tool calls in one response,
+ * and the token counts. It also showed what the model sends for an optional argument:
+ * tools were then declared with their schemas as zod writes them, optional properties left
+ * out of `required`, and every optional id came back as the all-zeros id. See
+ * `src/agent/arguments.ts`.
+ *
+ * NOT run against the live API: the declaration that this file sends since then (every
+ * argument required, an optional one allowed to be null). It follows OpenAI's
+ * function-calling guide as read on 2026-11-15, and no request has carried it yet.
+ *
+ * On 2026-11-14, as the file stood at commit b76da22: five calls,
  * `gpt-6.1-terra` at effort `low` and `gpt-6.1-sol` at effort `medium`, each with
  * `max_output_tokens` 2000, `store: false` and the app's real tool list for a customer's
  * run. All came back HTTP 200 with status `completed`. The API accepted the tool schemas,
@@ -34,7 +53,7 @@ const KNOWN_STATUSES = ["completed", "failed", "in_progress", "cancelled", "queu
  * output back was accepted, and Sol then answered with a message whose only part was an
  * empty `output_text`, which is read as no text and no tool calls.
  *
- * NOT run against the live API: a cut-off response (`incomplete`), a failed status, a
+ * NOT run against the live API on either day: a cut-off response (`incomplete`), a failed status, a
  * timeout, the checks added after that commit (only a `completed` response is acted on;
  * transport and parser errors get fixed wording; the whole response is refused when a
  * function call is not finished, has a name or id that is not shaped like one, repeats
@@ -104,7 +123,11 @@ export class OpenAIModel implements ModelClient {
           type: "function",
           name: tool.name,
           description: tool.description,
-          parameters: tool.parameters,
+          // Every argument required, an optional one allowed to be null: the form the
+          // API's strict mode asks for. `strict` itself is left out, as it was for every
+          // call that has met the live API: the API then uses strict mode when the schema
+          // allows it and its best effort otherwise, and this form reads the same in both.
+          parameters: declareForStrictMode(tool.parameters),
         })),
         // Conversations are kept in our own database, word for word. Nothing is stored upstream.
         store: false,

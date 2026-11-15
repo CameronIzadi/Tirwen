@@ -537,7 +537,8 @@ describe("through Inngest's wiring", () => {
         QUEUE: "inngest",
         SIGNUP_REQUIRED: "off",
       } as NodeJS.ProcessEnv),
-      { database, model, clock },
+      // The script says nothing to her "hi", which a real model does not.
+      { database, model, clock, nothingSaidLine: false },
     );
     expect(metis.inlineQueue).toBeUndefined();
     /** The status the SDK answers with when a step ran and its result is handed back. */

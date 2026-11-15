@@ -42,9 +42,12 @@ const DAY_MS = 86_400_000;
 const MAX_SERVICES_WATCHED = 2;
 
 const watchArgs = z.object({
-  offer_id: z.uuid().optional(),
-  place: z.string().trim().min(1).max(60).optional(),
-  service: z.string().trim().min(1).max(60).optional(),
+  offer_id: z
+    .uuid()
+    .optional()
+    .describe("An open time she was shown. Null when place and service are given."),
+  place: z.string().trim().min(1).max(60).optional().describe("Null when offer_id is given."),
+  service: z.string().trim().min(1).max(60).optional().describe("Null when offer_id is given."),
   from: z.iso.datetime({ offset: true }),
   to: z.iso.datetime({ offset: true }),
 });

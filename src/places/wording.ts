@@ -73,8 +73,14 @@ export function placeForModel(place: {
     name: place.name,
     address: place.address,
     has_phone_number: place.phone !== null,
-    ...(place.connectedBusinessId !== null
-      ? { books_directly: true, how: "use find_open_times with this place_id" }
-      : {}),
+    // Said for every place, both ways. The real model, left to work it out, asked for
+    // open times at a place that only takes a call, and then told her nothing.
+    books_directly: place.connectedBusinessId !== null,
+    next:
+      place.connectedBusinessId !== null
+        ? "find_open_times with this place_id"
+        : place.phone !== null
+          ? "call_place with this place_id"
+          : "nothing: it lists no phone number",
   };
 }

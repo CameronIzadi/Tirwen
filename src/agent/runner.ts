@@ -7,6 +7,7 @@ import { idempotencyKey } from "../core/ids.js";
 import type { Db } from "../db/client.js";
 import { ensureCustomerConversation } from "../db/queries.js";
 import {
+  actions,
   calls,
   conversations,
   customers,
@@ -53,6 +54,11 @@ export interface RunnerDeps {
   /** The limits on watches, handed to the tools that make one. */
   timerSettings?: TimerSettings;
   clock: Clock;
+  /**
+   * False leaves out the fixed line sent when her text got no answer. On unless a test
+   * with a scripted model that says nothing turns it off.
+   */
+  nothingSaidLine?: boolean;
   /** The most model turns one event may take. */
   maxSteps?: number;
   /** The most tool calls one event may make, across all its turns. */
@@ -76,6 +82,14 @@ const GIVE_UP_TEXT: Record<string, string> = {
   "call.ended":
     "A call I made for you has ended, but I hit a problem reading the result. Please check with them directly.",
 };
+
+/**
+ * What she is sent when a run her own text started ends with nothing said to her: no text
+ * the model wrote and none code wrote. The first run on the real model (2026-11-15) ended
+ * that way whenever a tool failed and the model stopped. Fixed wording, like the give-up
+ * text above.
+ */
+export const NOTHING_SAID_TEXT = "Sorry, I could not do that. Could you say it again another way?";
 
 /**
  * The most events one job runs for a customer before it stops. Every event has a job of
@@ -338,6 +352,7 @@ export class Runner {
           effort: this.deps.efforts?.main,
           herWords: thread.herWords,
           firstMessage: thread.first,
+          herText: true,
         });
         // After the run, so the reply to her text has gone first: the provider shares a
         // card only into a chat the line has written in. The outbox checks everything
@@ -401,6 +416,8 @@ export class Runner {
       eventNote?: string | undefined;
       /** True when this is the first text she has ever sent. */
       firstMessage?: boolean | undefined;
+      /** True when her own text started this run, so it must not end with nothing said. */
+      herText?: boolean | undefined;
     },
   ): Promise<RunSummary> {
     const { clock } = this.deps;
@@ -525,9 +542,17 @@ export class Runner {
       );
     }
 
+    // She texted, so she is owed an answer. A report from outside or a timer is not: a
+    // run of those may rightly end with nothing to tell her.
+    const saidNothing =
+      input.herText === true && input.trust === "customer" && this.deps.nothingSaidLine !== false
+        ? await this.neverSilent(scope, toolContext, run.id)
+        : false;
+
     // Tool failures were hidden from the model. They are kept here for a person to read.
     const outcome = [
       toolsUsed.join(", ") || "no action",
+      ...(saidNothing ? ["nothing was said to her, so the fixed line was sent"] : []),
       ...toolContext.toolErrors.map((error) => `error in ${error}`),
       ...(trace.failed ? ["a step of the trace could not be stored"] : []),
     ]
@@ -540,5 +565,49 @@ export class Runner {
         .where(eq(runs.id, run.id)),
     );
     return { status: "done", steps, toolsUsed, replied: toolContext.replied };
+  }
+
+  /**
+   * Sends the fixed line when a run her text started has told her nothing. Returns whether
+   * the line was written down.
+   *
+   * It stays quiet whenever anything may have reached her for this event: a text this run
+   * sent or found already sent, one whose outcome is unknown, and any text a run of this
+   * event has on record, whatever became of it. A text that failed is among those: the
+   * next run is told of it, and a second text sent into a failing provider would only
+   * fail too. A run that was replaced never gets here, because its next write throws.
+   */
+  private async neverSilent(scope: Scope, ctx: ToolContext, runId: string): Promise<boolean> {
+    if (ctx.replied || ctx.textUnconfirmed) {
+      return false;
+    }
+    const notice = await scope.run(async (tx) => {
+      const texts = await tx
+        .select({ id: actions.id })
+        .from(actions)
+        .innerJoin(runs, eq(actions.runId, runs.id))
+        .where(and(eq(runs.eventId, ctx.eventId), eq(actions.kind, "message.send")))
+        .limit(1);
+      if (texts.length > 0) {
+        return undefined;
+      }
+      // One key for the event, so a re-run cannot send the line twice.
+      const { action } = await this.deps.outbox.record(tx, {
+        customerId: scope.customerId,
+        runId,
+        kind: "message.send",
+        idempotencyKey: idempotencyKey("nothing-said", ctx.eventId),
+        payload: { conversationId: ctx.conversationId, body: NOTHING_SAID_TEXT, notice: true },
+        status: "approved",
+        grant: allowMessageToCustomer("a notice that a run ended with nothing said to her"),
+      });
+      return action;
+    });
+    if (!notice) {
+      return false;
+    }
+    const sent = await this.deps.outbox.dispatch(scope, notice.id);
+    ctx.replied = sent.status === "sent";
+    return true;
   }
 }
