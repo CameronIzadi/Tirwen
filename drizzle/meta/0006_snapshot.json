@@ -1,5 +1,5 @@
 {
-  "id": "58c4bb82-d03c-4eb4-bd4e-8f5a791ca962",
+  "id": "0199a1a0-5598-44f9-94fd-479162d7c128",
   "prevId": "05522d76-5a8c-4d3f-bb68-0941e03668c9",
   "version": "7",
   "dialect": "postgresql",
@@ -1242,12 +1242,6 @@
           "notNull": true,
           "default": "'America/New_York'"
         },
-        "improvement_off_at": {
-          "name": "improvement_off_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -1903,8 +1897,8 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "public.run_steps": {
-      "name": "run_steps",
+    "public.own_entries": {
+      "name": "own_entries",
       "schema": "",
       "columns": {
         "id": {
@@ -1920,35 +1914,66 @@
           "primaryKey": false,
           "notNull": true
         },
-        "run_id": {
-          "name": "run_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "step": {
-          "name": "step",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "kind": {
-          "name": "kind",
+        "title": {
+          "name": "title",
           "type": "text",
           "primaryKey": false,
           "notNull": true
         },
-        "tool_name": {
-          "name": "tool_name",
+        "place": {
+          "name": "place",
           "type": "text",
           "primaryKey": false,
           "notNull": false
         },
-        "content": {
-          "name": "content",
-          "type": "jsonb",
+        "starts_at": {
+          "name": "starts_at",
+          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": true
+        },
+        "timezone": {
+          "name": "timezone",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "call_id": {
+          "name": "call_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "replaces_id": {
+          "name": "replaces_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'pending'"
+        },
+        "read_back_seq": {
+          "name": "read_back_seq",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "confirmed_at": {
+          "name": "confirmed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "ended_at": {
+          "name": "ended_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
         },
         "created_at": {
           "name": "created_at",
@@ -1959,32 +1984,17 @@
         }
       },
       "indexes": {
-        "run_steps_run_step": {
-          "name": "run_steps_run_step",
+        "own_entries_customer_starts": {
+          "name": "own_entries_customer_starts",
           "columns": [
             {
-              "expression": "run_id",
+              "expression": "customer_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
             },
             {
-              "expression": "step",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "run_steps_customer": {
-          "name": "run_steps_customer",
-          "columns": [
-            {
-              "expression": "customer_id",
+              "expression": "starts_at",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -1997,9 +2007,9 @@
         }
       },
       "foreignKeys": {
-        "run_steps_customer_id_customers_id_fk": {
-          "name": "run_steps_customer_id_customers_id_fk",
-          "tableFrom": "run_steps",
+        "own_entries_customer_id_customers_id_fk": {
+          "name": "own_entries_customer_id_customers_id_fk",
+          "tableFrom": "own_entries",
           "tableTo": "customers",
           "columnsFrom": [
             "customer_id"
@@ -2010,12 +2020,25 @@
           "onDelete": "no action",
           "onUpdate": "no action"
         },
-        "run_steps_run_id_runs_id_fk": {
-          "name": "run_steps_run_id_runs_id_fk",
-          "tableFrom": "run_steps",
-          "tableTo": "runs",
+        "own_entries_call_id_calls_id_fk": {
+          "name": "own_entries_call_id_calls_id_fk",
+          "tableFrom": "own_entries",
+          "tableTo": "calls",
           "columnsFrom": [
-            "run_id"
+            "call_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "own_entries_replaces_id_own_entries_id_fk": {
+          "name": "own_entries_replaces_id_own_entries_id_fk",
+          "tableFrom": "own_entries",
+          "tableTo": "own_entries",
+          "columnsFrom": [
+            "replaces_id"
           ],
           "columnsTo": [
             "id"

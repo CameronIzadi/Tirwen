@@ -9,6 +9,7 @@ import { Hono } from "hono";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ModelRequest, ModelResponse } from "../src/agent/model.js";
 import { call, ScriptedModel } from "../src/agent/models/scripted.js";
+import { toolsFor } from "../src/agent/tools.js";
 import {
   fitToStore,
   MAX_CONTEXT_CHARS,
@@ -485,6 +486,24 @@ describe("what a run was for", () => {
     expect(runLabel(["add_business"])).toBe("remembering");
     expect(runLabel(["remember_observation", "reply_to_customer"])).toBe("remembering");
     expect(runLabel(["a_tool_from_next_year"])).toBe("talk only");
+    expect(runLabel(["cancel_booking", "reply_to_customer"])).toBe("booking");
+    expect(runLabel(["her_bookings"])).toBe("tracking");
+    expect(runLabel(["add_own_entry"])).toBe("tracking");
+    expect(runLabel(["change_own_entry"])).toBe("tracking");
+    expect(runLabel(["remove_own_entry", "update_card"])).toBe("tracking");
+    // Looking at her list on the way to cancelling or moving one is still booking.
+    expect(runLabel(["her_bookings", "cancel_booking"])).toBe("booking");
+    expect(runLabel(["her_bookings", "find_open_times", "book_offer"])).toBe("booking");
+  });
+
+  it("has a label for every tool a run can be offered, so a new one is not left as talk", () => {
+    const names = toolsFor("customer").map((tool) => tool.name);
+    expect(names.length).toBeGreaterThan(10);
+    for (const name of names) {
+      if (name !== "reply_to_customer") {
+        expect(runLabel([name]), name).not.toBe("talk only");
+      }
+    }
   });
 
   it("falls back to the run's own record when it has no steps", () => {

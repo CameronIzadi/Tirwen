@@ -23,9 +23,20 @@ const MAX_STEPS = 5000;
 export type RunLabel = "booking" | "shopping" | "tracking" | "remembering" | "talk only";
 
 const LABEL_TOOLS: [RunLabel, readonly string[]][] = [
-  ["booking", ["find_open_times", "book_offer", "book_by_phone"]],
+  // Moving a booking is find_open_times and then book_offer, so it is booking too.
+  ["booking", ["find_open_times", "book_offer", "book_by_phone", "cancel_booking"]],
   ["shopping", ["propose_payment"]],
-  ["tracking", ["create_task", "set_upkeep"]],
+  [
+    "tracking",
+    [
+      "create_task",
+      "set_upkeep",
+      "her_bookings",
+      "add_own_entry",
+      "change_own_entry",
+      "remove_own_entry",
+    ],
+  ],
   ["remembering", ["update_card", "add_business", "remember_observation"]],
 ];
 
