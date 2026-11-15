@@ -81,7 +81,7 @@ The pages use the colours of the product brief: off-white `#faf9f5`, ink `#14141
 
 ## How the code differs from this file, and what it chose
 
-Written by the implementer of the pages (rules 1 to 14, 16 and 18), 2026-11-15. Rules 15, 17 and 19 to 21 are the texting side and are not built yet.
+Written by the implementer of the pages (rules 1 to 14, 16 and 18), 2026-11-15. The texting side (rules 15, 17 and 19 to 21) was built the same day, and its differences are at the end of this list.
 
 - **Rule 5, the opt-out.** Nothing in the code pauses a line for an opt-out, so there is nothing to check. The other half is built: no link goes out when the provider reported her last text as not delivered.
 - **Rule 4, the ten minutes.** They run from when the link was asked for, not from when its text was sent. An approval link's clock is restarted at send time by the run role, and the run role has no right on the sign-in tables (rule 10), so that could not be copied. To keep "expires in 10 minutes" close to true, a text that has not gone out within two minutes is not sent.
@@ -98,11 +98,21 @@ Written by the implementer of the pages (rules 1 to 14, 16 and 18), 2026-11-15. 
 - **A name** is cleaned by the function that cleans every name shown to someone else and cut to 40 characters. A name with nothing usable in it is asked for again.
 - **A sign-in link pasted into the chat** is removed before the text is stored, as an approval link is. Only `/s/` followed by exactly the 43 characters of a token, with no address-safe character after them, is taken for one, so a shop's address with `/s/` in it comes through whole. A shop's slug of exactly that length would still be removed.
 - **Production refuses to start** unless `PUBLIC_BASE_URL` is `https`.
+- **Rule 15, finding the code.** The one fixed shape is looked for standing alone, with no letter or digit against it, in either case of letter, and only the first three things of that shape in a text are looked up. A text from someone who is already a customer is not looked at for a code, so a name on her card is never replaced this way and the code stays unused. With rule 21 switched off, a code in a first text still gives the name.
+- **Rule 17.** The card tool keeps what she is called under the one key `name`, cleaned and cut to 40 characters like a sign-up's name. A name with nothing usable in it is refused.
+- **Rule 19, "after the reply has been sent".** The card is shared when the run her text started has ended, and only if a text of ours is recorded as sent in that thread. It is not tied to her first text: it is offered after each of her texts until one share has been recorded for her. So a customer whose first reply failed gets it after the next reply that goes out, and a customer from before a card was set up gets it at her next text. It needs Linq's id for the chat, which arrives with her text. A thread with no such id gets no card.
+- **Rule 19, a failed share.** Failed or unknown, the share is never tried again for her, the fixed line is not sent, and she is told nothing: it is nothing she asked for.
+- **Rule 19, the model is told her name** by her card, which every run is shown. The first-text note does not repeat it.
+- **Rule 20, what is kept.** Beside the number, when it was last answered and a count, the row holds the key and the outcome of that answer and the time of the last text. Thirty days run from when the number was last answered, so a number that keeps writing is kept.
+- **Rule 20, a refused answer.** An answer the provider clearly refused (a number that asked the line to stop, say) is not tried again inside the day, the same as one whose outcome is unknown.
+- **Rule 20, the answer is not an outgoing action.** An action belongs to a customer, and this number is nobody's. The answer is recorded in the number's own row, with its key, before it is sent.
+- **Rule 21.** The setting is `SIGNUP_REQUIRED`, `on` unless it is set to `off`. A second setting, `CONTACT_CARD`, says whether a card is set up for the line, and is `off` unless it is set to `on`.
 
 ## What is not in this version
 
 - An account before her first text. Signing up only prepares her name: she becomes a customer when she sends the first text, and until then nothing of hers can be signed in to.
 - The picture on the contact card. The card is set up for the line once, outside this code, when the picture exists.
+- A real share of the contact card. The call to Linq is written from its documentation and has never run.
 - Her bookings, her preferences, or deleting her data from the page.
 - A sign-in for the owner of Metis to read conversations in production.
 - A privacy policy and terms. The start page links to neither until they are written.
