@@ -1,4 +1,5 @@
 import type { Handler, Hono } from "hono";
+import { Account } from "./account/service.js";
 import { Outbox } from "./actions/outbox.js";
 import type { ModelClient } from "./agent/model.js";
 import { DemoModel } from "./agent/models/demo.js";
@@ -46,6 +47,8 @@ export interface Metis {
   runner: Runner;
   outbox: Outbox;
   approvals: Approvals;
+  /** Sign-ups, sign-in links and sessions for the website. Never reachable from a run. */
+  account: Account;
   vault: Vault;
   /** Connects a business to the directory. Never reachable from a run. */
   directory: Directory;
@@ -152,6 +155,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     baseUrl: config.PUBLIC_BASE_URL,
     ttlMinutes: config.APPROVAL_TTL_MINUTES,
   });
+  const account = new Account({ db, clock, vault, outbox, baseUrl: config.PUBLIC_BASE_URL });
   const runner = new Runner({
     db,
     model,
@@ -165,11 +169,16 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
 
   // The router is built after the queue, and housekeeping needs the router, hence the late binding.
   let router: Router | undefined;
-  const housekeeping = async () => ({
-    stuck: await outbox.sweepStuck(),
-    released: await outbox.sweepApproved(),
-    requeued: router ? await router.requeueStale() : 0,
-  });
+  const housekeeping = async () => {
+    const done = {
+      stuck: await outbox.sweepStuck(),
+      released: await outbox.sweepApproved(),
+      requeued: router ? await router.requeueStale() : 0,
+    };
+    // Old sign-ups, links and ended sessions are removed. Nothing waits on this.
+    await account.sweep();
+    return done;
+  };
 
   let queue: EventQueue;
   let inlineQueue: InlineQueue | undefined;
@@ -211,6 +220,13 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     // server listens on localhost in development and nowhere else is this registered.
     devViewer: config.METIS_ENV === "development" ? { db } : undefined,
     linq: linq ? { webhookSecret: linq.webhookSecret, ourNumber: linq.fromNumber } : undefined,
+    account: {
+      account,
+      baseUrl: config.PUBLIC_BASE_URL,
+      // The number she texts is shown only when a real line is connected.
+      lineNumber: linq?.fromNumber,
+      clientAddressHeader: config.CLIENT_ADDRESS_HEADER,
+    },
     onDeliveryFailed: (providerRef) => outbox.markUndelivered("linq", providerRef),
     now: () => clock.now(),
     inngestHandler,
@@ -224,6 +240,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     runner,
     outbox,
     approvals,
+    account,
     vault,
     directory,
     fakeBooking,

@@ -60,6 +60,14 @@ export function allowMessageToCustomer(reason = "a message to the customer herse
   return grant(reason);
 }
 
+/**
+ * The text with a sign-in link, asked for on the website by someone who typed her number.
+ * It goes only to her own number, and the website's code limits how many go out.
+ */
+export function allowSignInLink(): Grant {
+  return grant("a sign-in link she asked for on the website, sent to her own number");
+}
+
 /** A name as lower-case words, so "Halo  Nails!" and "halo nails" are the same business. */
 export function normaliseName(text: string): string {
   return text

@@ -1,7 +1,9 @@
 // Things that must not be stored or shown to the model even when someone types them into
 // a conversation. This is the one place where an incoming text is changed before it is kept.
 
-const APPROVAL_LINK = /\/a\/[A-Za-z0-9_-]{20,}/g;
+// A link that approves (/a/) or signs in (/s/). Whoever holds one can use it, so one that
+// she pastes or forwards into the chat is not kept.
+const APPROVAL_LINK = /\/([as])\/[A-Za-z0-9_-]{20,}/g;
 const CARD_REMOVED = "[card number removed]";
 
 /**
@@ -297,7 +299,7 @@ function removeCards(text: string): string {
  * so they are not caught here.
  */
 export function redactInbound(text: string): string {
-  return removeCards(text.replace(APPROVAL_LINK, "/a/[link removed]"));
+  return removeCards(text.replace(APPROVAL_LINK, "/$1/[link removed]"));
 }
 
 const MONTHS = [

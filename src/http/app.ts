@@ -9,6 +9,7 @@ import type { FakeMessaging, FakeVoice } from "../channels/fake.js";
 import { readLinqEvent, verifyLinqSignature } from "../channels/linq.js";
 import type { Db } from "../db/client.js";
 import type { Router } from "../events/router.js";
+import { type AccountHttpDeps, registerAccount } from "./account.js";
 import { registerDevViewer } from "./dev-viewer.js";
 
 export interface HttpDeps {
@@ -33,6 +34,8 @@ export interface HttpDeps {
    * that a text it had taken did not reach her. Given the provider's id for that text.
    */
   onDeliveryFailed?: ((providerRef: string) => Promise<unknown>) | undefined;
+  /** The website: the start page, signing up, signing in and her settings. */
+  account?: AccountHttpDeps | undefined;
   /** The app's clock. Defaults to the system's. */
   now?: (() => Date) | undefined;
   /** Present only when Inngest is in use: its handler for /api/inngest. */
@@ -240,6 +243,10 @@ export function createHttpApp(deps: HttpDeps): Hono {
 
   if (deps.devViewer) {
     registerDevViewer(app, deps.devViewer.db);
+  }
+
+  if (deps.account) {
+    registerAccount(app, deps.account);
   }
 
   return app;

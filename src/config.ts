@@ -48,8 +48,25 @@ const headerSafeKey = () => z.string().regex(/^[!-~]+$/);
 const Env = z.object({
   METIS_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().int().positive().default(3000),
-  /** Where approval pages are reached from her phone. */
-  PUBLIC_BASE_URL: z.url().default("http://localhost:3000"),
+  /**
+   * Where approval pages and the website are reached from her phone. Only http and https
+   * are taken, and in production only https: the session cookie is marked Secure exactly
+   * when this is https.
+   */
+  PUBLIC_BASE_URL: z
+    .url()
+    .refine((value) => /^https?:\/\//i.test(value))
+    .default("http://localhost:3000"),
+  /**
+   * The request header that carries the visitor's network address, when the server sits
+   * behind a proxy that sets one, such as x-forwarded-for. The last address in it is used:
+   * the one the nearest proxy wrote, which a visitor cannot forge. Leave unset when
+   * nothing stands in front of the server. It is used only to limit sign-ups.
+   */
+  CLIENT_ADDRESS_HEADER: z
+    .string()
+    .regex(/^[a-z][a-z0-9-]{0,63}$/)
+    .optional(),
   /** Postgres connection string. Leave unset locally to use the in-process PGlite. */
   DATABASE_URL: z.string().min(1).optional(),
   /** Folder for PGlite's files. Leave unset to keep the local database in memory. */
@@ -251,6 +268,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     );
     if (missing.length > 0) {
       throw new SettingsError(`production needs these settings: ${missing.join(", ")}`);
+    }
+    if (!/^https:\/\//i.test(config.PUBLIC_BASE_URL)) {
+      // A sign-in link and a session cookie must not travel in the clear.
+      throw new SettingsError("production needs PUBLIC_BASE_URL to be an https address");
     }
     if (config.QUEUE === "inngest") {
       // Without the event key no event can be sent, and without the signing key the SDK

@@ -54,7 +54,13 @@ import {
 } from "../her-bookings/wording.js";
 import { safeErrorText } from "../secrets/redact.js";
 import { insertSecrets, type Vault } from "../secrets/vault.js";
-import { BookingPayload, CallPayload, CancelPayload, MessagePayload } from "./payloads.js";
+import {
+  BookingPayload,
+  CallPayload,
+  CancelPayload,
+  MessagePayload,
+  SignInPayload,
+} from "./payloads.js";
 
 export type ActionRow = typeof actions.$inferSelect;
 
@@ -597,7 +603,63 @@ export class Outbox {
         return this.makeBooking(scope, action);
       case "booking.cancel":
         return this.cancelBooking(scope, action);
+      case "signin.link":
+        return this.sendSignInLink(scope, action);
     }
+  }
+
+  /**
+   * Sends the text that carries a sign-in link. The stored body keeps its placeholder and
+   * the link goes in here, at send time, as an approval link does. The text is kept in
+   * her thread with the placeholder, so the thread shows that a link was sent and never
+   * what it was.
+   */
+  private async sendSignInLink(scope: Scope, action: ActionRow): Promise<Sent> {
+    const payload = await beforeSending(async () => SignInPayload.parse(action.payload));
+    const outgoing = await beforeSending(async () => {
+      // A link lasts ten minutes from when it was asked for. A text that is this late,
+      // sent by housekeeping after a crash say, would hand her a link that is dead or
+      // nearly so. She asks again instead.
+      if (this.deps.clock.now() > new Date(payload.sendBy)) {
+        throw new DefiniteFailure("the sign-in link was too old to send");
+      }
+      const target = await scope.run(async (tx) => {
+        const [conversation] = await tx
+          .select({ channel: conversations.channel })
+          .from(conversations)
+          .where(eq(conversations.id, payload.conversationId))
+          .limit(1);
+        return { to: await customerPhone(tx), channel: conversation?.channel };
+      });
+      if (!target.to || !target.channel) {
+        throw new DefiniteFailure("the customer has no verified phone number or thread");
+      }
+      const body = insertSecrets(payload.body, payload.sealed, this.deps.vault);
+      const secrets = Object.values(payload.sealed).flatMap((sealed) => {
+        const value = this.deps.vault.open(sealed);
+        // A provider's error may repeat the token without the rest of the link.
+        return [value, value.slice(value.lastIndexOf("/") + 1)];
+      });
+      return { message: { to: target.to, channel: target.channel, body }, secrets };
+    });
+    const { providerRef } = await atProvider(outgoing.secrets, () =>
+      this.deps.adapters.messaging.send(outgoing.message, action.idempotencyKey),
+    );
+    return {
+      providerRef,
+      finalize: async (tx) => {
+        await tx.insert(messages).values({
+          customerId: scope.customerId,
+          conversationId: payload.conversationId,
+          direction: "out",
+          senderKind: "metis",
+          body: payload.body,
+          externalId: `${this.deps.adapters.messaging.name}:${providerRef}`,
+          createdAt: this.deps.clock.now(),
+        });
+        return undefined;
+      },
+    };
   }
 
   private async sendMessage(scope: Scope, action: ActionRow): Promise<Sent> {
@@ -1163,7 +1225,9 @@ export class Outbox {
     outcome: "failed" | "unknown",
     refused = false,
   ): Promise<ActionRow | undefined> {
-    if (action.kind === "message.send") {
+    // A failed sign-in text raises no text either. The page she asked on has already said
+    // that a link is sent only if it can be, and a second text would say whose number it is.
+    if (action.kind === "message.send" || action.kind === "signin.link") {
       return undefined;
     }
     let body: string;
