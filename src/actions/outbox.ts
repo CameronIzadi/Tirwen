@@ -6,10 +6,10 @@ import {
   type Grant,
   OFFER_LIFE_MS,
 } from "../agent/policy.js";
-import { cleanClientName } from "../booking/clean.js";
+import { cleanClientName, cleanRef } from "../booking/clean.js";
 import type { BookingDesk } from "../booking/desk.js";
 import { bookedText, bookingNoticeText } from "../booking/wording.js";
-import { type Adapters, DefiniteFailure } from "../channels/types.js";
+import { type Adapters, DefiniteFailure, type OutboundMedia } from "../channels/types.js";
 import { buildCallBrief, OPENING_LINE_VERSION } from "../channels/voice-brief.js";
 import type { Clock } from "../core/clock.js";
 import { idempotencyKey } from "../core/ids.js";
@@ -34,6 +34,8 @@ import {
   customerCards,
   messages,
   offers,
+  pictures,
+  products,
   runs,
   sensitiveDetails,
 } from "../db/schema.js";
@@ -52,7 +54,9 @@ import {
   moveHalfDoneText,
   oldTimeKeptSentence,
 } from "../her-bookings/wording.js";
+import type { BlobStore } from "../pictures/types.js";
 import { markPlacesShown, pickCoversCall, placesStillStand } from "../places/store.js";
+import { markProductsShown, threadHasOurText } from "../products/store.js";
 import { safeErrorText } from "../secrets/redact.js";
 import { insertSecrets, type Vault } from "../secrets/vault.js";
 import { BookingPayload, CallPayload, CancelPayload, MessagePayload } from "./payloads.js";
@@ -88,6 +92,11 @@ export interface OutboxDeps {
   booking: BookingDesk;
   vault: Vault;
   clock: Clock;
+  /**
+   * Where the bytes of a picture Metis made are read from when a text carries one. Left
+   * out, a text that names a made picture is not sent.
+   */
+  blobs?: BlobStore;
 }
 
 /**
@@ -98,6 +107,11 @@ interface Sent {
   providerRef: string;
   finalize?: (tx: Tx) => Promise<ActionRow | undefined>;
 }
+
+/** One picture of an outgoing text, after its stored row has been found. */
+type CarriedPicture =
+  | { kind: "product"; id: string; url: string }
+  | { kind: "made"; id: string; mediaType: string };
 
 /**
  * A definite failure that came from the provider itself: it answered, and the answer was
@@ -631,11 +645,18 @@ export class Outbox {
           .from(conversations)
           .where(eq(conversations.id, payload.conversationId))
           .limit(1);
-        return { to: await customerPhone(tx), channel: conversation?.channel };
+        // Every picture is resolved here, from her own stored rows, before the provider is
+        // reached. One that cannot be resolved stops the whole text.
+        const carried = payload.pictures
+          ? await this.resolvePictures(tx, payload.conversationId, payload.pictures)
+          : [];
+        return { to: await customerPhone(tx), channel: conversation?.channel, carried };
       });
       if (!target.to || !target.channel) {
         throw new DefiniteFailure("the customer has no verified phone number or thread");
       }
+      // The bytes are read outside the transaction: a slow store must not hold one open.
+      const media = await this.loadMedia(target.carried);
       // Secrets go in here, at send time. The stored body keeps its placeholders.
       const body = insertSecrets(payload.body, payload.sealed, this.deps.vault);
       const secrets = Object.values(payload.sealed ?? {}).flatMap((sealed) => {
@@ -645,9 +666,21 @@ export class Outbox {
         const tail = value.slice(value.lastIndexOf("/") + 1);
         return value.includes("/") && tail.length >= 16 ? [value, tail] : [value];
       });
-      return { message: { to: target.to, channel: target.channel, body }, secrets };
+      return {
+        message: {
+          to: target.to,
+          channel: target.channel,
+          body,
+          ...(media.length > 0 ? { media } : {}),
+        },
+        secrets,
+        shownProducts: target.carried.flatMap((entry) =>
+          entry.kind === "product" ? [entry.id] : [],
+        ),
+        madePictures: target.carried.flatMap((entry) => (entry.kind === "made" ? [entry.id] : [])),
+      };
     });
-    const { providerRef } = await atProvider(outgoing.secrets, () =>
+    const { providerRef, mediaRefs } = await atProvider(outgoing.secrets, () =>
       this.deps.adapters.messaging.send(outgoing.message, action.idempotencyKey),
     );
     return {
@@ -667,10 +700,35 @@ export class Outbox {
             direction: "out",
             senderKind: "metis",
             body: payload.body,
+            // A made picture is named by the id of its row. Never bytes, never an address.
+            ...(outgoing.madePictures.length > 0
+              ? { media: outgoing.madePictures.map((picture) => ({ picture })) }
+              : {}),
             externalId: `${this.deps.adapters.messaging.name}:${providerRef}`,
             createdAt: now,
           })
           .returning({ seq: messages.seq });
+        // Only now has she been shown these products.
+        await markProductsShown(tx, outgoing.shownProducts, now);
+        // The provider now holds a copy of each made picture. Its name for that copy is
+        // kept on the picture's row, so the copy can be removed when the picture is.
+        for (const held of Array.isArray(mediaRefs) ? mediaRefs : []) {
+          const ref = cleanRef(held?.ref);
+          if (ref === undefined || !outgoing.madePictures.includes(held.pictureId)) {
+            continue;
+          }
+          await tx
+            .update(pictures)
+            .set({
+              providerRefs: sql`${pictures.providerRefs} || ${JSON.stringify([ref])}::jsonb`,
+            })
+            .where(
+              and(
+                eq(pictures.id, held.pictureId),
+                sql`not (${pictures.providerRefs} @> ${JSON.stringify([ref])}::jsonb)`,
+              ),
+            );
+        }
         if (payload.entry && stored) {
           await applyEntryReadBack(tx, payload.entry, stored.seq, now);
         }
@@ -709,6 +767,97 @@ export class Outbox {
         return undefined;
       },
     };
+  }
+
+  /**
+   * Finds the stored row behind each picture a text names, in her scope. A product must
+   * be hers, not run out and hold a picture address. A made picture must be hers, made by
+   * Metis, not deleted and not run out. Anything else stops the text: nothing is sent
+   * with a picture left out. The errors name no id and no address.
+   */
+  private async resolvePictures(
+    tx: Tx,
+    conversationId: string,
+    named: NonNullable<MessagePayload["pictures"]>,
+  ): Promise<CarriedPicture[]> {
+    // Linq's guidance is that a first message holds no media. So a text with pictures
+    // waits until her thread holds a text of ours.
+    if (!(await threadHasOurText(tx, conversationId))) {
+      throw new DefiniteFailure("a text with pictures cannot be the first text of her thread");
+    }
+    const now = this.deps.clock.now();
+    const carried: CarriedPicture[] = [];
+    for (const entry of named) {
+      if ("product" in entry) {
+        const [row] = await tx
+          .select({ pictureUrl: products.pictureUrl, expiresAt: products.expiresAt })
+          .from(products)
+          .where(eq(products.id, entry.product))
+          .limit(1);
+        if (!row || row.pictureUrl === null || !(row.expiresAt.getTime() > now.getTime())) {
+          throw new DefiniteFailure(
+            "a product this text shows is not hers, has run out or has no picture",
+          );
+        }
+        carried.push({ kind: "product", id: entry.product, url: row.pictureUrl });
+      } else {
+        const [row] = await tx
+          .select({
+            source: pictures.source,
+            mediaType: pictures.mediaType,
+            deletedAt: pictures.deletedAt,
+            expiresAt: pictures.expiresAt,
+          })
+          .from(pictures)
+          .where(eq(pictures.id, entry.made))
+          .limit(1);
+        if (
+          row?.source !== "made" ||
+          row.deletedAt !== null ||
+          !(row.expiresAt.getTime() > now.getTime())
+        ) {
+          throw new DefiniteFailure(
+            "a picture this text carries is not one Metis made for her, or was deleted or has run out",
+          );
+        }
+        carried.push({ kind: "made", id: entry.made, mediaType: row.mediaType });
+      }
+    }
+    return carried;
+  }
+
+  /**
+   * What the texting provider is handed for each picture: a product's stored address, or
+   * the bytes of a made picture from the blob store. The store's own error is never
+   * passed on: it is replaced by fixed wording.
+   */
+  private async loadMedia(carried: readonly CarriedPicture[]): Promise<OutboundMedia[]> {
+    const media: OutboundMedia[] = [];
+    let made = 0;
+    for (const entry of carried) {
+      if (entry.kind === "product") {
+        media.push({ url: entry.url });
+        continue;
+      }
+      let bytes: Uint8Array | undefined;
+      try {
+        bytes = await this.deps.blobs?.get("kept", entry.id);
+      } catch {
+        throw new DefiniteFailure("a picture this text carries could not be read from the store");
+      }
+      if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
+        throw new DefiniteFailure("a picture this text carries is no longer kept");
+      }
+      made += 1;
+      media.push({
+        bytes,
+        mediaType: entry.mediaType,
+        // The name says nothing about her or the picture. Its ending matches what the file is.
+        filename: `metis-picture-${made}.${entry.mediaType === "image/png" ? "png" : "jpg"}`,
+        pictureId: entry.id,
+      });
+    }
+    return media;
   }
 
   /**
