@@ -31,6 +31,10 @@ What must hold, each with tests:
   - a whole message that is nothing but a plain yes ("yes", "yes please", "ok", "book it" and a short fixed list like it), when the text held exactly one offer.
 
   Code does not read times out of her words. Reading numbers out of text failed four reviews running in this repository.
+
+  Two narrowings were made while building, and the code is narrower than the lines above:
+  - Only the message that started the run can pick an offer. `decideBooking` hands `readHerPick` that one message. A pick is not read from her earlier messages, so an old pick cannot outlive a change of mind. If the booking cannot go ahead in that run, she taps.
+  - A pick by name needs the message to hold little else: exactly one business, by its name or its one short name, at most one person, that offer's own time written the way code would write it, and a few joining words. Any other word or number, and she taps. A person's name alone picks nothing. `README.md` lists what the reader takes and what it does not.
 - **When code cannot single the offer out, she taps.** The booking waits for an approval link, and the page names the place, the service, the time, the person and the price. A reader that fails therefore costs her a tap. It never makes a booking she did not choose.
 - **Money and fees.** An offer that needs a deposit is not booked: payments are not built. An offer with a cancellation fee always needs her tap, and the page states the fee.
 - **Only her own message starts any of this.** The tools that look for open times and that book are offered only to a run her own text started. A run started by a business's words, an email or a timer can tell her and take notes, as before.

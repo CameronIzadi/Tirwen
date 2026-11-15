@@ -2,7 +2,7 @@
 
 The framework was written by Claude. A model does not grade its own work, so the code was sent to OpenAI models for review through the project's OpenAI rig (`tools/openai_rig.py` in the parent project folder). Each reviewer ran read-only, read every file under `src/`, `drizzle/` and `test/`, and was told to trust no comment or test name.
 
-This file records what each review found and what was changed. Its first part is a record of 13 November 2026, and "The provider work" at the end is a record of 14 November 2026. Neither is a guarantee: a review finds what it looks for.
+This file records what each review found and what was changed. Its first part, up to "Last check", is a record of 13 November 2026. The passes from the tenth on, "The provider work" and "Direct booking", which ends the file with the reviews of the merged code, are records of 14 November 2026. Neither is a guarantee: a review finds what it looks for.
 
 ## First review
 
@@ -357,7 +357,9 @@ Three things to take from this:
 
 This part of the record covers the branch `real-providers`: the Linq texting adapter with its signed webhook, loading `.env`, the Inngest wiring run on its dev server, the migrations and tests run on a real Postgres server, and the model's effort and output cap as settings.
 
-Claude wrote it. A lead session at high effort planned, wrote the briefs and read every diff, and helpers at medium effort wrote the code. GPT-6.1 Sol at its highest effort reviewed it through the rig, read-only, in separate jobs: one for the Linq adapter and the web server, one or two for Inngest, Postgres, settings, the entry points and the OpenAI client. Each job took 10 to 15 minutes and 125,000 to 190,000 tokens. The lead reproduced the first round's errors itself before anything was changed. Each fix was given a test, and each test was seen to fail with its fix taken out.
+It describes that branch as it was reviewed, before it was merged into `main` on 14 November 2026. "This branch" and "the final code of this branch" below mean `real-providers` at that time, and "outside this branch" means code the branch did not change. One open item at the end has since changed: Linq's `message.failed` webhook is now recorded and acted on at her next message (see "The review of how the two pieces fit").
+
+Claude wrote it. A lead session at high effort planned, wrote the briefs and read every diff, and helpers at medium effort wrote the code. GPT-6.1 Sol at its highest effort reviewed it through the rig, read-only, in separate jobs: one for the Linq adapter and the web server, one or two for Inngest, Postgres, settings, the entry points and the OpenAI client. Each job took 10 to 15 minutes and 125,000 to 190,000 tokens. The lead reproduced the first round's errors itself before anything was changed. Each fix to the code under `src/` was given a test, and each test was seen to fail with its fix taken out. The exception is the cleanup in the test helper, which the first round's table marks "Read, not tested". Rewordings of the documents have no tests.
 
 ### What was run against a real service, and what was not
 
@@ -462,7 +464,7 @@ What is still open, and stated in the README's known limits:
 
 ## Direct booking (14 November 2026)
 
-Direct booking (`docs/booking.md`) was added a day after the passes above. Claude led the work and wrote the booking flow. Claude helpers at a lower effort wrote the tables, the stand-in calendar, the reader of her answer and the tests. As before, no Claude model graded it: GPT-6.1 Sol reviewed it in three separate jobs at its highest effort, and GPT-6 Astra probed the reader. Each reviewer ran read-only and reproduced what it reported by running the code.
+Direct booking (`docs/booking.md`) was added a day after the first passes on the framework, on the same day as the provider work above and on a branch of its own. Claude led the work and wrote the booking flow. Claude helpers at a lower effort wrote the tables, the stand-in calendar, the reader of her answer and the tests. As before, no Claude model graded it: GPT-6.1 Sol reviewed it in three separate jobs at its highest effort, and GPT-6 Astra probed the reader. Each reviewer ran read-only and reproduced what it reported by running the code.
 
 ### Before any review: the reader of her answer
 
@@ -569,7 +571,7 @@ Eight jobs by a second model: five by Sol and three probes of the reader by Astr
 - **The confirming rounds** found faults that need a crash, an outage or the clocks going back, and faults that the first fixes brought with them: the wrap of the option numbers, a count of texts that left her untold, a cut at every full stop that reopened "11.11".
 - **Every round found more in the reader of her answer.** It was rebuilt four times before review and tightened after every one of the five jobs that looked at it. Nothing found in the later rounds booked from a message that was plainly a refusal with ordinary salon data. What remained were words that can be read two ways ("the take on Luna", "Dana May 14th"), and data a hostile platform or a broken caller would have to supply.
 
-What to take from this, beyond the three points above:
+What to take from this, beyond the three points under "Where this stands":
 
 1. **A reader of free text that must never be wrong cannot be finished by adding cases.** Each rule that survived is of one kind: compare her words with something code wrote, and treat anything left over as a reason to ask. The rules that failed tried to understand her.
 2. **The reader is a second key, and the first key is the model.** Every finding against the reader also needs the model to name the wrong offer. That is not a reason to leave a finding open. It is the reason a miss costs a tap and not a booking.
@@ -596,7 +598,7 @@ Sol also listed the plain answers the reader refuses ("I'd like Luna with Dana",
 
 **GPT-6.1 Sol (highest effort): fail.** Five findings, and one clean result that matters as much.
 
-**The clean result.** Generalising `propose`, `carryOut` and the outbox for bookings changed nothing in `book_by_phone` or `propose_payment`. Sol ran the five original test files and six cases of its own against this branch, and again with the four changed modules replaced in memory by `main`'s: 113 tests passed both ways, with the same stored payloads, approvals, refusals, notices and housekeeping outcomes. It also reproduced no second booking from a replay or a repeated tap, no booking without the pick or the tap, and no row leaking across customers.
+**The clean result.** Generalising `propose`, `carryOut` and the outbox for bookings changed nothing in `book_by_phone` or `propose_payment`. Sol ran the five original test files and six cases of its own against this branch, and again with the four changed modules replaced in memory by `main`'s, as `main` was before the provider work was merged: 113 tests passed both ways, with the same stored payloads, approvals, refusals, notices and housekeeping outcomes. It also reproduced no second booking from a replay or a repeated tap, no booking without the pick or the tap, and no row leaking across customers.
 
 | What it found                                                                                                                                                                                                                    | What was done                                                                                                                                                                                                                                                                                                         | Test                                                                                                                                                                          |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -644,7 +646,7 @@ After direct booking was merged with the provider work, the lead had **GPT-6.1 S
 
 Sol also found two things the README said too mildly, now corrected there: the same confirmation can reach her again in every later run with no upper bound while a provider delivers without confirming, and the lookup of untold results has no index and reads all of her texts each time. The index was not added: it needs a migration, which is the lead's decision.
 
-The lookup of untold results is now one grouped query that takes a text's bookings apart in the database. It has run on the in-process Postgres only.
+The lookup of untold results is now one grouped query that takes a text's bookings apart in the database. It has run on the in-process Postgres only. (Added later on 14 November 2026: commit `9eadf23`, which holds this query and migration `0004_delivery_failure.sql`, was run on a local PostgreSQL 18.6 server. The migrations applied twice and onto a database that already held data, and the suite passed 740 of 740 as the owner and as a superuser. It has not run on a hosted Postgres.)
 
 ### The confirming check of those six fixes
 
