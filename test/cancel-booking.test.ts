@@ -308,6 +308,44 @@ describe("how a cancellation can end", () => {
     h.clock.advanceMinutes(30);
     await h.metis.housekeeping();
     expect(calendar.cancelAttempts).toBe(1);
+
+    // The unconfirmed cancellation stands in the way by itself, whatever the booking's row
+    // says: even with the row put back to "booked", nothing is sent a second time.
+    await systemRun(h.metis.db, (tx) =>
+      tx.update(appointments).set({ status: "booked" }).where(eq(appointments.id, appointment.id)),
+    );
+    await runAgain(h, accepted(await h.text(phone, "cancel it")));
+    expect(lastOutputs(h)).toEqual([
+      {
+        ok: false,
+        reason:
+          "an earlier cancellation of that booking could not be confirmed. It is not tried again. She has been told",
+      },
+    ]);
+    expect(calendar.cancelAttempts).toBe(1);
+    expect(h.messaging.bodies(phone).join("\n")).not.toContain("Approve here");
+  });
+
+  it("does not send a cancellation she tapped for once the booking no longer stands", async () => {
+    const { h, phone, scope, calendar, appointment } = await startBooked(db(), {
+      [VAGUE]: cancelFirst,
+    });
+    await h.text(phone, VAGUE);
+    expect((await h.metis.approvals.redeem(h.lastApprovalToken())).ok).toBe(true);
+    // The tap is recorded, and the booking is cancelled another way before the send.
+    await systemRun(h.metis.db, (tx) =>
+      tx
+        .update(appointments)
+        .set({ status: "cancelled" })
+        .where(eq(appointments.id, appointment.id)),
+    );
+    h.clock.advanceMinutes(3);
+    await h.metis.housekeeping();
+    expect(calendar.cancelAttempts).toBe(0);
+    expect((await cancelsOf(scope))[0]).toMatchObject({
+      status: "failed",
+      error: "that booking no longer stands",
+    });
   });
 
   it("marks a cancellation that a crash left mid-send as unknown, and does not send it again", async () => {

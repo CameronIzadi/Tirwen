@@ -162,6 +162,22 @@ describe("moving a booking", () => {
     expect(h.messaging.bodies(phone).at(-1)).toBe([LIST_HEAD, NEW_LINE].join("\n"));
   });
 
+  it("counts the one text about the move as the run's own, so a reply cannot say it again", async () => {
+    const { h, phone, scope } = await shownTimesToMoveTo(db(), {
+      // The model books, and then tries to tell her the result in the very same words.
+      "5": (request, outputs) => {
+        if (outputs.length === 0) {
+          return bookOption(5)(request, outputs);
+        }
+        return outputs.length === 1 ? [call("reply_to_customer", { text: MOVED })] : undefined;
+      },
+    });
+    await h.text(phone, "5");
+    expect(await bookedTimes(scope)).toEqual(["Dana: cancelled", "Priya: booked"]);
+    expect(lastOutputs(h)[1]).toMatchObject({ ok: false });
+    expect(h.messaging.bodies(phone).filter((body) => body === MOVED)).toHaveLength(1);
+  });
+
   it("does not move twice when the event is run again", async () => {
     const named: { id?: string } = {};
     const { h, phone, scope, calendar } = await shownTimesToMoveTo(db(), {
