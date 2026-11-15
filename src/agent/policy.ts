@@ -96,10 +96,13 @@ const PRICE_AFTER = /^\p{Sc}|^[ \u00a0]\p{Sc}(?![ \u00a0]?\d)/u;
  * may have ended in a country code, and the digits straight after it are then its number.
  */
 const BLANK = "\u0001";
+// Should a text hold that character itself, it becomes another that nobody types and that
+// is, like it, no space and no separator, so that it joins and parts exactly what it did.
+const TYPED_BLANK = "\u0002";
 function withoutLinks(text: string): string {
   return text
     .split(BLANK)
-    .join(" ")
+    .join(TYPED_BLANK)
     .replace(/\S*:\/\/\S*|(?<!\S)www\.\S*/gi, (link) => BLANK.repeat(link.length));
 }
 

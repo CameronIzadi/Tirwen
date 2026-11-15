@@ -1475,8 +1475,9 @@ describe("what a check of her own words accepts", () => {
     expect(wroteNumber("https://halo.test and 555 010 0199", wanted)).toBe(true);
     // A comma against the link is part of the link's run, so it does not part the two.
     expect(wroteNumber("https://halo.test, 555 010 0199", wanted)).toBe(false);
-    // The blanking character typed into a text is not taken for a link.
+    // The blanking character typed into a text is not taken for a link, and joins nothing.
     expect(wroteNumber("\u0001 555 010 0199", wanted)).toBe(true);
+    expect(wroteNumber("555\u0001010 0199", wanted)).toBe(false);
   });
 
   it("finds the number in 900 generated texts, with other numbers on both sides", () => {
