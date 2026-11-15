@@ -79,6 +79,26 @@ One fixed wording, with the link put in by code:
 
 The pages use the colours of the product brief: off-white `#faf9f5`, ink `#141413`, clay `#c15f3c`. Light only. Styles are inline in a `<style>` element, with no outside font or file.
 
+## How the code differs from this file, and what it chose
+
+Written by the implementer of the pages (rules 1 to 14, 16 and 18), 2026-11-15. Rules 15, 17 and 19 to 21 are the texting side and are not built yet.
+
+- **Rule 5, the opt-out.** Nothing in the code pauses a line for an opt-out, so there is nothing to check. The other half is built: no link goes out when the provider reported her last text as not delivered.
+- **Rule 4, the ten minutes.** They run from when the link was asked for, not from when its text was sent. An approval link's clock is restarted at send time by the run role, and the run role has no right on the sign-in tables (rule 10), so that could not be copied. To keep "expires in 10 minutes" close to true, a text that has not gone out within two minutes is not sent.
+- **Rule 3, the message history.** The text is kept in her thread as an approval text is: the fixed wording with a placeholder where the link went. A later run can see that a link was sent and never the link.
+- **Rule 2, the same path.** The answer is sent before any work is done, and the lookup and the send run behind it. A request is lost if the process dies in that moment.
+- **Rule 7, forms before a session.** The three forms that have no session yet (sign up, ask for a link, the tap) cannot carry a token tied to one. Every `POST` to these pages is refused when the browser marks it as coming from another site (`Sec-Fetch-Site`, and `Origin` where that header is missing). A browser that sends neither is let through.
+- **Rule 11, `no-store`.** Sent on every page but the start page, which is more than the rule asks.
+- **Rule 6, the cookie's name.** `__Host-metis_session` when the address is `https`, which makes the browser hold it to `Secure`, `Path=/` and no domain. `metis_session` on plain `http`.
+- **Rule 10 and the architecture test.** `signups` has no customer id, and the test's one list for such a table demands that runs may read it. So the test has a second, stricter list for it: row security on, no policy, no grant. `signin_links` and `web_sessions` have the usual policy and no grant.
+- **Rule 14.** The code is eight characters from 31 letters and digits (no I, L, O, 0 or 1), such as `K7QM-2XHD`.
+- **Rule 18.** Ten sign-ups a day from one address and 2,000 from all. The address is the connection's, or the last entry of the header named by `CLIENT_ADDRESS_HEADER`, and is kept as a hash for a day. When no address can be read, only the limit on all applies. Over a limit the answer is one fixed page with status 429.
+- **The button.** `sms:number&body=` for iPhone and Mac and `sms:number?body=` for Android, chosen from the user agent. Apple's own page for the `sms:` scheme documents no body at all, so the prepared text rests on behaviour that Apple does not promise.
+- **A typed number** is read by one strict pattern for a US number. No library was added for it: a number read wrongly, or refused, costs only that no link is sent.
+- **A name** is cleaned by the function that cleans every name shown to someone else and cut to 40 characters. A name with nothing usable in it is asked for again.
+- **A sign-in link pasted into the chat** is removed before the text is stored, as an approval link is.
+- **Production refuses to start** unless `PUBLIC_BASE_URL` is `https`.
+
 ## What is not in this version
 
 - An account before her first text. Signing up only prepares her name: she becomes a customer when she sends the first text, and until then nothing of hers can be signed in to.

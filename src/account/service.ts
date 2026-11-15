@@ -206,7 +206,7 @@ export class Account {
             eq(actions.status, "sent"),
           ),
         )
-        .orderBy(desc(actions.sentAt))
+        .orderBy(desc(actions.sentAt), desc(actions.createdAt))
         .limit(1);
       if (last?.undeliveredAt) {
         return undefined;

@@ -603,6 +603,7 @@ describe("asking for a sign-in link (rules 1, 2, 3 and 5)", () => {
     expect(await response.text()).toContain("If that number has texted Metis");
     expect(linkTokens(h, phone)).toEqual([]);
     // Once a later text has reached her, a link goes out again.
+    h.clock.advanceMinutes(1);
     await h.text(phone, "are you there?");
     await askForLink(h, phone);
     expect(linkTokens(h, phone)).toHaveLength(1);
