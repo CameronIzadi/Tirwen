@@ -16,7 +16,7 @@ import type {
 export type ConnectedBusinessRow = typeof connectedBusinesses.$inferSelect;
 
 const NAME_MAX = 60;
-const MOST_RETURNED = 50;
+export const MOST_RETURNED = 50;
 const MOST_REF = 500;
 // The widest whole number the database's integer columns hold.
 const MOST_CENTS = 2_147_483_647;

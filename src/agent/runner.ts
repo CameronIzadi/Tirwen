@@ -10,7 +10,10 @@ import { calls, customers, events, messages, runs, type Trust } from "../db/sche
 import { ClaimLost, customerScope, type Scope, systemRun } from "../db/scope.js";
 import { MAX_ATTEMPTS, STALE_CLAIM_MINUTES } from "../events/router.js";
 import { ApprovalGranted, CallEnded, MessageReceived, TimerFired } from "../events/types.js";
+import type { PlaceDesk } from "../places/desk.js";
 import { safeErrorText } from "../secrets/redact.js";
+import type { TimerHandlers } from "../timers/handlers.js";
+import type { TimerSettings } from "../timers/settings.js";
 import { buildContext } from "./context.js";
 import type { ModelClient, ModelMessage, ReasoningEffort } from "./model.js";
 import { allowMessageToCustomer } from "./policy.js";
@@ -35,6 +38,12 @@ export interface RunnerDeps {
   approvals: Approvals;
   /** Asks connected businesses what is open. Tools reach booking platforms only through it. */
   booking: BookingDesk;
+  /** Searches for places. Tools reach a place-search provider only through it. */
+  places: PlaceDesk;
+  /** What a timer.fired event does: fixed wording from stored rows, with no model run. */
+  timers: TimerHandlers;
+  /** The limits on watches, handed to the tools that make one. */
+  timerSettings?: TimerSettings;
   clock: Clock;
   /** The most model turns one event may take. */
   maxSteps?: number;
@@ -338,23 +347,11 @@ export class Runner {
         });
       }
       case "timer.fired": {
+        // No model here. Code checks the stored rows again and sends fixed wording or
+        // nothing, so the model never decides whether to interrupt her (docs/timers.md).
         const timer = TimerFired.parse(payload);
-        const conversationId = await scope.run((tx) =>
-          ensureCustomerConversation(tx, scope.customerId),
-        );
-        const eventNote = [
-          `[A scheduled check found something: ${timer.kind}. This is not a message from her.]`,
-          JSON.stringify(timer.data),
-        ].join("\n");
-        return this.runModel(scope, {
-          eventId: event.id,
-          trust: event.trust,
-          conversationId,
-          model: this.deps.models.routine,
-          effort: this.deps.efforts?.routine,
-          eventNote,
-          herWords: [],
-        });
+        const outcome = await this.deps.timers.handle(scope, timer);
+        return { status: "done", steps: 0, toolsUsed: [], replied: outcome === "sent" };
       }
       default:
         throw new Error(`no handler for event type ${String(payload.type)}`);
@@ -411,6 +408,8 @@ export class Runner {
       outbox: this.deps.outbox,
       approvals: this.deps.approvals,
       booking: this.deps.booking,
+      places: this.deps.places,
+      searchesTried: 0,
       herWords: input.herWords,
       nextKey: keyMaker(input.eventId),
       replied: false,
@@ -419,6 +418,7 @@ export class Runner {
       approvalsAsked: 0,
       looksTried: 0,
       toolErrors: [],
+      timerSettings: this.deps.timerSettings,
     };
     // A booking result she was never told goes out first, in its stored words, before the
     // model is asked anything. The context is built after it, so it shows what is true now.

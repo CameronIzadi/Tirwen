@@ -494,6 +494,8 @@ describe("a run that her own message did not start", () => {
       ].join("\n"),
     );
 
+    const runsBeforeTimer = h.model.requests.length;
+    const textsBeforeTimer = h.messaging.bodies(phone).length;
     const timer = await h.metis.router.ingest({
       type: "timer.fired",
       source: "schedule",
@@ -503,8 +505,9 @@ describe("a run that her own message did not start", () => {
       data: { label: "haircut" },
     });
     expect(timer.status).toBe("accepted");
-    expect(lastOutputs(h)[0]).toMatchObject({ ok: true, status: "texted_to_her" });
-    refusedThree();
+    // A timer starts no model run at all (docs/timers.md), so no tool is offered to it.
+    expect(h.model.requests.length).toBe(runsBeforeTimer);
+    expect(h.messaging.bodies(phone)).toHaveLength(textsBeforeTimer);
 
     // Her entries are as they were, and nothing but the one call she asked for went out.
     expect(await scope.run((tx) => tx.select().from(ownEntries))).toEqual(before);

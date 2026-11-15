@@ -4,7 +4,7 @@
 -- None of the three tables is for a run. Sign-ups, sign-in links and sessions are not
 -- something a model needs, and a run that could read or write one could sign a browser in.
 -- So the run role is granted nothing on any of them, and only the owner role, from the
--- website's own code, touches them. test/account-db.test.ts asks the database itself.
+-- website's own code, touches them. test/account.test.ts asks the database itself.
 
 -- The text that carries a sign-in link is an action of its own kind.
 ALTER TABLE actions DROP CONSTRAINT actions_kind_check;

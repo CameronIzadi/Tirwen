@@ -37,6 +37,8 @@ export class Directory {
     kind?: BusinessKind;
     timezone?: string;
     credentials?: string;
+    /** The business's own phone number, in the form +12015550199. */
+    phone?: string;
   }): Promise<string> {
     const platform = cleanRef(input.platform);
     const externalRef = cleanRef(input.externalRef);
@@ -71,9 +73,15 @@ export class Directory {
     if (!isTimezone(timezone)) {
       throw new Error("a connected business needs a timezone that exists");
     }
+    // A place that a search finds is taken to be this business only when the two numbers
+    // are the same, so the number is held to one form.
+    if (input.phone !== undefined && !/^\+[1-9]\d{6,14}$/.test(input.phone)) {
+      throw new Error("a connected business's phone number must be in the form +12015550199");
+    }
     const values = {
       name,
       alsoCalled,
+      phone: input.phone ?? null,
       kind: input.kind ?? "salon",
       timezone,
       sealedCredentials:

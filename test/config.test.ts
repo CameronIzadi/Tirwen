@@ -127,7 +127,13 @@ describe("settings", () => {
 });
 
 describe("keys", () => {
-  const KEYS = ["OPENAI_API_KEY", "LINQ_API_KEY", "INNGEST_EVENT_KEY", "INNGEST_SIGNING_KEY"];
+  const KEYS = [
+    "OPENAI_API_KEY",
+    "LINQ_API_KEY",
+    "INNGEST_EVENT_KEY",
+    "INNGEST_SIGNING_KEY",
+    "GOOGLE_PLACES_API_KEY",
+  ];
   // A newline, a space, a tab and a letter outside ASCII, each inside an otherwise good key.
   const SPOILERS = ["\n", " ", "\t", "\u00e9"];
 
@@ -149,6 +155,20 @@ describe("keys", () => {
       }),
     );
     expect(config.OPENAI_API_KEY).toBe(LOOKS_SECRET);
+  });
+
+  it("leaves Google place search off when its key is not given, and takes a key by itself", () => {
+    expect(loadConfig(env({})).GOOGLE_PLACES_API_KEY).toBeUndefined();
+    const config = loadConfig(env({ GOOGLE_PLACES_API_KEY: "AIzaSy-made_up.For-Tests_0123" }));
+    expect(config.GOOGLE_PLACES_API_KEY).toBe("AIzaSy-made_up.For-Tests_0123");
+  });
+
+  it("refuses an empty Google key by name, as a SettingsError", () => {
+    expect(() => loadConfig(env({ GOOGLE_PLACES_API_KEY: "" }))).toThrow(SettingsError);
+    const said = whatItSays(() => loadConfig(env({ GOOGLE_PLACES_API_KEY: "AIza PRIVATE77" })));
+    expect(said).toContain("these settings are not valid: GOOGLE_PLACES_API_KEY");
+    expect(said).not.toContain("PRIVATE77");
+    expect(said).not.toContain("AIza");
   });
 });
 

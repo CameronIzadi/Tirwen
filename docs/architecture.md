@@ -4,7 +4,7 @@ This note explains how one event travels through Metis, what each part is respon
 
 ## One event, start to finish
 
-1. **Something happens.** A customer texts, a booking call ends, or a timer fires. A provider's webhook (or our own code, for timers and approvals) hands the router one event. A webhook route checks the provider's signature first (see "Texting through Linq").
+1. **Something happens.** A customer texts, a booking call ends, or a timer fires. A provider's webhook (or our own code, for timers and approvals) hands the router one event. A webhook route checks the provider's signature first (see "Texting through Linq"). A timer is an event our own code raises from a stored row, in the housekeeping pass, and its run asks no model (see "Timers, reminders and watches" and `docs/timers.md`).
 2. **The router cleans and stores it once** (`src/events/router.ts`). Card numbers and approval links are removed from incoming text first. From a call report it also removes the details that were given to that office, her date of birth and insurance, in the forms code can recognise (`src/secrets/redact.ts`). If those details cannot be read, the report's words are withheld and only its outcome is kept. The event's type, source and provider id form a key with a unique index. A repeat delivery hits the index and is dropped.
 3. **The router finds the customer.** A text is matched by its phone number. A first text from a new number creates the customer: that text is her agreement to be texted. A call result is matched by our own call id, which is written before the call is placed. An event that matches nobody is dropped.
 4. **The router sets the trust level.** Her own text is `customer`. A call result is `third_party`: someone else's words. Timers and approvals are `system`.
@@ -26,6 +26,17 @@ The model calls `add_business` with a name and perhaps a phone number. Code does
 This shows that she wrote the name and the number. It cannot show that the number belongs to that business, or that she asked for a call.
 
 A call's number is fixed when the call is recorded, and the call's row keeps the sealed details it gave out, so they can be removed from its report even if she changes them meanwhile. The outbox calls that number and no other, and refuses if the business's number on file has changed since. Changing a business's number also ends any approval to share health details with it.
+
+## How code knows she picked a place
+
+The second way for her to choose a business to phone is a place that a search found. `docs/discovery.md` is the contract.
+
+1. **She asks, and code searches.** The model calls `find_places` with what to look for and where. Code asks the provider through `PlaceDesk` (`src/places/desk.ts`), outside any transaction, with ten seconds to answer. Four fields are taken from each listing and cleaned. Anything else in a listing is never read.
+2. **Code writes the list.** In one transaction, under the customer's lock, up to five places are stored, the places and open times still standing are noted as the ones this list will retire, and the text is recorded. Code writes it from the rows it stores, one numbered line each (`src/places/wording.ts`). A place whose number is the number of a connected business comes first. The numbers carry on from her last list of either kind.
+3. **The outbox sends it.** In the step that records the text as sent, each place is marked as shown, with where the text sits among her messages, and the older lists are retired (`markPlacesShown` in `src/places/store.ts`).
+4. **She answers, and the model names a place.** `call_place` takes a place id, the service, the time and notes. `decidePlaceCall` (`src/agent/policy.ts`) asks the same questions `decideBooking` asks of an offer, and reads the one message that started the run with `readHerPlacePick`, which is `readHerPick` asked about places: each place stands as a business with no person, no service and no time.
+5. **The business row.** A call hangs on a business in her list. Code finds the row with the same number, or else the same name, or makes one, without the place's number. When the pick is approved, by her words in the deciding transaction or by her tap, `settlePick` writes the number to that row and retires the place. Until then a model that asked for a call she did not pick has left nothing that `book_by_phone` could use.
+6. **The call.** It is recorded and sent like any call. At send time the outbox accepts, in place of "she named this business", that the call was recorded from a stored place of hers that was shown, has been picked, and holds the number the call was recorded with (`pickCoversCall`).
 
 ## A direct booking, start to finish
 
@@ -118,7 +129,7 @@ All of this, the policy decision and the write happen in one transaction (`propo
 | ------------------------------------------- | ------------- | -------------------------------------------------------------------------- |
 | Her own text                                | `customer`    | All of them                                                                |
 | A call result, later an email or a web page | `third_party` | `reply_to_customer`, `remember_observation`, `create_task`, `her_bookings` |
-| A timer                                     | `system`      | The same four                                                              |
+| A timer                                     | `system`      | None: no model run, code sends fixed wording                               |
 
 A run that reads someone else's words can tell her about them and take notes. It cannot call, book or pay, whatever those words say. This is enforced twice: the tools are not offered, and `executeTool` refuses a tool the run was not offered.
 
@@ -159,6 +170,23 @@ Housekeeping (`Metis.housekeeping` in `src/app.ts`) runs every minute and calls 
 | After an approval text was written, when its send is then refused        | The text in `failed`                                                                | The same step ends that text's link, wherever the send was tried, and withdraws the request unless she holds another live link for it                           |
 | After the new time of a move was booked, before the old one was released | The release, written in the same transaction as the booking's result, in `approved` | `sweepApproved` sends it, and the one text about the move follows                                                                                               |
 | After a call was placed, before its row was updated                      | A call row written before the call, in `queued`                                     | The result is matched by our call id whenever it arrives                                                                                                        |
+| After a timer was handed over, before it was marked raised               | A stored event, and a timer still due and not counted in her day                    | The next pass hands it over again. The router drops the duplicate, since the event's id is the timer's own, and the timer is then marked                        |
+| After a watch's poll was claimed, before its snapshot was saved          | A watch whose counter and next poll time moved, the old snapshot                    | The next poll, 15 minutes later, compares with the old snapshot, so a time that opened is still new and is reported once                                        |
+| After a watch's list was written, before it was sent                     | The options text in `approved`, its offers stored and not shown                     | The event's next try finds the text by its key and sends it without asking the business again, or `sweepApproved` does. One text either way                     |
+
+## Timers, reminders and watches
+
+This is the part that texts her first. `docs/timers.md` is the contract, and rule 12 in `AGENTS.md` is the short form.
+
+Housekeeping runs the timer pass first (`TimerSweep.run` in `src/timers/sweep.ts`), as the owner role, in three steps.
+
+1. **Plan.** One reminder timer for each booked appointment whose reminder time is still ahead, and one timer for each upkeep item that has come due, which moves the item on by its cadence in the same transaction. A key that is unique for the thing and its time makes planning twice write one row.
+2. **Poll.** Each live watch that is due is asked about, through `BookingDesk`, outside any transaction. The poll is claimed first by moving a counter on. Code compares the answer with the stored snapshot (`src/timers/watch.ts`). The new snapshot and, only if a time is new, one timer are written in one transaction.
+3. **Raise.** Each due timer is handed to the router as a `timer.fired` event whose id is the timer's own, then marked as raised. Quiet hours, the ten minutes before them and the daily cap are checked here, per customer, before any timer is read.
+
+The run for a `timer.fired` event is code alone (`TimerHandlers` in `src/timers/handlers.ts`, reached from the runner). It reads the timer and what it is about in her scope, checks the stored rows again, and sends one text in fixed words (`src/timers/wording.ts`) or none. How the timer ended is written on its row. A found time is asked for once more and written as stored offers and a numbered text by `writeOptionsList` (`src/booking/lists.ts`), so she books it under the same rules as any offer.
+
+The run role cannot write a timer: it may read hers and set `outcome` and `handled_at` (`drizzle/0011_timer_security.sql`). It may add a watch and end one, and nothing else about a watch. A watch that has ended stays ended, by a trigger. No tool writes a timer.
 
 ## What is a stand-in
 
@@ -170,6 +198,7 @@ Housekeeping (`Metis.housekeeping` in `src/app.ts`) runs every minute and calls 
 | Queue                           | `InlineQueue`                                                                                                                        | Inngest. Run on its local dev server, not on its cloud                                                                                                                 |
 | Database                        | PGlite, in process                                                                                                                   | Supabase Postgres. A local PostgreSQL 18 server has run the migrations and the tests                                                                                   |
 | Booking platforms               | `FakeBooking`, a calendar held in memory                                                                                             | One adapter per platform behind `BookingAdapter`. Which platform comes first is not decided                                                                            |
+| Place search                    | `FakePlaces`, a few made-up places held in memory. With `GOOGLE_PLACES_API_KEY` given, `GooglePlaces`, which has never been run      | Google Places, once its terms on storing results and on model and voice use have been cleared                                                                          |
 | Payments, email, product search | Not started                                                                                                                          | Stripe's Link Agent Wallet, AgentMail or Resend, Shopify's catalog tools are the candidates                                                                            |
 
 ## Texting through Linq
@@ -260,6 +289,14 @@ It was run on the local dev server on 14 November 2026. What that showed:
 - **A move is a booking and then a cancellation.** She can hold both times for a moment, and for good if the release fails. The other order could leave her with neither.
 - **The lines of her list are not numbered,** because nothing reads a number against them.
 - **Her first text creates her account**, with the number treated as verified because the provider delivered from it.
+- **A reply is enough to phone a place she picked from a list code showed her.** The list shows each place's name, address and number.
+- **A pick covers one call, and leaves the number on that business in her list.** A later call there needs her to name the business in her own message.
+- **A list of places stands for 24 hours, shows at most five, and a run may search twice.**
+- **A list of places retires her older lists of both kinds when it is recorded as sent,** and a newer list of either kind makes her words about an older list of places need a tap.
+- **Only one whole US number is accepted as a place's number.** Other countries inside `+1` and premium-rate lines are refused, by the library libphonenumber-js, which is the one new dependency.
+- **Where to look is the model's reading of her message, or the card field `home_area`.** Code does not check it against her words.
+- **A found place is a connected business only when the directory holds the same phone number.** The directory gained an optional phone number for this.
+- **No rating, hours, review or website is taken from a listing.**
 - **A message's id is stored with its provider's name,** so two providers that hand out the same id do not collide.
 - **The trace keeps the context of every run in full,** up to 200,000 characters of JSON for that step and 20,000 for any other. Over its limit a step is replaced by a marker and its length.
 - **A step that cannot be stored is skipped,** the rest of that run's steps are not tried, and the run goes on and answers her. The run's outcome says so. The one exception is a run that was replaced, which stops as at any other write.
@@ -271,4 +308,5 @@ It was run on the local dev server on 14 November 2026. What that showed:
 - **The development pages for reading conversations have no sign-in.** They are registered only when `METIS_ENV` is `development`, where the server listens on localhost. They hide a customer whose switch is off and answer 404 for her page, the same as for an unknown id.
 - **The label of a run is read from its tools in a fixed order:** booking, then shopping (`propose_payment`, the only buying tool there is), tracking (`create_task`, `set_upkeep`), remembering (`update_card`, `add_business`, `remember_observation`), and otherwise talk only.
 - **The folder named by `PGLITE_DATA_DIR` is made at start** when it is not there.
+- **The choices behind reminders and watches** (no model run for a timer, one reminder 24 hours before, quiet hours, the daily cap, what a watch reports and when it ends) are listed at the end of `docs/timers.md`.
 - **The website's own choices,** beyond the ones `docs/account.md` lists: a sign-up code of eight characters from 31 (about 40 bits), which is enough for a code that only puts a name on a first text; ten sign-ups a day from one address and 2,000 from all; the network address kept as a plain SHA-256 hash for a day; a name cut to 40 characters; a sign-in text dropped when it has not gone out within two minutes; a session's last use written at most every five minutes; `Sec-Fetch-Site` as the check that a form came from this site, with a missing or `null` `Origin` let through on a browser that does not send it; and the `sms:` form chosen from the user agent.

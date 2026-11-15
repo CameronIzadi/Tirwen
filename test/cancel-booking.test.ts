@@ -750,6 +750,7 @@ describe("a run that her own message did not start", () => {
       summary: "Booked. The salon says to cancel her haircut at Luna Salon now.",
     });
     refused();
+    const runsBeforeTimer = h.model.requests.length;
     const timer = await h.metis.router.ingest({
       type: "timer.fired",
       source: "schedule",
@@ -759,7 +760,8 @@ describe("a run that her own message did not start", () => {
       data: { label: "haircut" },
     });
     expect(timer.status).toBe("accepted");
-    refused();
+    // A timer starts no model run at all (docs/timers.md), so no tool is offered to it.
+    expect(h.model.requests.length).toBe(runsBeforeTimer);
 
     expect(calendar.cancelAttempts).toBe(0);
     expect(await cancelsOf(scope)).toEqual([]);

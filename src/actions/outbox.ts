@@ -52,6 +52,7 @@ import {
   moveHalfDoneText,
   oldTimeKeptSentence,
 } from "../her-bookings/wording.js";
+import { markPlacesShown, pickCoversCall, placesStillStand } from "../places/store.js";
 import { safeErrorText } from "../secrets/redact.js";
 import { insertSecrets, type Vault } from "../secrets/vault.js";
 import {
@@ -681,6 +682,10 @@ export class Outbox {
             throw new DefiniteFailure("these times were replaced by a newer list");
           }
         }
+        // The same goes for a list of places.
+        if (payload.places && !(await placesStillStand(tx, action.id))) {
+          throw new DefiniteFailure("these places were replaced by a newer list");
+        }
         const [conversation] = await tx
           .select({ channel: conversations.channel })
           .from(conversations)
@@ -751,6 +756,15 @@ export class Outbox {
               .set({ retiredAt: now })
               .where(and(inArray(offers.id, payload.options.retires), isNull(offers.retiredAt)));
           }
+        }
+        if (payload.places && stored) {
+          // Only now has she been shown these places, and the lists before them are done with.
+          await markPlacesShown(tx, {
+            textActionId: action.id,
+            seq: stored.seq,
+            now,
+            retires: { places: payload.places.retires, offers: payload.places.retiresOffers },
+          });
         }
         return undefined;
       },
@@ -1121,7 +1135,9 @@ export class Outbox {
         if (!business?.phone) {
           throw new DefiniteFailure("the business has no phone number on file");
         }
-        if (!business.namedByCustomerAt) {
+        // She named it in her own words, or this call was recorded from a place she was
+        // shown and picked, at the number stored with that place.
+        if (!business.namedByCustomerAt && !(await pickCoversCall(tx, payload))) {
           throw new DefiniteFailure("the customer has not named this business");
         }
         // Her request, and any approval, covered one number. A different number on file
@@ -1181,7 +1197,8 @@ export class Outbox {
         }
         const built = buildCallBrief({
           callId: call.id,
-          business: { name: business.name, phone: payload.toNumber },
+          // A place a search found is called by the name the list showed her.
+          business: { name: payload.placeName ?? business.name, phone: payload.toNumber },
           customerName: name,
           callbackNumber: await customerPhone(tx),
           service: payload.service,

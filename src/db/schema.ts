@@ -452,6 +452,11 @@ export const connectedBusinesses = pgTable(
     timezone: text("timezone").notNull().default("America/New_York"),
     /** Platform credentials, sealed by the vault. Null when the platform needs none. */
     sealedCredentials: text("sealed_credentials"),
+    /**
+     * The business's own phone number, in the form +12015550199, when it gave one. A place
+     * that a search finds is this business only when the two numbers are the same.
+     */
+    phone: text("phone"),
     disconnectedAt: ts("disconnected_at"),
     createdAt: createdAt(),
   },
@@ -575,6 +580,138 @@ export const ownEntries = pgTable(
     createdAt: createdAt(),
   },
   (t) => [index("own_entries_customer_starts").on(t.customerId, t.startsAt)],
+);
+
+export type TimerKind = "appointment_reminder" | "upkeep_due" | "watch_found" | "watch_ended";
+
+/**
+ * A stretch of time at one connected business that she asked to be told about if a time
+ * opens in it. Code polls it and compares each answer with the last one. A run makes one
+ * and may end it. Only the owner role, in the housekeeping pass, writes what a poll found.
+ */
+export const watches = pgTable(
+  "watches",
+  {
+    id: id(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    connectedBusinessId: uuid("connected_business_id")
+      .notNull()
+      .references(() => connectedBusinesses.id),
+    /** The directory's name for it, cleaned, as used in any text about this watch. */
+    businessName: text("business_name").notNull(),
+    /** The platform's own ids for the services watched, resolved when the watch was made. */
+    serviceIds: jsonb("service_ids").$type<string[]>().notNull(),
+    windowFrom: ts("window_from").notNull(),
+    /** The end of the stretch of time, and so the end of the watch. */
+    windowTo: ts("window_to").notNull(),
+    /** The message of hers that asked for it. */
+    createdByEventId: uuid("created_by_event_id").references(() => events.id),
+    /** The open times the last poll saw, as "service|person|start" keys. */
+    snapshot: jsonb("snapshot").$type<string[]>().notNull().default([]),
+    /** Counts polls. A poll claims the watch by moving this on, so two workers never both poll. */
+    pollCount: integer("poll_count").notNull().default(0),
+    nextPollAt: ts("next_poll_at").notNull(),
+    lastPolledAt: ts("last_polled_at"),
+    lastFoundAt: ts("last_found_at"),
+    endedAt: ts("ended_at"),
+    endReason: text("end_reason").$type<"expired" | "stopped" | "booked" | "disconnected">(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("watches_customer_ended").on(t.customerId, t.endedAt),
+    index("watches_next_poll").on(t.nextPollAt),
+  ],
+);
+
+/**
+ * Something to tell one customer at or after a time. Written only by the owner role in the
+ * housekeeping pass, and handed to the router once as a timer.fired event whose id is this
+ * row's id. See docs/timers.md.
+ */
+export const timers = pgTable(
+  "timers",
+  {
+    id: id(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    kind: text("kind").$type<TimerKind>().notNull(),
+    dueAt: ts("due_at").notNull(),
+    /** Unique for the thing the timer is about, so that planning it twice writes one row. */
+    dedupeKey: text("dedupe_key").notNull(),
+    appointmentId: uuid("appointment_id").references(() => appointments.id),
+    /**
+     * Emptied when the item is deleted. The timer row stays: the count of what she was
+     * sent in a day is made from these rows.
+     */
+    upkeepItemId: uuid("upkeep_item_id").references(() => upkeepItems.id, { onDelete: "set null" }),
+    watchId: uuid("watch_id").references(() => watches.id),
+    /**
+     * The instant the timer was made for: the appointment's start or the item's due time
+     * as it stood then. If the row underneath has moved since, the timer says nothing.
+     */
+    subjectAt: ts("subject_at"),
+    /** Facts code fixed when it wrote the timer, such as the keys of the times a poll found. */
+    data: jsonb("data").$type<Record<string, unknown>>().notNull().default({}),
+    /** Set when the event has been handed to the router. */
+    raisedAt: ts("raised_at"),
+    /** How it ended: "sent", or why nothing was sent. Written by the run that handled it. */
+    outcome: text("outcome"),
+    handledAt: ts("handled_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("timers_dedupe_key").on(t.dedupeKey),
+    index("timers_due").on(t.raisedAt, t.dueAt),
+    index("timers_customer_raised").on(t.customerId, t.raisedAt),
+    index("timers_appointment").on(t.appointmentId),
+  ],
+);
+
+/**
+ * One business that a search found and code showed her. A call to a business she did not
+ * name is made only from one of these, to the number stored here, so what she saw and what
+ * is called cannot differ. Every word in it came from a provider and was cleaned first.
+ */
+export const places = pgTable(
+  "places",
+  {
+    id: id(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    /** The text that showed it. */
+    textActionId: uuid("text_action_id")
+      .notNull()
+      .references(() => actions.id),
+    optionNumber: integer("option_number").notNull(),
+    /** Which provider found it, such as "fake" or "google". */
+    provider: text("provider").notNull(),
+    /** The provider's own id for the place. */
+    providerRef: text("provider_ref").notNull(),
+    /** Set when the directory holds a connected business with this place's phone number. */
+    connectedBusinessId: uuid("connected_business_id").references(() => connectedBusinesses.id),
+    name: text("name").notNull(),
+    address: text("address").notNull(),
+    /** In the form +12015550199. Null when the listing held no usable number. */
+    phone: text("phone"),
+    /** The numbered line that showed it, exactly as sent. */
+    line: text("line").notNull(),
+    expiresAt: ts("expires_at").notNull(),
+    /** Set by code when the list's text is recorded as sent. */
+    shownAt: ts("shown_at"),
+    /** Where that text sits in the stored order of messages. */
+    shownSeq: bigint("shown_seq", { mode: "number" }),
+    /** Set when she has picked it, or when a newer list replaced it. */
+    retiredAt: ts("retired_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("places_text_option").on(t.textActionId, t.optionNumber),
+    index("places_customer_retired").on(t.customerId, t.retiredAt),
+  ],
 );
 
 /**

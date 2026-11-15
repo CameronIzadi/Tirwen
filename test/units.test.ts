@@ -1104,17 +1104,22 @@ describe("tools offered by kind of run", () => {
       "add_own_entry",
       "book_by_phone",
       "book_offer",
+      "call_place",
       "cancel_booking",
       "change_own_entry",
       "create_task",
       "find_open_times",
+      "find_places",
       "her_bookings",
       "propose_payment",
       "remember_observation",
       "remove_own_entry",
       "reply_to_customer",
       "set_upkeep",
+      "stop_upkeep",
+      "stop_watch",
       "update_card",
+      "watch_open_times",
     ]);
     // Reading her list and telling her are allowed to a run started from outside.
     expect(names("third_party")).toEqual([

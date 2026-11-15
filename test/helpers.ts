@@ -13,6 +13,7 @@ import { createDatabase, type Database } from "../src/db/client.js";
 import { businesses, customerCards, customerIdentities, events } from "../src/db/schema.js";
 import { customerScope, type Scope, systemRun } from "../src/db/scope.js";
 import type { IngestResult } from "../src/events/router.js";
+import type { PlaceProvider } from "../src/places/types.js";
 import { Vault } from "../src/secrets/vault.js";
 
 /**
@@ -176,6 +177,10 @@ export function harness(
     bookingAdapters?: BookingAdapters;
     /** How long a booking platform may take to say what is open. */
     bookingReadTimeoutMs?: number;
+    /** Place-search providers to wire in, in place of the one stand-in. `metis.fakePlaces` is then undefined. */
+    placeProviders?: readonly PlaceProvider[];
+    /** How long a place search may take. */
+    placeReadTimeoutMs?: number;
   } = {},
 ): Harness {
   const clock = new ManualClock();
@@ -194,6 +199,10 @@ export function harness(
     ...(options.bookingReadTimeoutMs === undefined
       ? {}
       : { bookingReadTimeoutMs: options.bookingReadTimeoutMs }),
+    ...(options.placeProviders ? { placeProviders: options.placeProviders } : {}),
+    ...(options.placeReadTimeoutMs === undefined
+      ? {}
+      : { placeReadTimeoutMs: options.placeReadTimeoutMs }),
   });
   if (!metis.fakes) {
     throw new Error("the test harness expects the stand-in providers");

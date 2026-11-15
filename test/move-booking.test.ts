@@ -6,6 +6,7 @@ import { eq } from "drizzle-orm";
 import { describe, expect, it, vi } from "vitest";
 import { call } from "../src/agent/models/scripted.js";
 import { decideMove } from "../src/agent/policy.js";
+import { toolsFor } from "../src/agent/tools.js";
 import { idempotencyKey } from "../src/core/ids.js";
 import { actions, appointments, offers } from "../src/db/schema.js";
 import { systemRun } from "../src/db/scope.js";
@@ -541,6 +542,7 @@ describe("only a booking that stands is moved", () => {
             ]
           : undefined,
     );
+    const runsBefore = h.model.requests.length;
     const timer = await h.metis.router.ingest({
       type: "timer.fired",
       source: "schedule",
@@ -550,9 +552,11 @@ describe("only a booking that stands is moved", () => {
       data: { label: "haircut" },
     });
     expect(timer.status).toBe("accepted");
-    expect(lastOutputs(h)).toEqual([
-      { ok: false, error: 'the tool "find_open_times" is not available in this run' },
-    ]);
+    // A timer starts no model run at all (docs/timers.md), so it is offered no tool. For a
+    // run that someone else's words start, the tool list says the same.
+    expect(h.model.requests.length).toBe(runsBefore);
+    expect(toolsFor("system").map((tool) => tool.name)).not.toContain("find_open_times");
+    expect(toolsFor("third_party").map((tool) => tool.name)).not.toContain("find_open_times");
     expect(calendar.cancelAttempts).toBe(0);
     expect((await appointmentsOf(scope)).map((row) => row.id)).toEqual([appointment.id]);
   });

@@ -96,6 +96,22 @@ const Env = z.object({
    */
   MODEL_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(16).max(128_000).default(8000),
   APPROVAL_TTL_MINUTES: z.coerce.number().int().positive().default(30),
+  /** How many hours before an appointment she is reminded of it. See docs/timers.md. */
+  APPOINTMENT_REMINDER_HOURS: z.coerce.number().int().min(1).max(168).default(24),
+  /**
+   * The hours, 0 to 23 on her own clock, between which no reminder, nudge or watch text is
+   * sent: from the start hour up to the end hour. Equal hours mean no quiet hours.
+   */
+  QUIET_HOURS_START: z.coerce.number().int().min(0).max(23).default(21),
+  QUIET_HOURS_END: z.coerce.number().int().min(0).max(23).default(8),
+  /** The most texts a timer may start for one customer in any 24 hours. */
+  UNASKED_TEXTS_PER_DAY: z.coerce.number().int().min(1).max(20).default(3),
+  /** The most watches for open times one customer may have at once. */
+  WATCH_MAX_LIVE: z.coerce.number().int().min(0).max(20).default(3),
+  /** The least minutes between two polls of one watch. */
+  WATCH_POLL_MINUTES: z.coerce.number().int().min(1).max(1440).default(15),
+  /** How many days ahead a watch may run when it is made. */
+  WATCH_MAX_DAYS: z.coerce.number().int().min(1).max(60).default(14),
   /** Set to "inngest" to hand events to Inngest. Otherwise they run in this process. */
   QUEUE: z.enum(["inline", "inngest"]).default("inline"),
   /** Lets this process send events to Inngest's cloud. Needed in production with QUEUE=inngest. */
@@ -116,6 +132,11 @@ const Env = z.object({
     .string()
     .refine((value) => value.startsWith("https://") && URL.canParse(value))
     .default(LINQ_DEFAULT_BASE_URL),
+  /**
+   * Turns on place search through Google's Places API. Not for real customers until the
+   * terms question at the top of src/places/google.ts has been answered.
+   */
+  GOOGLE_PLACES_API_KEY: headerSafeKey().optional(),
 });
 
 const LINQ_TOGETHER = ["LINQ_API_KEY", "LINQ_WEBHOOK_SECRET", "LINQ_FROM_NUMBER"] as const;

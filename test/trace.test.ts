@@ -491,9 +491,17 @@ describe("what a run was for", () => {
     expect(runLabel(["add_own_entry"])).toBe("tracking");
     expect(runLabel(["change_own_entry"])).toBe("tracking");
     expect(runLabel(["remove_own_entry", "update_card"])).toBe("tracking");
+    expect(runLabel(["watch_open_times"])).toBe("tracking");
+    expect(runLabel(["stop_watch", "update_card"])).toBe("tracking");
+    expect(runLabel(["stop_upkeep"])).toBe("tracking");
+    // Looking first and then asking to be told of a later opening is still booking.
+    expect(runLabel(["find_open_times", "watch_open_times"])).toBe("booking");
     // Looking at her list on the way to cancelling or moving one is still booking.
     expect(runLabel(["her_bookings", "cancel_booking"])).toBe("booking");
     expect(runLabel(["her_bookings", "find_open_times", "book_offer"])).toBe("booking");
+    // Finding a place to book at, and phoning the one she picked, is booking.
+    expect(runLabel(["find_places"])).toBe("booking");
+    expect(runLabel(["call_place", "update_card"])).toBe("booking");
   });
 
   it("has a label for every tool a run can be offered, so a new one is not left as talk", () => {

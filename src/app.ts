@@ -18,7 +18,15 @@ import { type Clock, systemClock } from "./core/clock.js";
 import { createDatabase, type Database, type Db } from "./db/client.js";
 import { Router } from "./events/router.js";
 import { createHttpApp } from "./http/app.js";
+import { PlaceDesk } from "./places/desk.js";
+import { FakePlaces } from "./places/fake.js";
+import { GooglePlaces } from "./places/google.js";
+import type { PlaceProvider } from "./places/types.js";
 import { Vault } from "./secrets/vault.js";
+import { TimerHandlers } from "./timers/handlers.js";
+import { timerSettingsFrom } from "./timers/settings.js";
+import { TimerSweep } from "./timers/sweep.js";
+import { watchHandlers } from "./timers/watch-handlers.js";
 import { createWorkflows } from "./workflows/inngest.js";
 import { type EventQueue, InlineQueue } from "./workflows/queue.js";
 
@@ -31,6 +39,10 @@ export interface Overrides {
   bookingAdapters?: BookingAdapters;
   /** How long a booking platform may take to say what is open. For tests. */
   bookingReadTimeoutMs?: number;
+  /** The place-search providers that are wired in, in place of the one stand-in. */
+  placeProviders?: readonly PlaceProvider[];
+  /** How long a place search may take. For tests. */
+  placeReadTimeoutMs?: number;
   clock?: Clock;
   vault?: Vault;
   /** "manual" holds events until the test calls queue.drain(). */
@@ -54,6 +66,8 @@ export interface Metis {
   directory: Directory;
   /** The stand-in booking platform, when no real one is wired in. Never in production. */
   fakeBooking: FakeBooking | undefined;
+  /** The stand-in place search, when no real one is wired in. Never in production. */
+  fakePlaces: FakePlaces | undefined;
   /** The in-process queue, when one is in use. */
   inlineQueue: InlineQueue | undefined;
   /** The stand-in providers, when no real ones are connected. */
@@ -61,8 +75,17 @@ export interface Metis {
   /**
    * Recovers what a crash left half done: actions stuck mid-send, actions approved but
    * never sent, and events that never finished. Safe to run at any time, and often.
+   * It runs the timer pass first: the timers that are owed are written and the due ones
+   * are handed to the router.
    */
-  housekeeping(): Promise<{ stuck: number; released: number; requeued: number }>;
+  housekeeping(): Promise<{
+    timers: { planned: number; polled: number; raised: number };
+    stuck: number;
+    released: number;
+    requeued: number;
+  }>;
+  /** The timer pass of housekeeping, by itself. For tests. */
+  timerSweep: TimerSweep;
   migrate(): Promise<void>;
   close(): Promise<void>;
 }
@@ -147,6 +170,30 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
   });
   const directory = new Directory({ db, vault, clock });
 
+  // With GOOGLE_PLACES_API_KEY set, place search asks Google (an adapter that has not met
+  // the live service: see the top of src/places/google.ts). Without a key, a stand-in
+  // answers outside production with whatever places it was given, so the flow can be seen
+  // working. Production gets no stand-in: with nothing wired in, a search says that place
+  // search is not connected.
+  const googlePlaces =
+    !overrides.placeProviders && config.GOOGLE_PLACES_API_KEY
+      ? new GooglePlaces({
+          apiKey: config.GOOGLE_PLACES_API_KEY,
+          ...(overrides.fetch ? { fetch: overrides.fetch } : {}),
+        })
+      : undefined;
+  const fakePlaces =
+    overrides.placeProviders || googlePlaces || config.METIS_ENV === "production"
+      ? undefined
+      : new FakePlaces();
+  const places = new PlaceDesk({
+    providers:
+      overrides.placeProviders ?? (googlePlaces ? [googlePlaces] : fakePlaces ? [fakePlaces] : []),
+    ...(overrides.placeReadTimeoutMs === undefined
+      ? {}
+      : { readTimeoutMs: overrides.placeReadTimeoutMs }),
+  });
+
   const outbox = new Outbox({ db, adapters, booking, vault, clock });
   const approvals = new Approvals({
     db,
@@ -156,6 +203,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     ttlMinutes: config.APPROVAL_TTL_MINUTES,
   });
   const account = new Account({ db, clock, vault, outbox, baseUrl: config.PUBLIC_BASE_URL });
+  const timerSettings = timerSettingsFrom(config);
   const runner = new Runner({
     db,
     model,
@@ -164,13 +212,30 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     outbox,
     approvals,
     booking,
+    places,
+    timers: new TimerHandlers({ outbox, clock, more: watchHandlers({ outbox, clock, booking }) }),
+    timerSettings,
     clock,
   });
 
   // The router is built after the queue, and housekeeping needs the router, hence the late binding.
   let router: Router | undefined;
+  const timerSweep = new TimerSweep({
+    db,
+    clock,
+    settings: timerSettings,
+    booking,
+    ingest: (event) => {
+      if (!router) {
+        throw new Error("the router is not built yet");
+      }
+      return router.ingest(event);
+    },
+  });
   const housekeeping = async () => {
     const done = {
+      // First, so that a text a timer wrote down in this pass is seen by the sweeps below.
+      timers: await timerSweep.run(),
       stuck: await outbox.sweepStuck(),
       released: await outbox.sweepApproved(),
       requeued: router ? await router.requeueStale() : 0,
@@ -244,9 +309,11 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     vault,
     directory,
     fakeBooking,
+    fakePlaces,
     inlineQueue,
     fakes,
     housekeeping,
+    timerSweep,
     migrate: () => database.migrate(),
     close: () => database.close(),
   };
