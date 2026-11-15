@@ -1,6 +1,6 @@
 {
-  "id": "cf11de57-7c44-405c-a2b0-e911b6f3e13d",
-  "prevId": "35a6c8de-a440-4cbf-9d82-8a4f9d9074db",
+  "id": "0199a1a0-5598-44f9-94fd-479162d7c128",
+  "prevId": "05522d76-5a8c-4d3f-bb68-0941e03668c9",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -1338,6 +1338,23 @@
           "notNull": true,
           "default": "now()"
         },
+        "arrival": {
+          "name": "arrival",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "identity": {
+            "type": "always",
+            "name": "events_arrival_seq",
+            "schema": "public",
+            "increment": "1",
+            "startWith": "1",
+            "minValue": "1",
+            "maxValue": "9223372036854775807",
+            "cache": "1",
+            "cycle": false
+          }
+        },
         "processed_at": {
           "name": "processed_at",
           "type": "timestamp with time zone",
@@ -1357,6 +1374,27 @@
             }
           ],
           "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "events_customer_arrival": {
+          "name": "events_customer_arrival",
+          "columns": [
+            {
+              "expression": "customer_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "arrival",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
           "concurrently": false,
           "method": "btree",
           "with": {}

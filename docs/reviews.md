@@ -374,6 +374,8 @@ What the real Postgres run found: no difference from PGlite that needed a change
 
 What the Inngest run found before any review: the SDK chooses between its dev mode, which checks no signatures, and its cloud mode from the `INNGEST_DEV` environment variable. The mode is now set from `METIS_ENV`. It also found that Inngest does not keep one customer's events in the order they arrived. That is not fixed and is a known limit.
 
+2026-11-15: order within a customer is now kept by the runner. Each event gets a number from the database on arrival (`events.arrival`, migration `0005_arrival_order.sql`), and a queue job runs the customer's oldest unfinished event by that number (`Runner.processWaiting`), on the in-process queue and through Inngest. It has run in tests only, not on Inngest's dev server, and no second model has read it. The README's known limits say what it costs.
+
 ### First round: fail, fourteen findings
 
 **The Linq adapter and the web server: seven errors.**
@@ -458,6 +460,8 @@ What is still open, and stated in the README's known limits:
 1. **The Linq adapter has not met the live service.** Two of its rules may prove too strict against real traffic: a message must say that its thread is not a group and which line it was sent to, and a success must carry a UUID as its message id. Both fail loudly if so.
 2. **A text that Linq accepted and later failed to deliver stays recorded as sent.** The `message.failed` webhook is logged and not acted on.
 3. **Inngest does not keep one customer's events in order.**
+
+   2026-11-15: no longer open in this form. The runner keeps the order, by an arrival number the database gives each event. See the dated line above.
 4. **The check on Inngest's environment variables is made once, at start.**
 5. **A database error's own text is still stored on a failed event by the runner,** values included, when a write fails inside a run. The checks added to the model client stop the ways the reviews found of causing that from outside. The runner and the function that cleans error text are outside this branch.
 6. **The last fixes have not been read by a second model.**
@@ -701,6 +705,8 @@ Each fix in these two rounds was then taken out in turn, 44 removals in all, to 
 | With the application's clock set back between two of her messages, the later one carries the earlier time, and an older pick tried again after it booked | Listed. It needs a clock fault. An order number given to each event as it arrives would close it and needs a migration |
 | An action that an earlier try at the same event had recorded as approved before a crash was still sent after a resend that could not be confirmed        | Listed. It needs a crash and two delivery faults, and housekeeping would send that action in any case                  |
 
+2026-11-15: the order number that the first row asks for now exists (`events.arrival`). The checks behind rule 10 were not changed to use it and still read the time of arrival, so that row's limit stands.
+
 **Telling her a result.** All six reproductions fixed.
 
 | What it found                                                                                                                                            | What was done                                                                                                                                                                                                                                                               |
@@ -722,6 +728,19 @@ Each fix in these two rounds was then taken out in turn, 44 removals in all, to 
 It listed six fault-only cases, all already among the README's limits. These two fixes have been read by no second model.
 
 Fix-removal over these last two steps: eleven removals, each caught by a test.
+
+### The review of the arrival order (2026-11-15)
+
+**GPT-6.1 Sol (xhigh effort, read-only)** read commit `5e1bec4`, which gives each event a number on arrival and has a queue job run the customer's oldest unfinished event. It confirmed that the order holds. It reproduced four things:
+
+| What it found                                                                                                                                                                                                                                  | What was done                                                                                                                                                                                                                                                                                                                                                                                          |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| After the third failure the oldest event was given up on and she was told, but the job still ended there. With three texts in a row and a model that fails at once, the other two were left `received` with no try and waited for housekeeping | Fixed in `Runner.processWaiting`: when a run throws and the event is found `dropped`, the job goes on to her next event. `processEvent` still throws on that try, so no existing test changed. `runner`: "gives up on a text after three tries made by three jobs, tells her once, and goes on to her later texts"                                                                                     |
+| The same three texts spent the first event's three tries in one instant, where each event used to be retried only after the queue's own delay                                                                                                  | Fixed in `Runner.processWaiting`: a `failed` event whose last try was under ten seconds ago (`RETRY_COOLDOWN_SECONDS`, from `claimedAt` on the injected clock) is neither run nor stepped over, and the job throws fixed words (`RETRY_TOO_SOON`). `runner`: "does not let later jobs use up a failed text's tries at once", "never holds back a text that has not been tried, whatever its hold says" |
+| Rows already in `events` when migration `0005` is applied are numbered in the order the database reads the table. After an update to the first row it got second=1, first=2                                                                    | Listed in the README: drain unfinished events before applying it to a database in use. No such database exists                                                                                                                                                                                                                                                                                         |
+| The housekeeping sweep sent an approved action while its approval event was still waiting behind an older failed event                                                                                                                         | Listed in the README and the architecture note: the order is of event runs                                                                                                                                                                                                                                                                                                                             |
+
+The two fixes have run in tests only and have been read by no second model. Nothing here has run on Inngest's dev server.
 
 ## Her bookings (15 November 2026)
 

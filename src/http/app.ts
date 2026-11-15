@@ -128,7 +128,9 @@ export function createHttpApp(deps: HttpDeps): Hono {
         });
         if (!verified.ok) {
           // One fixed answer, so a caller cannot learn which check it failed. Nothing from
-          // an unverified body is parsed, logged or stored.
+          // an unverified body is parsed, logged or stored. The reason is our own fixed
+          // words, kept in our log so that a wrong secret can be told from a quiet line.
+          console.warn(`linq: webhook refused: ${verified.reason}`);
           return c.json({ error: "unauthorized" }, 401);
         }
 
@@ -151,7 +153,8 @@ export function createHttpApp(deps: HttpDeps): Hono {
             );
             await deps.onDeliveryFailed?.(read.failed.messageId);
           }
-          // Acknowledged, so that Linq does not send it again.
+          // Acknowledged, so that Linq does not send it again. The reason is fixed words.
+          console.info(`linq: event ignored: ${read.reason}`);
           return c.json({ status: "ignored" });
         }
         if (read.kind === "unreadable") {
@@ -163,6 +166,9 @@ export function createHttpApp(deps: HttpDeps): Hono {
         // If this throws, onError answers 500 and Linq retries. The router's dedupe key
         // drops the repeat if the first try was stored after all.
         const result = await deps.router.ingestExternal(read.event);
+        console.info(
+          `linq: text received, ${result.status}${result.status === "dropped" ? `: ${result.reason}` : ""}`,
+        );
         // Linq is told the outcome and not our ids.
         return c.json(
           result.status === "dropped"

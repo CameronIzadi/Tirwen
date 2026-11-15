@@ -40,15 +40,22 @@
     {
       "idx": 5,
       "version": "7",
-      "when": 1794763446473,
-      "tag": "0005_her_bookings_tables",
+      "when": 1794763430700,
+      "tag": "0005_arrival_order",
       "breakpoints": true
     },
     {
       "idx": 6,
       "version": "7",
-      "when": 1794763447653,
-      "tag": "0006_her_bookings_security",
+      "when": 1794767842321,
+      "tag": "0006_her_bookings_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1794767843321,
+      "tag": "0007_her_bookings_security",
       "breakpoints": true
     }
   ]

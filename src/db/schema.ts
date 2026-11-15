@@ -192,9 +192,18 @@ export const events = pgTable(
     claimedAt: ts("claimed_at"),
     error: text("error"),
     receivedAt: ts("received_at").notNull().defaultNow(),
+    /**
+     * The order events were stored in, given by the database and never by code. Two
+     * events can share a time of arrival, and the clock can be set back. This cannot tie
+     * and only grows, so it is what "her oldest unfinished event" is read from.
+     */
+    arrival: bigint("arrival", { mode: "number" }).notNull().generatedAlwaysAsIdentity(),
     processedAt: ts("processed_at"),
   },
-  (t) => [uniqueIndex("events_dedupe_key").on(t.dedupeKey)],
+  (t) => [
+    uniqueIndex("events_dedupe_key").on(t.dedupeKey),
+    index("events_customer_arrival").on(t.customerId, t.arrival),
+  ],
 );
 
 /** One short model run for one event. */

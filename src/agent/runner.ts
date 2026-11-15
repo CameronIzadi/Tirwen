@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, lt, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, lt, or, sql } from "drizzle-orm";
 import type { Outbox } from "../actions/outbox.js";
 import type { Approvals } from "../approvals/service.js";
 import type { BookingDesk } from "../booking/desk.js";
@@ -60,12 +60,103 @@ const GIVE_UP_TEXT: Record<string, string> = {
 };
 
 /**
+ * The most events one job runs for a customer before it stops. Every event has a job of
+ * its own, so whatever is left is picked up by the next one.
+ */
+const MAX_EVENTS_PER_JOB = 10;
+
+/**
+ * How long a failed event is left alone before a job may try it again. Without it, three
+ * quick texts during an outage would spend the first text's three tries in one instant,
+ * because each later job finds it at the head of her line.
+ */
+export const RETRY_COOLDOWN_SECONDS = 10;
+
+/** What a job fails with when her oldest event failed too recently to try again. */
+export const RETRY_TOO_SOON =
+  "the customer's oldest event failed a moment ago and is not tried again yet";
+
+/**
  * One short run per event. Nothing stays awake between events: the run loads what it needs
  * from the database, lets the model propose, lets code decide, and ends.
  */
 export class Runner {
   constructor(private readonly deps: RunnerDeps) {}
 
+  /**
+   * What a queue job calls. Runs this customer's unfinished events one after another,
+   * oldest first by the number the database gave each on arrival, and returns how many it
+   * ran. A queue may deliver jobs in any order, so the job does not choose the event.
+   *
+   * An older event that failed and is waiting for another try is run here, by whichever
+   * job comes next, and never stepped over: a later text must not be answered without the
+   * earlier one in view. The count of tries is the event's own (processEvent), so it is
+   * still three and then the fixed give-up text, whichever jobs made them.
+   *
+   * It stops when nothing is waiting, when another run holds her oldest event (that run's
+   * job carries on from there), or when a run throws and the event is left for another
+   * try. The error goes up so the queue can try the job again, and the next job starts
+   * from the same event. A run whose failure was the last, so that the event was given up
+   * on and she was told, does not stop it: that event is settled, and her later events
+   * would otherwise wait for housekeeping.
+   *
+   * An event that failed less than RETRY_COOLDOWN_SECONDS ago is neither run nor stepped
+   * over. The job throws in fixed words instead, so that the queue's own delay before a
+   * retry applies. Ending normally there would use the job up with the work not done.
+   */
+  async processWaiting(customerId: string): Promise<{ ran: number }> {
+    const scope = customerScope(this.deps.db, customerId);
+    let ran = 0;
+    while (ran < MAX_EVENTS_PER_JOB) {
+      const [oldest] = await scope.run((tx) =>
+        tx
+          .select({ id: events.id, status: events.status, claimedAt: events.claimedAt })
+          .from(events)
+          .where(inArray(events.status, ["received", "failed", "processing"]))
+          .orderBy(asc(events.arrival))
+          .limit(1),
+      );
+      if (!oldest) {
+        break;
+      }
+      const deadClaim = new Date(this.deps.clock.now().getTime() - STALE_CLAIM_MINUTES * 60_000);
+      if (oldest.status === "processing" && oldest.claimedAt && oldest.claimedAt >= deadClaim) {
+        // A live run has it. Going on to a later event would overtake it.
+        break;
+      }
+      if (oldest.status === "failed" && oldest.claimedAt) {
+        // The hold is renewed by the write that records a failure, so it tells when the
+        // last try ended.
+        const sinceLastTry = this.deps.clock.now().getTime() - oldest.claimedAt.getTime();
+        if (sinceLastTry < RETRY_COOLDOWN_SECONDS * 1000) {
+          throw new Error(RETRY_TOO_SOON);
+        }
+      }
+      try {
+        const summary = await this.processEvent(oldest.id);
+        if (summary.status === "skipped") {
+          // Another worker claimed it between the look and the claim. It is theirs now.
+          break;
+        }
+      } catch (error) {
+        const [after] = await scope.run((tx) =>
+          tx.select({ status: events.status }).from(events).where(eq(events.id, oldest.id)),
+        );
+        if (after?.status !== "dropped") {
+          throw error;
+        }
+        // Given up on, with the text that tells her written down in the same step. The
+        // reason is on the event's row, and there is nothing left for a retry to do.
+      }
+      ran += 1;
+    }
+    return { ran };
+  }
+
+  /**
+   * Runs one event by id, if it can be claimed. It does not look at her other events:
+   * queue jobs go through processWaiting, which keeps the order.
+   */
   async processEvent(eventId: string): Promise<RunSummary> {
     const now = this.deps.clock.now();
     const deadClaim = new Date(now.getTime() - STALE_CLAIM_MINUTES * 60_000);

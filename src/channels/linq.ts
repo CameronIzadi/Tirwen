@@ -1,10 +1,15 @@
 /**
  * Linq's Partner API v3 for texting (iMessage, RCS and SMS), called over plain HTTPS.
  *
- * NOT YET RUN AGAINST THE LIVE API. No Linq account or API key was available when this was
- * written (2026-11-14). The request, response and webhook shapes follow Linq's published
- * Partner API v3 documentation and OpenAPI file, read that day. Check them with a real
- * account before relying on this file.
+ * RUN AGAINST THE LIVE API ONCE, IN PART (2026-11-15), on a free Linq "Shared Line": two
+ * texts from one phone came in through the relay of Linq's command-line tool (`linq
+ * webhooks listen --forward-to`), were verified and stored, and one reply was sent and
+ * arrived on the phone. That relay signs each event itself with a secret for the session,
+ * so a delivery signed by Linq's own servers has not been checked. Not run: a production
+ * webhook subscription, message.failed, a refused send, a picture, and a retry by Linq.
+ *
+ * The request, response and webhook shapes follow Linq's published Partner API v3
+ * documentation and OpenAPI file, read on 2026-11-14 and compared again on 2026-11-15.
  */
 
 import { createHmac, timingSafeEqual } from "node:crypto";

@@ -23,7 +23,7 @@ ALTER TABLE own_entries ADD CONSTRAINT own_entries_read_back_together_check
   CHECK ((confirmed_at IS NULL) = (read_back_seq IS NULL));
 --> statement-breakpoint
 -- Linked rows must belong to the same customer. The plain foreign keys in
--- 0005_her_bookings_tables.sql would accept another customer's call or entry, because a
+-- 0006_her_bookings_tables.sql would accept another customer's call or entry, because a
 -- foreign-key check does not go through row security. These pair each link with the
 -- customer id.
 CREATE UNIQUE INDEX own_entries_customer_and_id ON own_entries (customer_id, id);
