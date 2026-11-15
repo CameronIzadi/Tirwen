@@ -48,6 +48,31 @@ export class Vault {
     decipher.setAuthTag(tag);
     return Buffer.concat([decipher.update(body), decipher.final()]).toString("utf8");
   }
+
+  /**
+   * The same sealing for raw bytes, such as a picture: the iv, the tag and the body, one
+   * after another. Nothing is turned into text, so a picture costs no more room sealed
+   * than it does plain, apart from those 28 bytes.
+   */
+  sealBytes(plain: Uint8Array): Uint8Array {
+    const iv = randomBytes(IV_BYTES);
+    const cipher = createCipheriv("aes-256-gcm", this.key, iv);
+    const body = Buffer.concat([cipher.update(plain), cipher.final()]);
+    return new Uint8Array(Buffer.concat([iv, cipher.getAuthTag(), body]));
+  }
+
+  /** Opens what sealBytes made. Throws when the bytes were changed or the key is another one. */
+  openBytes(sealed: Uint8Array): Uint8Array {
+    if (sealed.length < IV_BYTES + TAG_BYTES) {
+      throw new Error("sealed value is too short");
+    }
+    const iv = sealed.subarray(0, IV_BYTES);
+    const tag = sealed.subarray(IV_BYTES, IV_BYTES + TAG_BYTES);
+    const body = sealed.subarray(IV_BYTES + TAG_BYTES);
+    const decipher = createDecipheriv("aes-256-gcm", this.key, iv);
+    decipher.setAuthTag(tag);
+    return new Uint8Array(Buffer.concat([decipher.update(body), decipher.final()]));
+  }
 }
 
 const PLACEHOLDER = /\{\{secret:([a-z_]+)\}\}/g;

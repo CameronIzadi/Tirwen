@@ -9,6 +9,7 @@ import type { FakeMessaging, FakeVoice } from "../channels/fake.js";
 import { readLinqEvent, verifyLinqSignature } from "../channels/linq.js";
 import type { Db } from "../db/client.js";
 import type { Router } from "../events/router.js";
+import type { PictureIntake } from "../pictures/intake.js";
 import { registerDevViewer } from "./dev-viewer.js";
 
 export interface HttpDeps {
@@ -33,6 +34,11 @@ export interface HttpDeps {
    * that a text it had taken did not reach her. Given the provider's id for that text.
    */
   onDeliveryFailed?: ((providerRef: string) => Promise<unknown>) | undefined;
+  /**
+   * Present only where her pictures can be kept: fetches the photos of a text once, on
+   * arrival. Left out, a text's attachments are counted as not kept.
+   */
+  pictures?: PictureIntake | undefined;
   /** The app's clock. Defaults to the system's. */
   now?: (() => Date) | undefined;
   /** Present only when Inngest is in use: its handler for /api/inngest. */
@@ -173,7 +179,28 @@ export function createHttpApp(deps: HttpDeps): Hono {
         }
         // If this throws, onError answers 500 and Linq retries. The router's dedupe key
         // drops the repeat if the first try was stored after all.
-        const result = await deps.router.ingestExternal(read.event);
+        // Her photos are fetched now, before the event is stored: the event holds their
+        // ids and never their addresses. The count is held to what an event may carry.
+        const taken =
+          read.attachments > 0 && deps.pictures
+            ? await deps.pictures.take(read.media, read.attachments)
+            : undefined;
+        const notKept = Math.min(taken ? taken.notKept : read.attachments, 1000);
+        const event = {
+          ...read.event,
+          ...(taken && taken.pictures.length > 0 ? { pictures: taken.pictures } : {}),
+          ...(notKept > 0 ? { attachmentsNotKept: notKept } : {}),
+        };
+        const result = await deps.router.ingestExternal(event).catch(async (error: unknown) => {
+          // Not stored as far as this request knows, so the pictures are not left behind.
+          if (taken) {
+            await deps.pictures?.settle(taken, false);
+          }
+          throw error;
+        });
+        if (taken) {
+          await deps.pictures?.settle(taken, result.status === "accepted");
+        }
         console.info(
           `linq: text received, ${result.status}${result.status === "dropped" ? `: ${result.reason}` : ""}`,
         );

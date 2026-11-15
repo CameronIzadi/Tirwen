@@ -52,7 +52,8 @@ const LABEL_TOOLS: [RunLabel, readonly string[]][] = [
       "stop_watch",
     ],
   ],
-  ["remembering", ["update_card", "add_business", "remember_observation"]],
+  // Deleting her kept pictures is about what Metis holds for her, so it is counted here.
+  ["remembering", ["update_card", "add_business", "remember_observation", "delete_my_pictures"]],
 ];
 
 /**

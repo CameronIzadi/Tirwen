@@ -63,6 +63,8 @@ import {
 } from "../her-bookings/standing.js";
 import { herBookingTools } from "../her-bookings/tools.js";
 import { cancelSummary, moveOptionsText, moveSummary } from "../her-bookings/wording.js";
+import type { PictureKeeper } from "../pictures/keeper.js";
+import { pictureTools } from "../pictures/tools.js";
 import type { PlaceDesk } from "../places/desk.js";
 import { placeTools } from "../places/tools.js";
 import type { ProductDesk } from "../products/desk.js";
@@ -146,6 +148,8 @@ export interface ToolContext {
   toolErrors: string[];
   /** The limits on watches, for the tools that make one. Left out, the defaults apply. */
   timerSettings?: TimerSettings | undefined;
+  /** Keeps and deletes her pictures. Left out where pictures are not kept. */
+  pictureKeeper?: PictureKeeper | undefined;
 }
 
 /** The most replies one run may try to send the customer. Interrupt rarely. */
@@ -1998,6 +2002,8 @@ const ALL_TOOLS: ToolDef<any>[] = [
   }),
   // Showing her things to buy lives in src/products/. Its tools reach nobody but her.
   ...productTools({ recordText, dispatchText, mayText }),
+  // Deleting her kept pictures lives in src/pictures/. It reaches nobody outside.
+  ...pictureTools({ tool, HER_WORDS_ONLY, recordText, dispatchText, mayText }),
 ];
 
 /** The tools a run of this kind is offered. A run never sees a tool it may not use. */

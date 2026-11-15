@@ -24,11 +24,15 @@
   "dependencies": {
     "@electric-sql/pglite": "^0.5.16",
     "@hono/node-server": "^2.1.8",
+    "aws4fetch": "1.0.20",
     "drizzle-orm": "^0.45.4",
+    "file-type": "21.3.4",
+    "heic-decode": "2.1.0",
     "hono": "^4.13.18",
     "inngest": "^4.26.2",
     "libphonenumber-js": "^1.13.16",
     "postgres": "^4.1.1",
+    "sharp": "0.35.5",
     "zod": "^4.6.7"
   },
   "devDependencies": {

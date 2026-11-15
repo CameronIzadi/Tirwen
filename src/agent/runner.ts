@@ -10,6 +10,7 @@ import { calls, customers, events, messages, runs, type Trust } from "../db/sche
 import { ClaimLost, customerScope, type Scope, systemRun } from "../db/scope.js";
 import { MAX_ATTEMPTS, STALE_CLAIM_MINUTES } from "../events/router.js";
 import { ApprovalGranted, CallEnded, MessageReceived, TimerFired } from "../events/types.js";
+import type { MessageMedia, PictureKeeper } from "../pictures/keeper.js";
 import type { PlaceDesk } from "../places/desk.js";
 import type { ProductDesk } from "../products/desk.js";
 import { safeErrorText } from "../secrets/redact.js";
@@ -47,6 +48,10 @@ export interface RunnerDeps {
   timers: TimerHandlers;
   /** The limits on watches, handed to the tools that make one. */
   timerSettings?: TimerSettings;
+  /** Keeps the pictures she sends. Left out, a text's attachments are counted as not kept. */
+  pictures?: PictureKeeper | undefined;
+  /** How many of her recent pictures a run of her own is shown, and from how far back. */
+  picturesShown?: { max: number; hours: number } | undefined;
   clock: Clock;
   /** The most model turns one event may take. */
   maxSteps?: number;
@@ -292,6 +297,18 @@ export class Runner {
       }
       case "message.received": {
         const message = MessageReceived.parse(payload);
+        // Her pictures past their time go first, and then the ones that came with this
+        // text become hers. Both are safe to do again on a second try at the event.
+        const keeper = this.deps.pictures;
+        let media: MessageMedia;
+        if (keeper) {
+          await keeper.expire(scope);
+          media = await keeper.claim(scope, message, event.receivedAt);
+        } else {
+          // Nowhere to keep a picture, so whatever came is counted and nothing more.
+          const came = (message.pictures?.length ?? 0) + (message.attachmentsNotKept ?? 0);
+          media = came > 0 ? [{ notKept: Math.min(came, 1000) }] : [];
+        }
         const thread = await scope.run(async (tx) => {
           const id = await ensureCustomerConversation(tx, scope.customerId, message.channel);
           // Stored as received. A repeat of the same provider id changes nothing.
@@ -303,6 +320,8 @@ export class Runner {
               direction: "in",
               senderKind: "customer",
               body: message.body,
+              // Ids and a count. Never an address and never bytes.
+              media,
               // Two providers can hand out the same id, so the provider's name is part of it.
               externalId: `${message.source}:${message.externalId}`,
               createdAt: this.deps.clock.now(),
@@ -422,6 +441,7 @@ export class Runner {
       looksTried: 0,
       toolErrors: [],
       timerSettings: this.deps.timerSettings,
+      pictureKeeper: this.deps.pictures,
     };
     // A booking result she was never told goes out first, in its stored words, before the
     // model is asked anything. The context is built after it, so it shows what is true now.
@@ -432,10 +452,20 @@ export class Runner {
       conversationId: input.conversationId,
       eventNote: input.eventNote,
       resultsSent: toolContext.resultsSent,
+      picturesShown: this.deps.picturesShown,
     });
+    // The bytes of the pictures those messages name, loaded once and held for this run
+    // only. They travel beside the messages to the model and are in no record of the run.
+    const named = context.messages.flatMap((message) =>
+      message.role === "user" ? (message.pictures ?? []) : [],
+    );
+    const shown =
+      named.length > 0 && this.deps.pictures
+        ? await this.deps.pictures.load(scope, named)
+        : undefined;
 
     // Exactly what the model is about to be given. Sealed values and approval links are
-    // not in it, so they are not in the trace either.
+    // not in it, so they are not in the trace either. A picture is in it as its id.
     await trace.record("context", { system: context.system, messages: context.messages });
 
     const transcript: ModelMessage[] = [...context.messages];
@@ -455,6 +485,7 @@ export class Runner {
         tools,
         // No key at all when there is no effort, so a request without one is unchanged.
         ...(input.effort ? { effort: input.effort } : {}),
+        ...(shown ? { pictures: shown } : {}),
       });
       usage.inputTokens += response.usage?.inputTokens ?? 0;
       usage.outputTokens += response.usage?.outputTokens ?? 0;

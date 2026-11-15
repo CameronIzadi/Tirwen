@@ -1,0 +1,944 @@
+// A picture she sends, end to end (docs/pictures.md): through the signed Linq webhook
+// into the blob store, onto her message by id, to the model in a run of her own, and out
+// again when its time is up or she asks. Also what a picture must never do: stand in for
+// her words. Nothing here reaches the network.
+
+import { createHmac, randomUUID } from "node:crypto";
+import { asc, eq } from "drizzle-orm";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { attachmentsNotKeptLine, PICTURE_NOT_SHOWN_LINE } from "../src/agent/context.js";
+import type { ModelRequest } from "../src/agent/model.js";
+import { ScriptedModel } from "../src/agent/models/scripted.js";
+import { toolsFor } from "../src/agent/tools.js";
+import { createMetis, type Metis } from "../src/app.js";
+import { FakeMessaging, FakeVoice } from "../src/channels/fake.js";
+import { loadConfig } from "../src/config.js";
+import { ManualClock } from "../src/core/clock.js";
+import type { Database } from "../src/db/client.js";
+import { setImprovementUse } from "../src/db/queries.js";
+import {
+  actions,
+  customerIdentities,
+  events,
+  messages,
+  pictures,
+  runSteps,
+  runs,
+} from "../src/db/schema.js";
+import { customerScope, type Scope, systemRun } from "../src/db/scope.js";
+import { MemoryBlobs } from "../src/pictures/blobs.js";
+import { PictureKeeper } from "../src/pictures/keeper.js";
+import { NO_PICTURES_TEXT, picturesDeletedText } from "../src/pictures/tools.js";
+import { Vault } from "../src/secrets/vault.js";
+import {
+  freshDatabase,
+  type Harness,
+  newPhone,
+  replyOnce,
+  startedBy,
+  whatTheModelKnows,
+} from "./helpers.js";
+import {
+  ASK_HAIRCUT,
+  accepted,
+  actionsOfKind,
+  appointmentsOf,
+  bookFirst,
+  CALL_ASK,
+  cancelFirst,
+  endCall,
+  lastOutputs,
+  lookForHaircut,
+  once,
+  phoneHalo,
+  runAgain,
+  start,
+  startBooked,
+} from "./her-bookings-helpers.js";
+import {
+  base64Pieces,
+  jpeg,
+  noisyJpeg,
+  startsLikeJpeg,
+  textWithPictures,
+} from "./pictures-helpers.js";
+
+/** What a text that is only a picture is stored as (LINQ_MEDIA_ONLY_BODY). */
+const ONLY_A_PICTURE = "[attachment, no text]";
+const DAY_MINUTES = 24 * 60;
+
+let database: Database;
+const realFetch = vi.fn(() => {
+  throw new Error("a test reached the real fetch");
+});
+let logged: string[];
+beforeAll(async () => {
+  database = await freshDatabase();
+});
+beforeEach(() => {
+  vi.stubGlobal("fetch", realFetch);
+  logged = [];
+  for (const level of ["log", "info", "warn", "error", "debug"] as const) {
+    vi.spyOn(console, level).mockImplementation((...args: unknown[]) => {
+      logged.push(args.map(String).join(" "));
+    });
+  }
+});
+afterEach(() => {
+  expect(realFetch).not.toHaveBeenCalled();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+afterAll(async () => {
+  await database.close();
+});
+
+// ---- Through the signed webhook ----
+
+// Made up for these tests. None of them is a real key, secret or number.
+const SECRET = `whsec_${Buffer.alloc(32, 7).toString("base64")}`;
+const OUR_NUMBER = "+15550108888";
+const linqEnv = {
+  METIS_ENV: "development",
+  PUBLIC_BASE_URL: "https://metis.test",
+  LINQ_API_KEY: "linq-test-key-that-must-not-leak",
+  LINQ_WEBHOOK_SECRET: SECRET,
+  LINQ_FROM_NUMBER: OUR_NUMBER,
+} as NodeJS.ProcessEnv;
+
+const QUERY = "signature=Zm9vYmFyLXNpZ25lZC1hZGRyZXNz&expires=1794000000";
+const PATH = "attachments/abc12345-photo";
+const ADDRESS = `https://cdn.linqapp.com/${PATH}/IMG_0042.jpg?${QUERY}`;
+/** Pieces of the address, none of which may be found anywhere afterwards. */
+const ADDRESS_PIECES = [ADDRESS, "cdn.linqapp.com", PATH, QUERY, "Zm9vYmFy", "IMG_0042"];
+
+interface Fetched {
+  url: string;
+  method: string;
+  headers: unknown;
+}
+
+function linqApp(photo: () => Promise<Response> | Response, script = replyOnce("Nice photo.")) {
+  const clock = new ManualClock();
+  const raw = new MemoryBlobs(() => clock.now());
+  const model = new ScriptedModel(script);
+  const fetched: Fetched[] = [];
+  let sent = 0;
+  const fn = (async (input: unknown, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    fetched.push({ url, method: init?.method ?? "GET", headers: init?.headers });
+    if (url.startsWith("https://cdn.linqapp.com/")) {
+      return photo();
+    }
+    if (url.endsWith("/v3/chats")) {
+      sent += 1;
+      return new Response(
+        JSON.stringify({
+          chat: {
+            id: "chat-1",
+            message: {
+              id: `69a37c7d-af4f-4b5e-af42-${String(sent).padStart(12, "0")}`,
+              delivery_status: "pending",
+            },
+          },
+        }),
+        { status: 201 },
+      );
+    }
+    // Anything else the Linq adapter may ask, such as deleting its copy of an attachment.
+    return new Response(null, { status: 204 });
+  }) as typeof fetch;
+  const metis = createMetis(loadConfig(linqEnv), {
+    database,
+    model,
+    clock,
+    vault: Vault.ephemeral(),
+    fetch: fn,
+    blobs: raw,
+  });
+  return { metis, clock, raw, model, fetched };
+}
+type App = ReturnType<typeof linqApp>;
+
+let counter = 0;
+function received(app: App, parts: Record<string, unknown>[], from = newPhone()) {
+  counter += 1;
+  const tail = String(counter).padStart(12, "0");
+  return {
+    api_version: "v3",
+    webhook_version: "2026-02-03",
+    event_type: "message.received",
+    event_id: `3915e81c-5068-4796-ace2-${tail}`,
+    created_at: app.clock.now().toISOString(),
+    trace_id: "8af9171a45022df2eb74ba4e4c83be0f",
+    partner_id: "partner-1",
+    data: {
+      chat: {
+        id: "8f392755-6865-4b18-880a-227f9d8b458f",
+        is_group: false,
+        owner_handle: { handle: OUR_NUMBER, is_me: true, service: "iMessage", status: "active" },
+      },
+      id: `79e3566e-1d13-49e5-a8ee-${tail}`,
+      direction: "inbound",
+      sender_handle: { handle: from, is_me: false, service: "iMessage", status: "active" },
+      parts,
+      effect: null,
+      reply_to: null,
+      sent_at: app.clock.now().toISOString(),
+      delivered_at: null,
+      read_at: null,
+      service: "iMessage",
+    },
+  };
+}
+
+/** The signature as Linq's documentation computes it. */
+async function deliver(app: App, payload: unknown): Promise<Response> {
+  const raw = JSON.stringify(payload);
+  const id = `delivery-${++counter}`;
+  const timestamp = String(Math.floor(app.clock.now().getTime() / 1000));
+  const signature = createHmac("sha256", Buffer.from(SECRET.slice(6), "base64"))
+    .update(`${id}.${timestamp}.${raw}`)
+    .digest("base64");
+  return app.metis.http.request("/webhooks/linq", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "webhook-id": id,
+      "webhook-timestamp": timestamp,
+      "webhook-signature": `v1,${signature}`,
+    },
+    body: raw,
+  });
+}
+
+const mediaPart = (attachmentId = randomUUID(), url = ADDRESS) => ({
+  type: "media",
+  id: attachmentId,
+  url,
+  filename: "IMG_0042.jpg",
+  mime_type: "image/jpeg",
+  size_bytes: 245_678,
+});
+
+async function scopeOf(metis: Metis, phone: string): Promise<Scope> {
+  const [identity] = await systemRun(metis.db, (tx) =>
+    tx
+      .select({ customerId: customerIdentities.customerId })
+      .from(customerIdentities)
+      .where(eq(customerIdentities.value, phone))
+      .limit(1),
+  );
+  if (!identity) {
+    throw new Error("no customer has that number");
+  }
+  return customerScope(metis.db, identity.customerId);
+}
+
+/** Everything stored for one customer in the tables a picture must never reach, as one text. */
+async function everythingStored(metis: Metis, customerId: string): Promise<string> {
+  const rows = await systemRun(metis.db, async (tx) => ({
+    events: await tx.select().from(events).where(eq(events.customerId, customerId)),
+    messages: await tx.select().from(messages).where(eq(messages.customerId, customerId)),
+    runSteps: await tx.select().from(runSteps).where(eq(runSteps.customerId, customerId)),
+    runs: await tx.select().from(runs).where(eq(runs.customerId, customerId)),
+    actions: await tx.select().from(actions).where(eq(actions.customerId, customerId)),
+    pictures: await tx.select().from(pictures).where(eq(pictures.customerId, customerId)),
+  }));
+  for (const [table, found] of Object.entries(rows)) {
+    if (table !== "pictures" || found.length > 0) {
+      expect(found.length, table).toBeGreaterThan(0);
+    }
+  }
+  return JSON.stringify(rows);
+}
+
+describe("a text with a photo, through the signed Linq webhook", () => {
+  it("keeps the picture sealed, stores its id on the event and the message, and shows it to the model, with no address and no bytes anywhere else", async () => {
+    const original = await noisyJpeg();
+    const app = linqApp(() => new Response(original, { status: 200 }));
+    const attachment = randomUUID();
+    const payload = received(app, [
+      { type: "text", value: "what goes with this jacket?" },
+      mediaPart(attachment),
+    ]);
+    const from = payload.data.sender_handle.handle;
+    expect(await (await deliver(app, payload)).json()).toEqual({ status: "accepted" });
+
+    // One request to Linq's host, as the address came, with nothing of ours on it.
+    const toCdn = app.fetched.filter((entry) => entry.url.includes("cdn.linqapp.com"));
+    expect(toCdn).toEqual([{ url: ADDRESS, method: "GET", headers: undefined }]);
+
+    const scope = await scopeOf(app.metis, from);
+    const [row] = await scope.run((tx) => tx.select().from(pictures));
+    expect(row).toMatchObject({
+      source: "hers",
+      mediaType: "image/jpeg",
+      width: 320,
+      height: 240,
+      providerRefs: [],
+      deletedAt: null,
+      makeId: null,
+    });
+    const id = row?.id ?? "";
+    // Seven days from arrival.
+    expect(row?.expiresAt.getTime()).toBe(app.clock.now().getTime() + 7 * DAY_MINUTES * 60_000);
+
+    // The event and the message name the picture by id.
+    const [event] = await scope.run((tx) => tx.select().from(events));
+    expect(event?.payload).toMatchObject({
+      type: "message.received",
+      body: "what goes with this jacket?",
+      pictures: [{ id, bytes: row?.bytes, width: 320, height: 240 }],
+    });
+    expect(event?.payload).not.toHaveProperty("attachmentsNotKept");
+    const [message] = await scope.run((tx) =>
+      tx.select().from(messages).where(eq(messages.direction, "in")),
+    );
+    expect(message?.body).toBe("what goes with this jacket?");
+    expect(message?.media).toEqual([{ picture: id }]);
+
+    // The store holds it in the kept area, as ciphertext.
+    expect(app.raw.count("incoming")).toBe(0);
+    expect(app.raw.count("kept")).toBe(1);
+    const sealed = (await app.raw.get("kept", id)) ?? new Uint8Array();
+    expect(startsLikeJpeg(sealed)).toBe(false);
+    const kept = (await app.metis.blobs?.get("kept", id)) ?? new Uint8Array();
+    expect(startsLikeJpeg(kept)).toBe(true);
+    expect(kept.length).toBe(row?.bytes);
+    // Re-encoded: not the bytes that arrived.
+    expect(Buffer.from(kept).equals(Buffer.from(original))).toBe(false);
+
+    // The model's request carries the bytes beside the messages, and the id on the message.
+    const request = app.model.requests[0] as ModelRequest;
+    const last = request.messages.at(-1);
+    expect(last).toEqual({
+      role: "user",
+      content: "what goes with this jacket?",
+      pictures: [id],
+    });
+    expect([...(request.pictures?.keys() ?? [])]).toEqual([id]);
+    expect(request.pictures?.get(id)?.mediaType).toBe("image/jpeg");
+    expect(Buffer.from(request.pictures?.get(id)?.bytes ?? []).equals(Buffer.from(kept))).toBe(
+      true,
+    );
+    expect(whatTheModelKnows(request).her_pictures).toEqual([
+      { picture_id: id, from: "her", kept_until: row?.expiresAt.toISOString() },
+    ]);
+    // Every later turn of the run carries them too.
+    expect(app.model.requests.length).toBeGreaterThan(1);
+    for (const turn of app.model.requests) {
+      expect([...(turn.pictures?.keys() ?? [])]).toEqual([id]);
+    }
+
+    // The trace's context step holds the id and not the picture.
+    const steps = await scope.run((tx) => tx.select().from(runSteps).orderBy(asc(runSteps.step)));
+    const context = steps.find((step) => step.kind === "context");
+    expect(JSON.stringify(context?.content)).toContain(id);
+    expect(Object.keys(context?.content ?? {}).sort()).toEqual(["messages", "system"]);
+
+    // Nowhere in the database, and nowhere in a log line: the address or the picture.
+    const stored = await everythingStored(app.metis, scope.customerId);
+    const said = JSON.stringify(logged);
+    const forbidden = [...ADDRESS_PIECES, ...base64Pieces(original), ...base64Pieces(kept)];
+    for (const piece of forbidden) {
+      expect(stored).not.toContain(piece);
+      expect(said).not.toContain(piece);
+    }
+    expect(stored).not.toContain("data:image");
+    expect(stored).not.toContain(Buffer.from(kept).toString("base64").slice(0, 40));
+    expect(stored).not.toContain(attachment);
+    expect(said).not.toContain(id);
+    expect(logged).toContain("pictures: 1 of 1 attachments kept");
+  });
+
+  it("stores a text that is only a photo under the fixed body, which names nothing", async () => {
+    const app = linqApp(async () => new Response(await jpeg(), { status: 200 }));
+    const payload = received(app, [mediaPart()]);
+    await deliver(app, payload);
+    const scope = await scopeOf(app.metis, payload.data.sender_handle.handle);
+    const [message] = await scope.run((tx) =>
+      tx.select().from(messages).where(eq(messages.direction, "in")),
+    );
+    expect(message?.body).toBe(ONLY_A_PICTURE);
+    expect(message?.media).toHaveLength(1);
+    expect(app.model.requests[0]?.messages.at(-1)).toMatchObject({
+      role: "user",
+      content: ONLY_A_PICTURE,
+    });
+  });
+
+  it("counts what could not be kept on the message, and tells the model in a fixed line", async () => {
+    const app = linqApp(() => new Response("gone", { status: 404 }));
+    const payload = received(app, [
+      { type: "text", value: "see these" },
+      mediaPart(),
+      // Not on Linq's host: never fetched, still counted.
+      mediaPart(randomUUID(), "https://evil.test/x.jpg?token=abc"),
+    ]);
+    expect(await (await deliver(app, payload)).json()).toEqual({ status: "accepted" });
+    expect(app.fetched.filter((entry) => entry.method === "GET").map((entry) => entry.url)).toEqual(
+      [ADDRESS],
+    );
+    const scope = await scopeOf(app.metis, payload.data.sender_handle.handle);
+    const [event] = await scope.run((tx) => tx.select().from(events));
+    expect(event?.payload).toMatchObject({ attachmentsNotKept: 2 });
+    expect(event?.payload).not.toHaveProperty("pictures");
+    const [message] = await scope.run((tx) =>
+      tx.select().from(messages).where(eq(messages.direction, "in")),
+    );
+    expect(message?.media).toEqual([{ notKept: 2 }]);
+    // The stored words are hers alone. The line is in the model's view only.
+    expect(message?.body).toBe("see these");
+    const request = app.model.requests[0] as ModelRequest;
+    expect(request.messages.at(-1)).toEqual({
+      role: "user",
+      content:
+        "see these\n[2 attachments came with this message and could not be kept. Only photos (JPEG, PNG, WebP or HEIC) up to 15 MB can be read.]",
+    });
+    expect(request.pictures).toBeUndefined();
+    expect(app.raw.count("incoming") + app.raw.count("kept")).toBe(0);
+    expect(await scope.run((tx) => tx.select().from(pictures))).toEqual([]);
+    const stored = await everythingStored(app.metis, scope.customerId);
+    expect(stored).not.toContain("evil.test");
+    expect(stored).not.toContain("token=abc");
+    expect(JSON.stringify(logged)).not.toContain("evil.test");
+  });
+
+  it("leaves no blob behind for a repeat of the same delivery", async () => {
+    let served = 0;
+    const app = linqApp(async () => {
+      served += 1;
+      return new Response(await jpeg(), { status: 200 });
+    });
+    const payload = received(app, [{ type: "text", value: "look" }, mediaPart()]);
+    expect(await (await deliver(app, payload)).json()).toEqual({ status: "accepted" });
+    expect(await (await deliver(app, payload)).json()).toEqual({ status: "duplicate" });
+    // Linq sent it twice, so it was fetched twice, and the second copy is gone again.
+    expect(served).toBe(2);
+    expect(app.raw.count("incoming")).toBe(0);
+    expect(app.raw.count("kept")).toBe(1);
+    const scope = await scopeOf(app.metis, payload.data.sender_handle.handle);
+    expect(await scope.run((tx) => tx.select().from(pictures))).toHaveLength(1);
+  });
+
+  it("leaves no blob behind when the router drops the text or fails", async () => {
+    const app = linqApp(async () => new Response(await jpeg(), { status: 200 }));
+    const taken: unknown[] = [];
+    const dropped = vi.spyOn(app.metis.router, "ingestExternal").mockImplementation(async (raw) => {
+      taken.push(raw);
+      // The picture is in the store at the moment the router is asked.
+      expect(app.raw.count("incoming")).toBe(1);
+      return { status: "dropped", reason: "no customer matched this event" };
+    });
+    const first = await deliver(app, received(app, [mediaPart()]));
+    expect(await first.json()).toEqual({
+      status: "dropped",
+      reason: "no customer matched this event",
+    });
+    expect(taken).toHaveLength(1);
+    expect(taken[0]).toMatchObject({ pictures: [{ width: 64, height: 48 }] });
+    expect(app.raw.count("incoming") + app.raw.count("kept")).toBe(0);
+
+    dropped.mockImplementation(async () => {
+      expect(app.raw.count("incoming")).toBe(1);
+      throw new Error("the database is down");
+    });
+    const second = await deliver(app, received(app, [mediaPart()]));
+    expect(second.status).toBe(500);
+    expect(app.raw.count("incoming") + app.raw.count("kept")).toBe(0);
+  });
+
+  it("holds the count of attachments to what an event may carry", async () => {
+    const app = linqApp(() => new Response("no", { status: 404 }));
+    const parts = Array.from({ length: 1200 }, () => ({ type: "media" }));
+    const payload = received(app, [{ type: "text", value: "so many" }, ...parts]);
+    expect(await (await deliver(app, payload)).json()).toEqual({ status: "accepted" });
+    const scope = await scopeOf(app.metis, payload.data.sender_handle.handle);
+    const [message] = await scope.run((tx) =>
+      tx.select().from(messages).where(eq(messages.direction, "in")),
+    );
+    expect(message?.media).toEqual([{ notKept: 1000 }]);
+  });
+});
+
+describe("where pictures cannot be kept", () => {
+  it("counts a text's attachments as not kept in production with no store, and builds no intake", async () => {
+    const model = new ScriptedModel(replyOnce("I could not read that."));
+    const metis = createMetis(
+      loadConfig({
+        METIS_ENV: "production",
+        DATABASE_URL: "postgres://not-used.invalid/metis",
+        METIS_VAULT_KEY: Buffer.alloc(32, 3).toString("base64"),
+        OPENAI_API_KEY: "test-key-not-real",
+        PUBLIC_BASE_URL: "https://metis.test",
+      } as NodeJS.ProcessEnv),
+      {
+        database,
+        model,
+        clock: new ManualClock(),
+        adapters: { messaging: new FakeMessaging(), voice: new FakeVoice() },
+      },
+    );
+    expect(metis.blobs).toBeUndefined();
+    expect(metis.pictures).toBeUndefined();
+    expect(metis.pictureIntake).toBeUndefined();
+    expect((await metis.housekeeping()).pictures).toEqual({ incoming: 0, kept: 0 });
+
+    const phone = newPhone();
+    // An event that names pictures, as if an earlier version of the server had kept them.
+    accepted(
+      await metis.router.ingestExternal({
+        type: "message.received",
+        source: "test",
+        externalId: `no-store-${randomUUID()}`,
+        channel: "imessage",
+        from: phone,
+        body: "here",
+        pictures: [{ id: randomUUID(), bytes: 10, width: 1, height: 1 }],
+        attachmentsNotKept: 2,
+      }),
+    );
+    const scope = await scopeOf(metis, phone);
+    const [message] = await scope.run((tx) =>
+      tx.select().from(messages).where(eq(messages.direction, "in")),
+    );
+    expect(message?.media).toEqual([{ notKept: 3 }]);
+    expect(model.requests[0]?.messages.at(-1)).toEqual({
+      role: "user",
+      content: `here\n${attachmentsNotKeptLine(3)}`,
+    });
+    expect(attachmentsNotKeptLine(1)).toBe(
+      "[1 attachment came with this message and could not be kept. Only photos (JPEG, PNG, WebP or HEIC) up to 15 MB can be read.]",
+    );
+    // The tool says so too, and deletes nothing.
+    expect(await scope.run((tx) => tx.select().from(pictures))).toEqual([]);
+  });
+});
+
+// ---- What a picture can and cannot do ----
+
+/** The words of a message in a request, or nothing for a tool call. */
+const wordsOf = (message: ModelRequest["messages"][number]): string =>
+  "content" in message ? message.content : "";
+
+const requestOf = (h: Harness, text: string) => {
+  const found = h.model.requests.filter((request) => startedBy(request).startsWith(text));
+  if (found.length === 0) {
+    throw new Error(`no run was started by "${text}"`);
+  }
+  return found;
+};
+
+describe("nothing in a picture counts as her words", () => {
+  it("books nothing from a text that is only a picture: the offer the model names waits for her tap", async () => {
+    const { h, phone, scope, calendar } = await start(database, {
+      [ASK_HAIRCUT]: lookForHaircut,
+      [ONLY_A_PICTURE]: bookFirst,
+    });
+    await h.text(phone, ASK_HAIRCUT);
+    // A screenshot of the list with "1" circled, say. Code never reads it.
+    const { ids } = await textWithPictures(h, phone, { pictures: [await jpeg()] });
+    const [request] = requestOf(h, ONLY_A_PICTURE);
+    expect(request?.messages.at(-1)).toMatchObject({ pictures: ids });
+    expect(calendar.bookings).toEqual([]);
+    expect(await appointmentsOf(scope)).toEqual([]);
+    expect((await actionsOfKind(scope, "booking.make")).map((row) => row.status)).toEqual([
+      "awaiting_approval",
+    ]);
+    // The same model call on her own "1" books at once: the picture was the difference.
+    const other = await start(database, { [ASK_HAIRCUT]: lookForHaircut, "1": bookFirst });
+    await other.h.text(other.phone, ASK_HAIRCUT);
+    await other.h.text(other.phone, "1");
+    expect((await appointmentsOf(other.scope)).map((row) => row.status)).toEqual(["booked"]);
+  });
+
+  it("phones nobody whose name and number she never wrote, whatever the picture shows", async () => {
+    const { h, phone, scope } = await start(database, { [ONLY_A_PICTURE]: phoneHalo });
+    // A photo of a salon's card, say.
+    await textWithPictures(h, phone, { pictures: [await jpeg()] });
+    expect(h.voice.attempts).toBe(0);
+    expect(await actionsOfKind(scope, "call.place")).toEqual([]);
+    // The call itself was asked for and turned down.
+    expect(lastOutputs(h)).toHaveLength(2);
+    expect(lastOutputs(h).at(-1)?.ok).toBe(false);
+    // With the same words written by her, the same calls place the call.
+    const other = await start(database, { [CALL_ASK]: phoneHalo });
+    await other.h.text(other.phone, CALL_ASK);
+    expect(other.h.voice.calls).toHaveLength(1);
+  });
+
+  it("cancels nothing from a text that is only a picture: the cancellation waits for her tap", async () => {
+    const { h, phone, scope, calendar } = await startBooked(database, {
+      [ONLY_A_PICTURE]: cancelFirst,
+    });
+    // A photo of a note that says "cancel my appointment", say.
+    await textWithPictures(h, phone, { pictures: [await jpeg()] });
+    expect(calendar.cancelAttempts).toBe(0);
+    expect((await appointmentsOf(scope)).map((row) => row.status)).toEqual(["booked"]);
+    expect((await actionsOfKind(scope, "booking.cancel")).map((row) => row.status)).toEqual([
+      "awaiting_approval",
+    ]);
+  });
+});
+
+describe("who is shown a picture", () => {
+  it("shows a run started by a call's report no picture, only a line that one was sent", async () => {
+    const { h, phone } = await start(database, { [CALL_ASK]: phoneHalo });
+    const { ids } = await textWithPictures(h, phone, {
+      body: "this is the colour I want",
+      pictures: [await jpeg()],
+    });
+    // Her own run was shown it.
+    const [own] = requestOf(h, "this is the colour I want");
+    expect(own?.messages.at(-1)).toMatchObject({ pictures: ids });
+    expect(own?.pictures?.size).toBe(1);
+
+    await h.text(phone, CALL_ASK);
+    const before = h.model.requests.length;
+    await endCall(h, { result: "booked", summary: "Booked for Thursday at 6." });
+    const outside = h.model.requests.slice(before);
+    expect(outside.length).toBeGreaterThan(0);
+    for (const request of outside) {
+      expect(request.system).toContain("started by a report from outside");
+      expect(request).not.toHaveProperty("pictures");
+      const users = request.messages.filter((message) => message.role === "user");
+      expect(users.every((message) => !("pictures" in message))).toBe(true);
+      expect(users.map((message) => message.content)).toContain(
+        `this is the colour I want\n${PICTURE_NOT_SHOWN_LINE}`,
+      );
+    }
+    expect(PICTURE_NOT_SHOWN_LINE).toBe("[She sent a picture here. It is not shown in this run.]");
+  });
+
+  it("offers delete_my_pictures only to a run her own message started", () => {
+    const offered = (trust: "customer" | "third_party" | "system") =>
+      toolsFor(trust).map((tool) => tool.name);
+    expect(offered("customer")).toContain("delete_my_pictures");
+    expect(offered("third_party")).not.toContain("delete_my_pictures");
+    expect(offered("system")).not.toContain("delete_my_pictures");
+    // It takes nothing: there is no picture, address or customer for the model to name.
+    const spec = toolsFor("customer").find((tool) => tool.name === "delete_my_pictures");
+    expect(spec?.parameters).toMatchObject({ type: "object", properties: {} });
+  });
+
+  it("shows her at most eight of her newest pictures, from the last 48 hours only", async () => {
+    const { h, phone } = await start(database, {});
+    const first = await textWithPictures(h, phone, {
+      body: "first five",
+      pictures: await Promise.all([1, 2, 3, 4, 5].map((n) => jpeg(10 + n, 10))),
+    });
+    const second = await textWithPictures(h, phone, {
+      body: "four more",
+      pictures: await Promise.all([6, 7, 8, 9].map((n) => jpeg(10 + n, 10))),
+    });
+    const [request] = requestOf(h, "four more");
+    const shown = request?.messages.flatMap((message) =>
+      message.role === "user" ? (message.pictures ?? []) : [],
+    );
+    // The oldest of the nine is left out, and its message says so.
+    expect(shown).toEqual([...first.ids.slice(1), ...second.ids]);
+    expect([...(request?.pictures?.keys() ?? [])].sort()).toEqual([...(shown ?? [])].sort());
+    expect(request?.messages.find((message) => wordsOf(message).startsWith("first five"))).toEqual({
+      role: "user",
+      content: `first five\n${PICTURE_NOT_SHOWN_LINE}`,
+      pictures: first.ids.slice(1),
+    });
+    // All nine are still kept and listed.
+    expect(whatTheModelKnows(request as ModelRequest).her_pictures).toHaveLength(9);
+
+    // Two days on they are still kept, and no longer shown.
+    h.clock.advanceMinutes(49 * 60);
+    await h.text(phone, "anything new?");
+    const [later] = requestOf(h, "anything new?");
+    expect(later).not.toHaveProperty("pictures");
+    expect(later?.messages.some((message) => "pictures" in message)).toBe(false);
+    expect(
+      wordsOf(
+        later?.messages.find((message) => wordsOf(message).startsWith("four more")) ?? {
+          role: "assistant",
+          content: "",
+        },
+      ),
+    ).toBe(`four more\n${Array(4).fill(PICTURE_NOT_SHOWN_LINE).join("\n")}`);
+    expect(whatTheModelKnows(later as ModelRequest).her_pictures).toHaveLength(9);
+  });
+
+  it("keeps her picture and shows it to the model with her switch off, and writes no trace", async () => {
+    const { h, phone, scope } = await start(database, {});
+    await systemRun(h.metis.db, (tx) =>
+      setImprovementUse(tx, scope.customerId, false, h.clock.now()),
+    );
+    const stepsBefore = (await scope.run((tx) => tx.select().from(runSteps))).length;
+    const { ids } = await textWithPictures(h, phone, {
+      body: "does this suit me?",
+      pictures: [await jpeg()],
+    });
+    expect(await scope.run((tx) => tx.select().from(runSteps))).toHaveLength(stepsBefore);
+    const rows = await scope.run((tx) => tx.select().from(pictures));
+    expect(rows.map((row) => row.id)).toEqual(ids);
+    const [request] = requestOf(h, "does this suit me?");
+    expect(request?.messages.at(-1)).toMatchObject({ pictures: ids });
+    expect(request?.pictures?.size).toBe(1);
+  });
+});
+
+// ---- Keeping and deleting ----
+
+describe("keeping her pictures", () => {
+  it("makes no second row and no second message when the same event is tried again", async () => {
+    const { h, phone, scope } = await start(database, {});
+    const { result, ids } = await textWithPictures(h, phone, {
+      body: "two of them",
+      pictures: [await jpeg(30, 20), await jpeg(40, 20)],
+      notKept: 1,
+    });
+    const eventId = accepted(result);
+    const rowsBefore = await scope.run((tx) => tx.select().from(pictures).orderBy(pictures.width));
+    await runAgain(h, eventId);
+    const rowsAfter = await scope.run((tx) => tx.select().from(pictures).orderBy(pictures.width));
+    expect(rowsAfter).toEqual(rowsBefore);
+    expect(rowsAfter.map((row) => row.id)).toEqual(ids);
+    const stored = await scope.run((tx) =>
+      tx.select().from(messages).where(eq(messages.body, "two of them")),
+    );
+    expect(stored).toHaveLength(1);
+    expect(stored[0]?.media).toEqual([{ picture: ids[0] }, { picture: ids[1] }, { notKept: 1 }]);
+    for (const id of ids) {
+      expect(await h.metis.blobs?.get("kept", id)).toBeDefined();
+      expect(await h.metis.blobs?.get("incoming", id)).toBeUndefined();
+    }
+  });
+
+  it("counts a picture whose blob is in neither area as not kept", async () => {
+    const { h, phone, scope } = await start(database, {});
+    // Named by the event, and swept or deleted before the run claimed it.
+    accepted(
+      await h.metis.router.ingestExternal({
+        type: "message.received",
+        source: "test",
+        externalId: `lost-${randomUUID()}`,
+        channel: "imessage",
+        from: phone,
+        body: "did you get it?",
+        pictures: [{ id: randomUUID(), bytes: 500, width: 10, height: 10 }],
+      }),
+    );
+    const [message] = await scope.run((tx) =>
+      tx.select().from(messages).where(eq(messages.body, "did you get it?")),
+    );
+    expect(message?.media).toEqual([{ notKept: 1 }]);
+    expect(await scope.run((tx) => tx.select().from(pictures))).toEqual([]);
+  });
+
+  it("names only a picture whose row is hers: an id that another customer holds is not kept for her", async () => {
+    const first = await start(database, {});
+    const { ids } = await textWithPictures(first.h, first.phone, { pictures: [await jpeg()] });
+    const second = await start(database, {});
+    // A second event that names the first customer's picture id.
+    await second.h.metis.blobs?.put("incoming", ids[0] ?? "", await jpeg());
+    accepted(
+      await second.h.metis.router.ingestExternal({
+        type: "message.received",
+        source: "test",
+        externalId: `borrowed-${randomUUID()}`,
+        channel: "imessage",
+        from: second.phone,
+        body: "mine?",
+        pictures: [{ id: ids[0] ?? "", bytes: 500, width: 10, height: 10 }],
+      }),
+    );
+    const [message] = await second.scope.run((tx) =>
+      tx.select().from(messages).where(eq(messages.body, "mine?")),
+    );
+    expect(message?.media).toEqual([{ notKept: 1 }]);
+    expect(await second.scope.run((tx) => tx.select().from(pictures))).toEqual([]);
+    const [request] = requestOf(second.h, "mine?");
+    expect(request).not.toHaveProperty("pictures");
+  });
+
+  it("deletes a picture after its seven days, marks the row, and no longer shows it", async () => {
+    const { h, phone, scope } = await start(database, {});
+    const { ids } = await textWithPictures(h, phone, {
+      body: "keep this",
+      pictures: [await jpeg()],
+    });
+    const id = ids[0] ?? "";
+    h.clock.advanceMinutes(7 * DAY_MINUTES - 5);
+    await h.text(phone, "still there?");
+    expect((await scope.run((tx) => tx.select().from(pictures)))[0]?.deletedAt).toBeNull();
+    expect(await h.metis.blobs?.get("kept", id)).toBeDefined();
+    expect(
+      whatTheModelKnows(requestOf(h, "still there?")[0] as ModelRequest).her_pictures,
+    ).toHaveLength(1);
+
+    h.clock.advanceMinutes(10);
+    await h.text(phone, "and now?");
+    const [row] = await scope.run((tx) => tx.select().from(pictures));
+    expect(row?.deletedAt).toEqual(expect.any(Date));
+    expect(await h.metis.blobs?.get("kept", id)).toBeUndefined();
+    const [request] = requestOf(h, "and now?");
+    expect(request).not.toHaveProperty("pictures");
+    expect(whatTheModelKnows(request as ModelRequest).her_pictures).toEqual([]);
+    expect(request?.messages.find((message) => wordsOf(message).startsWith("keep this"))).toEqual({
+      role: "user",
+      content: `keep this\n${PICTURE_NOT_SHOWN_LINE}`,
+    });
+    expect(await h.metis.pictures?.load(scope, [id])).toEqual(new Map());
+  });
+
+  it("does not hand over a picture past its time even before its row is marked", async () => {
+    const { h, phone, scope } = await start(database, {});
+    const { ids } = await textWithPictures(h, phone, { pictures: [await jpeg()] });
+    expect((await h.metis.pictures?.load(scope, ids))?.size).toBe(1);
+    h.clock.advanceMinutes(7 * DAY_MINUTES + 1);
+    expect(await h.metis.pictures?.load(scope, ids)).toEqual(new Map());
+    // Another customer cannot load it at any time.
+    const other = await start(database, {});
+    h.clock.advanceMinutes(-8 * DAY_MINUTES);
+    expect(await other.h.metis.pictures?.load(other.scope, ids)).toEqual(new Map());
+  });
+
+  it("sweeps an incoming picture no run claimed within the hour, and a kept one a day past its time", async () => {
+    const { h, phone } = await start(database, {});
+    const orphan = randomUUID();
+    await h.metis.blobs?.put("incoming", orphan, await jpeg());
+    const { ids } = await textWithPictures(h, phone, { pictures: [await jpeg()] });
+    h.clock.advanceMinutes(59);
+    expect((await h.metis.housekeeping()).pictures).toEqual({ incoming: 0, kept: 0 });
+    h.clock.advanceMinutes(2);
+    expect((await h.metis.housekeeping()).pictures).toEqual({ incoming: 1, kept: 0 });
+    expect(await h.metis.blobs?.get("incoming", orphan)).toBeUndefined();
+    expect(await h.metis.blobs?.get("kept", ids[0] ?? "")).toBeDefined();
+    // She never texts again, so no run of hers deletes it. The sweep does, a day late.
+    h.clock.advanceMinutes(8 * DAY_MINUTES);
+    expect((await h.metis.housekeeping()).pictures).toEqual({ incoming: 0, kept: 1 });
+    expect(await h.metis.blobs?.get("kept", ids[0] ?? "")).toBeUndefined();
+  });
+});
+
+describe("deleting her pictures", () => {
+  const DELETE = "please delete my photos";
+  const deleteThem = once("delete_my_pictures", () => ({}));
+
+  it("deletes every picture kept for her, marks the rows and tells her in fixed words", async () => {
+    const { h, phone, scope } = await start(database, { [DELETE]: deleteThem });
+    const sent = await textWithPictures(h, phone, {
+      body: "two photos",
+      pictures: [await jpeg(30, 30), await jpeg(31, 31)],
+    });
+    const before = h.messaging.bodies(phone).length;
+    await h.text(phone, DELETE);
+    expect(h.messaging.bodies(phone).slice(before)).toEqual([picturesDeletedText(2)]);
+    expect(h.messaging.bodies(phone).at(-1)).toBe(
+      "I have deleted the 2 pictures I was keeping for you. Copies may still be in this message thread on your phone.",
+    );
+    const rows = await scope.run((tx) => tx.select().from(pictures));
+    expect(rows).toHaveLength(2);
+    expect(rows.every((row) => row.deletedAt !== null)).toBe(true);
+    for (const id of sent.ids) {
+      expect(await h.metis.blobs?.get("kept", id)).toBeUndefined();
+    }
+    expect(await h.metis.pictures?.load(scope, sent.ids)).toEqual(new Map());
+    expect(lastOutputs(h)[0]).toMatchObject({ ok: true, status: "deleted_and_she_was_told" });
+    // The run that deleted them had been shown them. The next run is shown none.
+    await h.text(phone, "thanks");
+    const [after] = requestOf(h, "thanks");
+    expect(after).not.toHaveProperty("pictures");
+    expect(whatTheModelKnows(after as ModelRequest).her_pictures).toEqual([]);
+
+    // Asked again, there is nothing left, and she is told that.
+    await h.text(phone, DELETE);
+    expect(h.messaging.bodies(phone).at(-1)).toBe(NO_PICTURES_TEXT);
+  });
+
+  it("sends one text, with the first count, when the event is tried a second time", async () => {
+    const { h, phone } = await start(database, { [DELETE]: deleteThem });
+    await textWithPictures(h, phone, { pictures: [await jpeg()] });
+    const before = h.messaging.bodies(phone).length;
+    const eventId = accepted(await h.text(phone, DELETE));
+    await runAgain(h, eventId);
+    expect(h.messaging.bodies(phone).slice(before)).toEqual([picturesDeletedText(1)]);
+  });
+
+  it("deletes nothing when no text can be sent in the run, so she is never left not knowing", async () => {
+    const { h, phone, scope } = await start(database, {
+      [DELETE]: (_request, outputs) =>
+        outputs.length < 4
+          ? [
+              outputs.length < 3
+                ? {
+                    id: `reply_${outputs.length}`,
+                    name: "reply_to_customer",
+                    arguments: JSON.stringify({ text: `one moment ${outputs.length}` }),
+                  }
+                : { id: "delete", name: "delete_my_pictures", arguments: "{}" },
+            ]
+          : undefined,
+    });
+    await textWithPictures(h, phone, { pictures: [await jpeg()] });
+    await h.text(phone, DELETE);
+    expect(lastOutputs(h).at(-1)).toMatchObject({ ok: false });
+    expect((await scope.run((tx) => tx.select().from(pictures)))[0]?.deletedAt).toBeNull();
+  });
+
+  it("asks the texting provider to forget the copies a row names, blobs first, and deletes a made picture too", async () => {
+    const { h, phone, scope } = await start(database, {});
+    const { ids } = await textWithPictures(h, phone, { pictures: [await jpeg()] });
+    const id = ids[0] ?? "";
+    await scope.run((tx) =>
+      tx
+        .update(pictures)
+        .set({ providerRefs: ["att-1", "att-2"] })
+        .where(eq(pictures.id, id)),
+    );
+    const blobs = h.metis.blobs;
+    if (!blobs) {
+      throw new Error("the harness keeps no pictures");
+    }
+    const order: string[] = [];
+    const remove = vi.spyOn(blobs, "delete");
+    remove.mockImplementation(async (area, blobId) => {
+      order.push(`blob ${area}`);
+      return MemoryBlobs.prototype.delete.call(
+        (blobs as unknown as { inner: MemoryBlobs }).inner,
+        area,
+        blobId,
+      );
+    });
+    const forget = vi.fn(async (ref: string) => {
+      order.push(`forget ${ref}`);
+      if (ref === "att-2") {
+        throw new Error("Linq said no");
+      }
+    });
+    const keeper = new PictureKeeper({ blobs, clock: h.clock, keepDays: 7, forget });
+    expect(await keeper.deleteAll(scope)).toBe(1);
+    expect(order).toEqual(["blob kept", "blob incoming", "forget att-1", "forget att-2"]);
+    const [row] = await scope.run((tx) => tx.select().from(pictures));
+    // Marked although one copy could not be confirmed as forgotten.
+    expect(row?.deletedAt).toEqual(expect.any(Date));
+    expect(await blobs.get("kept", id)).toBeUndefined();
+    expect(await keeper.load(scope, ids)).toEqual(new Map());
+    expect(await keeper.deleteAll(scope)).toBe(0);
+    expect(logged).toContain(
+      "pictures: the texting provider did not confirm deleting 1 of its copies",
+    );
+  });
+
+  it("leaves the row unmarked when the bytes could not be deleted", async () => {
+    const { h, phone, scope } = await start(database, {});
+    await textWithPictures(h, phone, { pictures: [await jpeg()] });
+    const blobs = h.metis.blobs;
+    if (!blobs) {
+      throw new Error("the harness keeps no pictures");
+    }
+    vi.spyOn(blobs, "delete").mockRejectedValue(new Error("the store is down"));
+    await expect(h.metis.pictures?.deleteAll(scope)).rejects.toThrow("the store is down");
+    expect((await scope.run((tx) => tx.select().from(pictures)))[0]?.deletedAt).toBeNull();
+    // Running out is the same step, and it does not stop her run.
+    h.clock.advanceMinutes(8 * DAY_MINUTES);
+    await expect(h.metis.pictures?.expire(scope)).resolves.toBe(0);
+    expect((await scope.run((tx) => tx.select().from(pictures)))[0]?.deletedAt).toBeNull();
+  });
+});
