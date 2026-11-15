@@ -1175,11 +1175,12 @@ describe("what a check of her own words accepts", () => {
     expect(wroteNumber("45\u20ac 415 555 2671", wanted)).toBe(true);
   });
 
-  it("P5: reads a line break after the bracket, and not the country code written against six digits", () => {
+  it("P5: reads neither a line break after the bracket nor the country code against six digits, as on the base", () => {
     const wanted = "+14155552671";
     expect(wroteNumber("Phone +1415555-2671", wanted)).toBe(false);
-    expect(wroteNumber("Phone +1 (415)\n555-2671", wanted)).toBe(true);
-    expect(wroteNumber("Phone +1 (415)\r\n555-2671", wanted)).toBe(true);
+    // Known limits: an area code in brackets at the end of a line.
+    expect(wroteNumber("Phone +1 (415)\n555-2671", wanted)).toBe(false);
+    expect(wroteNumber("Phone +1 (415)\r\n555-2671", wanted)).toBe(false);
     expect(wroteNumber("Phone +1415555-2672", wanted)).toBe(false);
   });
 
@@ -1331,6 +1332,16 @@ describe("what a check of her own words accepts", () => {
     expect(wroteNumber("Phone: 555 010 0199", wanted)).toBe(true);
   });
 
+  it("X1: does not join a closing bracket at the end of a line to the next line", () => {
+    const wanted = "+15550100199";
+    expect(wroteNumber("Order items:\n555)\n0100199 units", wanted)).toBe(false);
+    expect(wroteNumber("Order (555)\n010 0199", wanted)).toBe(false);
+    expect(wroteNumber("Phone +1 (415)\n555-2671", "+14155552671")).toBe(false);
+    // The bracket with a space or a dash after it is still read.
+    expect(wroteNumber("Order (555) 010 0199", wanted)).toBe(true);
+    expect(wroteNumber("(555)-010-0199", wanted)).toBe(true);
+  });
+
   it("finds the number in 900 generated texts, with other numbers on both sides", () => {
     const random = seededRandom(7);
     const pick = (n: number) => Math.floor(random() * n);
@@ -1348,8 +1359,6 @@ describe("what a check of her own words accepts", () => {
       (a: string, b: string, c: string) => `${a}  ${b}  ${c}`,
       (a: string, b: string, c: string) => `${a}\u2013${b}\u2013${c}`,
       (a: string, b: string, c: string) => `${a}\u00a0${b}\u00a0${c}`,
-      // A line break after the bracket.
-      (a: string, b: string, c: string) => `+1 (${a})\n${b}-${c}`,
     ];
     const before = [
       "",
@@ -1427,6 +1436,10 @@ describe("what a check of her own words accepts", () => {
         `see https://shop.test/o/${a}-${b}-${c} thanks`,
         `http://${a}${b}${c}/`,
         `orders/${a}${b}${c}`,
+        // A closing bracket at the end of a line.
+        `Order items:\n${a})\n${b}${c} units`,
+        `Order (${a})\n${b} ${c}`,
+        `+1 (${a})\n${b}-${c}`,
         // A colon straight against the digits: a label, an order number, an address.
         `Phone:${a}-${b}-${c}`,
         `Call ${a}-${b}-${c}: ask for Kim`,
