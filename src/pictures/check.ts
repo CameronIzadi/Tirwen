@@ -65,7 +65,15 @@ const REASON_WORDS: Record<NotAPhotoReason, string> = {
  */
 export class NotAPhoto extends Error {
   override readonly name = "NotAPhoto";
-  constructor(readonly reason: NotAPhotoReason) {
+  constructor(
+    readonly reason: NotAPhotoReason,
+    /**
+     * For a file of the wrong type: the type its own bytes showed, as the type library
+     * names it, or undefined when it could not tell. It is one of that library's fixed
+     * names, never anything read out of the file, so it is safe in a log line.
+     */
+    readonly detected?: string | undefined,
+  ) {
     super(`not a photo that can be kept: ${REASON_WORDS[reason]}`);
   }
 }
@@ -193,7 +201,7 @@ export async function checkPicture(
     return reencode(await decodeHeic(bytes));
   }
   if (mime === undefined || !DECODED_BY_SHARP.has(mime)) {
-    throw new NotAPhoto("not_a_photo_type");
+    throw new NotAPhoto("not_a_photo_type", mime);
   }
   const size = await headerSize(bytes);
   if (size.width * size.height > MAX_INPUT_PIXELS) {

@@ -188,7 +188,7 @@ export class PictureIntake {
       checked = await checkPicture(bytes, { maxBytes: this.options.maxBytes });
     } catch (error) {
       console.warn(
-        `pictures: an attachment was not kept: ${error instanceof NotAPhoto ? error.reason : "the check failed"} (${bytes.length} bytes)`,
+        `pictures: an attachment was not kept: ${error instanceof NotAPhoto ? error.reason : "the check failed"}${error instanceof NotAPhoto && error.reason === "not_a_photo_type" ? `, its bytes are ${/^[a-z0-9.+/-]{1,60}$/.test(error.detected ?? "") ? error.detected : "of no type that could be told"}` : ""} (${bytes.length} bytes)`,
       );
       return undefined;
     }
