@@ -16,6 +16,14 @@ const CARD_GAP =
   /^(?:[ \t\u00a0]{1,2}|[-\u2010-\u2015]|\.|[ \u00a0][-\u2010-\u2015][ \u00a0]|\r?\n)$/;
 
 /**
+ * The separators a card could always have: a space or two, a plain dash or dot, a spaced
+ * plain dash, a line break. The others above were added later. They count only in a card
+ * that uses the one separator throughout, so that a reference joined to a card by an en
+ * dash does not pair with it, and four clock times in two ranges are not a card.
+ */
+const BASE_CARD_GAP = /^(?:[ \t\u00a0]{1,2}|-|\.| - |\r?\n)$/;
+
+/**
  * Digits that a dot or a dash, with no space, joins to more digits: the start of a date, an
  * amount, a house-number range, a measurement. The dash is the ASCII one or U+2010 to U+2015.
  */
@@ -144,6 +152,17 @@ function removeCards(text: string): string {
   }));
   const joined = (a: DigitGroup, b: DigitGroup) => CARD_GAP.test(text.slice(a.end, b.start));
 
+  // Whether the groups from one to another are written as one card is: with the long
+  // accepted separators only, or with one and the same separator throughout.
+  const writtenAsOne = (from: number, to: number) => {
+    const gaps: string[] = [];
+    for (let at = from; at < to; at += 1) {
+      const [a, b] = [groups[at], groups[at + 1]];
+      gaps.push(a && b ? text.slice(a.end, b.start) : "");
+    }
+    return gaps.every((gap) => BASE_CARD_GAP.test(gap)) || gaps.every((gap) => gap === gaps[0]);
+  };
+
   // The search for a card that starts at one group. It is a function so that the group
   // after a card can be asked the same question, with the same rules.
   const cardFrom = (index: number): { chainEnd: number; cardEnd: number } => {
@@ -168,7 +187,7 @@ function removeCards(text: string): string {
         break;
       }
       const rank = USUAL_LENGTHS.indexOf(length);
-      if (rank !== -1 && rank < bestRank && isCard(window)) {
+      if (rank !== -1 && rank < bestRank && writtenAsOne(index, last) && isCard(window)) {
         cardEnd = last;
         bestRank = rank;
       }
@@ -254,6 +273,7 @@ function removeCards(text: string): string {
     const longerCard =
       after !== undefined &&
       cardEnd + 1 <= chainEnd &&
+      writtenAsOne(cardStart, cardEnd + 1) &&
       isCard(groups.slice(cardStart, cardEnd + 2));
     const takeAfter = securityCode || (longerCard && !phoneInThrees);
     const lastRemoved = groups[takeAfter ? cardEnd + 1 : cardEnd];

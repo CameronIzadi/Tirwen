@@ -454,9 +454,12 @@ describe("removing what must not be stored", () => {
       while (!passesCheckDigit(card + more)) {
         more = more === 999 ? 100 : more + 1;
       }
-      const written = write(card, fours, from(gaps));
+      // One separator throughout, the last three digits included: one of the newer
+      // separators counts only in a card that is written with it from end to end.
+      const gap = from(gaps);
+      const written = write(card, fours, gap);
       const tail = n % 2 === 0 ? `.${100 + pick(900)} MHz` : ` ${1000000 + pick(9000000)}`;
-      const text = `Card ${written} ${more}${tail}`;
+      const text = `Card ${written}${gap}${more}${tail}`;
       if (runsOn(text, written, 4)) {
         continue;
       }
@@ -498,7 +501,10 @@ describe("removing what must not be stored", () => {
         }
       }
       const text = `Ref ${ref}${joint}${written}`;
-      const pairs = passesCheckDigit(`${ref}${card.slice(0, 12)}`);
+      // Only a separator a card could always have lets the reference pair with the card.
+      const pairs =
+        /^(?:[ \t\u00a0]{1,2}|-|\.| - |\r?\n)$/.test(joint) &&
+        passesCheckDigit(`${ref}${card.slice(0, 12)}`);
       const expected = pairs
         ? "Ref [card number removed]"
         : `Ref ${ref}${joint}[card number removed]`;
@@ -511,7 +517,7 @@ describe("removing what must not be stored", () => {
       // No run of four or more of the card's own digits is left.
       expect(cleaned.replace(`Ref ${ref}`, ""), JSON.stringify(text)).not.toMatch(/\d{4}/);
     }
-    expect(used.paired).toBeGreaterThan(150);
+    expect(used.paired).toBeGreaterThan(80);
 
     // Cards of the less usual lengths: as the second of two cards side by side, and with a
     // four-digit reference in front, joined by each separator. Whatever is kept, no run of
@@ -823,9 +829,15 @@ describe("removing what must not be stored", () => {
   });
 
   it("T6: removes the whole card when a number in front pairs with its first groups", () => {
-    for (const joint of ["\u2013", "\u00a0-\u00a0", " ", "-"]) {
+    for (const joint of [" ", "-"]) {
       expect(redactInbound(`Ref 4008${joint}4111 1111 1111 1111`), JSON.stringify(joint)).toBe(
         "Ref [card number removed]",
+      );
+    }
+    // Joined by one of the newer separators, the number in front is no part of a card.
+    for (const joint of ["\u2013", "\u00a0-\u00a0"]) {
+      expect(redactInbound(`Ref 4008${joint}4111 1111 1111 1111`), JSON.stringify(joint)).toBe(
+        `Ref 4008${joint}[card number removed]`,
       );
     }
     // Two separate cards side by side are still two.
@@ -869,7 +881,8 @@ describe("removing what must not be stored", () => {
     ]) {
       const cleaned = redactInbound(text);
       expect(cleaned, JSON.stringify(text)).toContain("[card number removed]");
-      expect(cleaned, JSON.stringify(text)).not.toMatch(/\d{4}/);
+      // The reference stays where a newer separator joins it. No card digit does.
+      expect(cleaned.replace(/^Ref \d{4}\u2013/, ""), JSON.stringify(text)).not.toMatch(/\d{4}/);
     }
     // 6149 7196 5096 555 passes for a fifteen-digit card, but its last group begins a
     // phone number written 3-3-4, and that is left whole.
@@ -888,7 +901,10 @@ describe("removing what must not be stored", () => {
     ]) {
       const cleaned = redactInbound(text);
       expect(cleaned, JSON.stringify(text)).toContain("[card number removed]");
-      expect(cleaned.replace(/ 2671$/, ""), JSON.stringify(text)).not.toMatch(/\d{4}/);
+      expect(
+        cleaned.replace(/ 2671$/, "").replace(/^Ref \d{4}\u2013/, ""),
+        JSON.stringify(text),
+      ).not.toMatch(/\d{4}/);
     }
     // A sixteen-digit card's own tail and the first group of a phone number: left whole.
     expect(redactInbound("ref 12 5571.6149.7196.5096 555 010 0199")).toBe(
@@ -903,6 +919,28 @@ describe("removing what must not be stored", () => {
     expect(redactInbound("ref 12 5571.6149.7196.5096 555 010 0199")).toBe(
       "ref 12 [card number removed] 555 010 0199",
     );
+  });
+
+  it("Y2: counts a newer separator only in a card that uses it throughout", () => {
+    expect(redactInbound("Ref 4093\u20113433 5087 8900 773 555 2671")).toBe(
+      "Ref 4093\u2011[card number removed] 555 2671",
+    );
+    expect(redactInbound("Ref 4008\u20134111 1111 1111 1111")).toBe(
+      "Ref 4008\u2013[card number removed]",
+    );
+    expect(redactInbound("Ref 4002\u20136011 5713 8442 4302 311")).toBe(
+      "Ref 4002\u2013[card number removed]",
+    );
+    // Four clock times in two ranges are no card when the dashes are not plain ones.
+    expect(redactInbound("Hours 2240\u20132350 0900\u20131700")).toBe(
+      "Hours 2240\u20132350 0900\u20131700",
+    );
+    // A card written with one newer separator throughout is still a card.
+    expect(redactInbound("4111\u20111111\u20111111\u20111111")).toBe("[card number removed]");
+    expect(redactInbound("4111\u00a0-\u00a01111\u00a0-\u00a01111\u00a0-\u00a01111")).toBe(
+      "[card number removed]",
+    );
+    expect(redactInbound("4111 \u2013 1111 \u2013 1111 \u2013 1111")).toBe("[card number removed]");
   });
 
   it("scrubs a date of birth in the forms an office would write or read back", () => {
