@@ -1,4 +1,5 @@
 import type { Handler, Hono } from "hono";
+import { Account } from "./account/service.js";
 import { Outbox } from "./actions/outbox.js";
 import type { ModelClient } from "./agent/model.js";
 import { DemoModel } from "./agent/models/demo.js";
@@ -58,6 +59,8 @@ export interface Metis {
   runner: Runner;
   outbox: Outbox;
   approvals: Approvals;
+  /** Sign-ups, sign-in links and sessions for the website. Never reachable from a run. */
+  account: Account;
   vault: Vault;
   /** Connects a business to the directory. Never reachable from a run. */
   directory: Directory;
@@ -191,7 +194,14 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
       : { readTimeoutMs: overrides.placeReadTimeoutMs }),
   });
 
-  const outbox = new Outbox({ db, adapters, booking, vault, clock });
+  const outbox = new Outbox({
+    db,
+    adapters,
+    booking,
+    vault,
+    clock,
+    contactCard: config.CONTACT_CARD === "on",
+  });
   const approvals = new Approvals({
     db,
     clock,
@@ -199,6 +209,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     baseUrl: config.PUBLIC_BASE_URL,
     ttlMinutes: config.APPROVAL_TTL_MINUTES,
   });
+  const account = new Account({ db, clock, vault, outbox, baseUrl: config.PUBLIC_BASE_URL });
   const timerSettings = timerSettingsFrom(config);
   const runner = new Runner({
     db,
@@ -232,13 +243,20 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
       return router.ingest(event);
     },
   });
-  const housekeeping = async () => ({
-    // First, so that a text a timer wrote down in this pass is seen by the sweeps below.
-    timers: await timerSweep.run(),
-    stuck: await outbox.sweepStuck(),
-    released: await outbox.sweepApproved(),
-    requeued: router ? await router.requeueStale() : 0,
-  });
+  const housekeeping = async () => {
+    const done = {
+      // First, so that a text a timer wrote down in this pass is seen by the sweeps below.
+      timers: await timerSweep.run(),
+      stuck: await outbox.sweepStuck(),
+      released: await outbox.sweepApproved(),
+      requeued: router ? await router.requeueStale() : 0,
+    };
+    // Old sign-ups, links and ended sessions are removed. Nothing waits on this.
+    await account.sweep();
+    // So is what was kept about numbers that were turned away a month ago.
+    await router?.sweepTurnedAway();
+    return done;
+  };
 
   let queue: EventQueue;
   let inlineQueue: InlineQueue | undefined;
@@ -265,7 +283,14 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     queue = inlineQueue;
   }
 
-  router = new Router({ db, queue, clock, vault });
+  router = new Router({
+    db,
+    queue,
+    clock,
+    vault,
+    messaging: adapters.messaging,
+    signUpRequired: config.SIGNUP_REQUIRED === "on",
+  });
 
   const http = createHttpApp({
     router,
@@ -280,6 +305,13 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     // server listens on localhost in development and nowhere else is this registered.
     devViewer: config.METIS_ENV === "development" ? { db } : undefined,
     linq: linq ? { webhookSecret: linq.webhookSecret, ourNumber: linq.fromNumber } : undefined,
+    account: {
+      account,
+      baseUrl: config.PUBLIC_BASE_URL,
+      // The number she texts is shown only when a real line is connected.
+      lineNumber: linq?.fromNumber,
+      clientAddressHeader: config.CLIENT_ADDRESS_HEADER,
+    },
     onDeliveryFailed: (providerRef) => outbox.markUndelivered("linq", providerRef),
     now: () => clock.now(),
     inngestHandler,
@@ -293,6 +325,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     runner,
     outbox,
     approvals,
+    account,
     vault,
     directory,
     fakeBooking,

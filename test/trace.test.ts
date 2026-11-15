@@ -536,7 +536,11 @@ describe("what a run was for", () => {
 });
 
 describe("the development pages for reading conversations", () => {
-  const devEnv = { METIS_ENV: "development", PUBLIC_BASE_URL: "https://metis.test" };
+  const devEnv = {
+    METIS_ENV: "development",
+    PUBLIC_BASE_URL: "https://metis.test",
+    SIGNUP_REQUIRED: "off",
+  };
   function devApp(script: ConstructorParameters<typeof ScriptedModel>[0], env = devEnv) {
     const clock = new ManualClock();
     const metis = createMetis(loadConfig(env as NodeJS.ProcessEnv), {
@@ -806,6 +810,8 @@ describe("an answer that was set aside", () => {
       loadConfig({
         METIS_ENV: "development",
         PUBLIC_BASE_URL: "https://metis.test",
+        // Her number has not signed up on the website: this test is about the page.
+        SIGNUP_REQUIRED: "off",
       } as NodeJS.ProcessEnv),
       {
         database,

@@ -1,5 +1,6 @@
 import { asc, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { CONTACT_CARD_LINE } from "../src/actions/outbox.js";
 import type { ModelRequest, ModelResponse } from "../src/agent/model.js";
 import { call, type Script } from "../src/agent/models/scripted.js";
 import { RETRY_TOO_SOON } from "../src/agent/runner.js";
@@ -1038,6 +1039,35 @@ describe("which model answers", () => {
       ]);
       expect(stored.runs[0]?.model).toBe(name);
     }
+  });
+
+  it("starts her first text on the talking model and shares the contact card after a run that moved", async () => {
+    const h = harness(database, {
+      settings: TWO_MODELS,
+      contactCard: true,
+      script: terraThenSol(solBooks),
+    });
+    const phone = newPhone();
+    const order: [string, number][] = [];
+    h.messaging.whileSending = async (message) => {
+      order.push([message.body, h.messaging.cardsShared.length]);
+    };
+    await h.text(phone, ASK_HALO, { chatId: "7d1c2a34-5b6e-4f80-9a1b-2c3d4e5f6a7b" });
+
+    expect(h.model.requests.map((request) => request.model)).toEqual([TERRA, TERRA, SOL, SOL, SOL]);
+    // Both models are told it is her first message: the acting model gets the same step.
+    for (const request of h.model.requests) {
+      expect(request.system).toContain("This is her first message to you.");
+    }
+    expect(h.voice.calls).toHaveLength(1);
+    // The card goes after the run's reply, once, whichever model the run ended on.
+    expect(order).toEqual([
+      ["On it. Calling Halo Nails now.", 0],
+      [CONTACT_CARD_LINE, 1],
+    ]);
+    expect(h.messaging.cardsShared).toEqual(["7d1c2a34-5b6e-4f80-9a1b-2c3d4e5f6a7b"]);
+    const stored = await runsAndSteps(h, phone);
+    expect(stored.runs.map((run) => run.model)).toEqual([SOL]);
   });
 
   it("treats a failure of the acting model as a failed try of the event, with nothing sent", async () => {

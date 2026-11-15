@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes } from "node:crypto";
 
 const IV_BYTES = 12;
 const TAG_BYTES = 16;
@@ -27,6 +27,18 @@ export class Vault {
   /** A throwaway key. Anything sealed with it is unreadable after a restart. */
   static ephemeral(): Vault {
     return new Vault(randomBytes(32));
+  }
+
+  /**
+   * A keyed hash (HMAC-SHA256, hex) of a value that has too few possible values for a
+   * plain hash to hide, such as a network address. The key is derived from the vault key
+   * for this one purpose (HKDF-SHA256), so the vault key itself is never used as a hash
+   * key, and a hash made for one purpose says nothing about another. A hash cannot be
+   * compared with one made under a different vault key.
+   */
+  keyedHash(purpose: string, value: string): string {
+    const key = Buffer.from(hkdfSync("sha256", this.key, Buffer.alloc(0), purpose, 32));
+    return createHmac("sha256", key).update(value, "utf8").digest("hex");
   }
 
   seal(plaintext: string): string {

@@ -336,6 +336,7 @@ function appOn(fetchFn: typeof fetch, settings: Record<string, string> = {}): Me
   const config = loadConfig({
     METIS_ENV: "test",
     PUBLIC_BASE_URL: "https://metis.test",
+    SIGNUP_REQUIRED: "off",
     OPENAI_API_KEY: DUMMY_KEY,
     ...settings,
   } as NodeJS.ProcessEnv);
@@ -658,6 +659,7 @@ describe("errors from the transport and the parser", () => {
     const config = loadConfig({
       METIS_ENV: "test",
       PUBLIC_BASE_URL: "https://metis.test",
+      SIGNUP_REQUIRED: "off",
     } as NodeJS.ProcessEnv);
     // Set past loadConfig, which may refuse such a key at start. The client must hold alone.
     const metis = createMetis(
@@ -869,6 +871,7 @@ describe("the token counts of a completed response", () => {
     const config = loadConfig({
       METIS_ENV: "test",
       PUBLIC_BASE_URL: "https://metis.test",
+      SIGNUP_REQUIRED: "off",
       OPENAI_API_KEY: KEY_PART,
     } as NodeJS.ProcessEnv);
     const metis = createMetis(config, {

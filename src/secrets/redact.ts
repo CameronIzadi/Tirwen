@@ -1,7 +1,14 @@
 // Things that must not be stored or shown to the model even when someone types them into
 // a conversation. This is the one place where an incoming text is changed before it is kept.
 
+// A link that approves. Whoever holds one can use it, so one that she pastes or forwards
+// into the chat is not kept.
 const APPROVAL_LINK = /\/a\/[A-Za-z0-9_-]{20,}/g;
+// A link that signs in. Its path is one no shop uses, so nothing else is taken for it:
+// /sign-in-link/ and then exactly the 43 address-safe characters of a token, which is
+// 32 bytes in base64url, with no such character after them. An address with /s/ in it,
+// of any length, is a shop's and comes through whole.
+const SIGNIN_LINK = /\/sign-in-link\/[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g;
 const CARD_REMOVED = "[card number removed]";
 
 /**
@@ -297,7 +304,11 @@ function removeCards(text: string): string {
  * so they are not caught here.
  */
 export function redactInbound(text: string): string {
-  return removeCards(text.replace(APPROVAL_LINK, "/a/[link removed]"));
+  return removeCards(
+    text
+      .replace(APPROVAL_LINK, "/a/[link removed]")
+      .replace(SIGNIN_LINK, "/sign-in-link/[link removed]"),
+  );
 }
 
 const MONTHS = [

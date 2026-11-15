@@ -8,6 +8,10 @@
  * so a delivery signed by Linq's own servers has not been checked. Not run: a production
  * webhook subscription, message.failed, a refused send, a picture, and a retry by Linq.
  *
+ * NEVER RUN: shareContactCard, written on 2026-11-15 from Linq's contact-card guide and the
+ * reference page of the share call. No card was set up and no share was sent. The page
+ * documents no answer for a share that worked, so any 2xx is taken as one.
+ *
  * The request, response and webhook shapes follow Linq's published Partner API v3
  * documentation and OpenAPI file, read on 2026-11-14 and compared again on 2026-11-15.
  */
@@ -255,7 +259,93 @@ export class LinqMessaging implements MessagingAdapter {
       }`,
     );
   }
+
+  /**
+   * NEVER RUN against Linq. Shares the line's contact card into one chat:
+   * POST /v3/chats/{chatId}/share_contact_card, with no body. Linq's guide: "A contact
+   * card exists for the chat's from number", "The chat is an iMessage conversation" and
+   * "There is at least one prior outbound message in the chat". The caller sees to the
+   * last two. One request and never a second, with the same rule for errors as send: fixed
+   * wording, the status and Linq's code only.
+   */
+  async shareContactCard(chatId: string): Promise<void> {
+    // The id goes into the path, so nothing but a UUID is ever put there.
+    if (!UUID.test(chatId)) {
+      throw new DefiniteFailure("not sent to Linq: the chat id is not a UUID");
+    }
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tooLong = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        abort.abort();
+        reject(new Error("timed out"));
+      }, this.timeoutMs);
+    });
+    let status: number;
+    let text: string;
+    try {
+      [status, text] = await Promise.race([
+        this.fetch(`${this.url}/${chatId.toLowerCase()}/share_contact_card`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${this.options.apiKey}` },
+          redirect: "error",
+          signal: abort.signal,
+        }).then(async (response) => [response.status, await response.text()] as const),
+        tooLong,
+      ]);
+    } catch {
+      throw new Error(
+        abort.signal.aborted
+          ? "Linq did not answer in time, so it is not known whether the contact card was shared"
+          : "the request to Linq failed on the way, so it is not known whether the contact card was shared",
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+    let body: unknown;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      body = undefined;
+    }
+    if (status >= 200 && status < 300) {
+      if (isRecord(body) && (body.success === false || (body.error ?? null) !== null)) {
+        throw new Error(
+          `Linq answered HTTP ${status} with an error, so it is not known whether the contact card was shared`,
+        );
+      }
+      return;
+    }
+    const refusal = Refusal.safeParse(body);
+    if (
+      refusal.success &&
+      refusal.data.error.status === status &&
+      CARD_REFUSALS[status]?.includes(refusal.data.error.code)
+    ) {
+      throw new DefiniteFailure(
+        `Linq refused to share the contact card: HTTP ${status}, Linq code ${refusal.data.error.code}`,
+      );
+    }
+    const code = isRecord(body) && isRecord(body.error) ? body.error.code : undefined;
+    throw new Error(
+      `HTTP ${status} is not a clear refusal by Linq, so it is not known whether the contact card was shared${
+        Number.isSafeInteger(code) ? ` (Linq code ${code})` : ""
+      }`,
+    );
+  }
 }
+
+/**
+ * The answers that prove Linq turned a share of the contact card down, from the reference
+ * page of POST /v3/chats/{chatId}/share_contact_card, read on 2026-11-15. A 404 with 2012
+ * is "Contact card not found": no active card is set up for the line. 5xx stays "unknown".
+ */
+const CARD_REFUSALS: Readonly<Record<number, readonly number[]>> = {
+  401: [2004],
+  403: [2005],
+  404: [2001, 2012],
+  429: [1007], // "at most 1 share per chat every 5 minutes"
+};
 
 // The id is stored as the action's reference and the message's external id. Only a UUID
 // is taken, so that nothing an answer echoes (a link, her text) can be stored through it.
@@ -380,6 +470,8 @@ const ReceivedData = z.object({
   parts: z.array(z.looseObject({ type: z.string() })),
   service: z.enum(["iMessage", "SMS", "RCS"]),
   chat: z.object({
+    // Used only for sharing the contact card. Never required: a text without it is still hers.
+    id: z.unknown().optional(),
     is_group: z.boolean().nullish(),
     owner_handle: Handle.nullish(),
   }),
@@ -578,6 +670,11 @@ function read(raw: unknown, options: { ourNumber: string; now: Date }): LinqEven
     from,
     body,
     ...(media.length > 0 ? { media } : {}),
+    // Linq documents a chat's id as a UUID. Anything else is left out, and the card is
+    // then not shared.
+    ...(typeof data.chat.id === "string" && UUID.test(data.chat.id)
+      ? { chatId: data.chat.id.toLowerCase() }
+      : {}),
   });
   if (!event.success) {
     // Checked here so the router never drops, in silence, an event this file built.

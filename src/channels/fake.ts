@@ -36,6 +36,24 @@ export class FakeMessaging implements MessagingAdapter {
     return { providerRef };
   }
 
+  /** How a share of the contact card ends. Separate from `mode`, so a test can fail one alone. */
+  cardMode: FakeMode = "ok";
+  /** The chats the contact card was shared into, oldest first. */
+  readonly cardsShared: string[] = [];
+  /** Every try at sharing the card, including ones that then timed out or were refused. */
+  cardAttempts = 0;
+
+  async shareContactCard(chatId: string): Promise<void> {
+    this.cardAttempts += 1;
+    if (this.cardMode === "refuse") {
+      throw new DefiniteFailure("the provider refused to share the contact card");
+    }
+    if (this.cardMode === "unknown") {
+      throw new Error("the request timed out");
+    }
+    this.cardsShared.push(chatId);
+  }
+
   /** The text of everything sent so far, oldest first. Pass a number to see one person's texts. */
   bodies(to?: string): string[] {
     return this.sent

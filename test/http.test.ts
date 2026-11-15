@@ -13,13 +13,15 @@ afterAll(async () => {
   await database.close();
 });
 
-const devConfig = () => loadConfig({ METIS_ENV: "development" } as NodeJS.ProcessEnv);
+const devConfig = () =>
+  loadConfig({ METIS_ENV: "development", SIGNUP_REQUIRED: "off" } as NodeJS.ProcessEnv);
 const productionConfig = () =>
   loadConfig({
     METIS_ENV: "production",
     DATABASE_URL: "postgres://unused",
     METIS_VAULT_KEY: Buffer.alloc(32, 7).toString("base64"),
     OPENAI_API_KEY: "unused",
+    PUBLIC_BASE_URL: "https://metis.test",
   } as NodeJS.ProcessEnv);
 
 describe("web server", () => {

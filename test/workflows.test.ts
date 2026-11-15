@@ -12,6 +12,7 @@ const production = {
   DATABASE_URL: "postgres://unused",
   METIS_VAULT_KEY: Buffer.alloc(32, 7).toString("base64"),
   OPENAI_API_KEY: "unused",
+  PUBLIC_BASE_URL: "https://metis.test",
 };
 const keys = { INNGEST_EVENT_KEY: "event-key-for-tests", INNGEST_SIGNING_KEY: "signkey-test-00ff" };
 

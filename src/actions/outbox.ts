@@ -1,5 +1,6 @@
 import { and, eq, gt, gte, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import {
+  allowContactCard,
   allowMessageToCustomer,
   allowReleaseForMove,
   bookingStands,
@@ -36,6 +37,7 @@ import {
   offers,
   runs,
   sensitiveDetails,
+  type Trust,
 } from "../db/schema.js";
 import { customerScope, type Scope, systemRun } from "../db/scope.js";
 import { applyEntryReadBack } from "../her-bookings/entries.js";
@@ -55,7 +57,14 @@ import {
 import { markPlacesShown, pickCoversCall, placesStillStand } from "../places/store.js";
 import { safeErrorText } from "../secrets/redact.js";
 import { insertSecrets, type Vault } from "../secrets/vault.js";
-import { BookingPayload, CallPayload, CancelPayload, MessagePayload } from "./payloads.js";
+import {
+  BookingPayload,
+  CallPayload,
+  CancelPayload,
+  ContactCardPayload,
+  MessagePayload,
+  SignInPayload,
+} from "./payloads.js";
 
 export type ActionRow = typeof actions.$inferSelect;
 
@@ -88,7 +97,16 @@ export interface OutboxDeps {
   booking: BookingDesk;
   vault: Vault;
   clock: Clock;
+  /**
+   * True once a contact card has been set up for the line with the texting provider. Left
+   * out or false, no card is ever shared.
+   */
+  contactCard?: boolean | undefined;
 }
+
+/** The one line sent after the contact card has been shared. Fixed, written by code. */
+export const CONTACT_CARD_LINE =
+  "I sent you my contact card too. Save it and you can text me here anytime.";
 
 /**
  * What a send hands back: the provider's reference, and what to save in the same step as
@@ -404,6 +422,66 @@ export class Outbox {
   }
 
   /**
+   * Shares the line's contact card into her chat, once for a customer, and then sends the
+   * one fixed line. Called when a run started by her own text has ended, so the reply to
+   * that text has had its turn first. Nothing happens unless all of these hold: a card is
+   * set up for the line, policy grants it for this kind of run, the thread is iMessage,
+   * the provider's id for the chat is known, a text of ours is recorded as sent in that
+   * thread (the provider shares a card only into a chat the line has written in), and no
+   * share was ever recorded for her. When one of them fails nothing is written down, so
+   * a later text of hers can still bring the card.
+   *
+   * The share is an action like any other: recorded once with a key before it is sent,
+   * and never tried again when its outcome is unknown. The line is written down only in
+   * the step that marks the share as sent, so a share that failed sends no line.
+   */
+  async shareContactCard(
+    scope: Scope,
+    input: { trust: Trust; conversationId: string; runId?: string | undefined },
+  ): Promise<DispatchResult> {
+    const grant = allowContactCard(input.trust);
+    if (!this.deps.contactCard || !grant) {
+      return { status: "skipped" };
+    }
+    const key = idempotencyKey("contact-card", scope.customerId);
+    const recorded = await scope.run(async (tx) => {
+      await lockCustomer(tx, scope.customerId);
+      if (await this.findByKey(tx, key)) {
+        return undefined;
+      }
+      const [thread] = await tx
+        .select({ channel: conversations.channel, chatId: conversations.providerChatId })
+        .from(conversations)
+        .where(eq(conversations.id, input.conversationId))
+        .limit(1);
+      if (thread?.channel !== "imessage" || !thread.chatId) {
+        return undefined;
+      }
+      const [written] = await tx
+        .select({ id: messages.id })
+        .from(messages)
+        .where(
+          and(eq(messages.conversationId, input.conversationId), eq(messages.direction, "out")),
+        )
+        .limit(1);
+      if (!written) {
+        return undefined;
+      }
+      const { action, created } = await this.record(tx, {
+        customerId: scope.customerId,
+        runId: input.runId,
+        kind: "contact.share",
+        idempotencyKey: key,
+        payload: { conversationId: input.conversationId, chatId: thread.chatId },
+        status: "approved",
+        grant,
+      });
+      return created ? action : undefined;
+    });
+    return recorded ? this.dispatch(scope, recorded.id) : { status: "skipped" };
+  }
+
+  /**
    * Finds actions left in "sending" by a crash and marks them unknown. They are not sent
    * again. Each customer is told. Runs across customers, so the search uses the system scope.
    */
@@ -598,7 +676,90 @@ export class Outbox {
         return this.makeBooking(scope, action);
       case "booking.cancel":
         return this.cancelBooking(scope, action);
+      case "signin.link":
+        return this.sendSignInLink(scope, action);
+      case "contact.share":
+        return this.sendContactCard(scope, action);
     }
+  }
+
+  /**
+   * Shares the contact card into the chat the action was recorded with. In the step that
+   * marks it as sent, the one fixed line is written down, and it is sent straight after.
+   */
+  private async sendContactCard(scope: Scope, action: ActionRow): Promise<Sent> {
+    const payload = await beforeSending(async () => ContactCardPayload.parse(action.payload));
+    await atProvider([], () => this.deps.adapters.messaging.shareContactCard(payload.chatId));
+    return {
+      // The provider gives a share no id of its own.
+      providerRef: `contact-card:${payload.chatId}`,
+      finalize: async (tx) => {
+        const { action: line } = await this.record(tx, {
+          customerId: scope.customerId,
+          runId: action.runId ?? undefined,
+          kind: "message.send",
+          idempotencyKey: idempotencyKey("contact-card-line", action.id),
+          payload: { conversationId: payload.conversationId, body: CONTACT_CARD_LINE },
+          status: "approved",
+          grant: allowMessageToCustomer("the fixed line after her contact card was shared"),
+        });
+        return line;
+      },
+    };
+  }
+
+  /**
+   * Sends the text that carries a sign-in link. The stored body keeps its placeholder and
+   * the link goes in here, at send time, as an approval link does. The text is kept in
+   * her thread with the placeholder, so the thread shows that a link was sent and never
+   * what it was.
+   */
+  private async sendSignInLink(scope: Scope, action: ActionRow): Promise<Sent> {
+    const payload = await beforeSending(async () => SignInPayload.parse(action.payload));
+    const outgoing = await beforeSending(async () => {
+      // A link lasts ten minutes from when it was asked for. A text that is this late,
+      // sent by housekeeping after a crash say, would hand her a link that is dead or
+      // nearly so. She asks again instead.
+      if (this.deps.clock.now() > new Date(payload.sendBy)) {
+        throw new DefiniteFailure("the sign-in link was too old to send");
+      }
+      const target = await scope.run(async (tx) => {
+        const [conversation] = await tx
+          .select({ channel: conversations.channel })
+          .from(conversations)
+          .where(eq(conversations.id, payload.conversationId))
+          .limit(1);
+        return { to: await customerPhone(tx), channel: conversation?.channel };
+      });
+      if (!target.to || !target.channel) {
+        throw new DefiniteFailure("the customer has no verified phone number or thread");
+      }
+      const body = insertSecrets(payload.body, payload.sealed, this.deps.vault);
+      const secrets = Object.values(payload.sealed).flatMap((sealed) => {
+        const value = this.deps.vault.open(sealed);
+        // A provider's error may repeat the token without the rest of the link.
+        return [value, value.slice(value.lastIndexOf("/") + 1)];
+      });
+      return { message: { to: target.to, channel: target.channel, body }, secrets };
+    });
+    const { providerRef } = await atProvider(outgoing.secrets, () =>
+      this.deps.adapters.messaging.send(outgoing.message, action.idempotencyKey),
+    );
+    return {
+      providerRef,
+      finalize: async (tx) => {
+        await tx.insert(messages).values({
+          customerId: scope.customerId,
+          conversationId: payload.conversationId,
+          direction: "out",
+          senderKind: "metis",
+          body: payload.body,
+          externalId: `${this.deps.adapters.messaging.name}:${providerRef}`,
+          createdAt: this.deps.clock.now(),
+        });
+        return undefined;
+      },
+    };
   }
 
   private async sendMessage(scope: Scope, action: ActionRow): Promise<Sent> {
@@ -1180,7 +1341,13 @@ export class Outbox {
     outcome: "failed" | "unknown",
     refused = false,
   ): Promise<ActionRow | undefined> {
-    if (action.kind === "message.send") {
+    // A failed sign-in text raises no text either. The page she asked on has already said
+    // that a link is sent only if it can be, and a second text would say whose number it is.
+    if (action.kind === "message.send" || action.kind === "signin.link") {
+      return undefined;
+    }
+    // A card that could not be shared is nothing she asked for, so it raises no text.
+    if (action.kind === "contact.share") {
       return undefined;
     }
     let body: string;

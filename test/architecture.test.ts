@@ -37,6 +37,7 @@ describe("boundaries in the code", () => {
     // Any mention counts, an import included, so a new use cannot slip past this list.
     const users = files.filter((file) => file.text.includes("systemRun")).map((file) => file.name);
     expect(users.sort()).toEqual([
+      "src/account/service.ts", // the website: a sign-in link or a session is found by its hash before any customer is known, and its tables have no grant for the run role
       "src/actions/outbox.ts", // the sweeps, which look across customers for stuck work
       "src/agent/runner.ts", // claiming an event, before its customer's scope is opened
       "src/approvals/service.ts", // finding an approval by its token
@@ -81,10 +82,37 @@ describe("boundaries in the code", () => {
     // This test reads SQL text, which can be spelled in ways it misses. The rights that are
     // actually in force are asked of a migrated database in test/direct-db.test.ts.
     const shared = ["connected_businesses"];
+    // The tables behind the website that no run may touch at all. signups is nobody's yet
+    // (a name waiting for a first text), so it has no customer_id and no policy to write.
+    // Its rule is stricter than the shared table's: row security on, no policy, and no
+    // grant of any kind. The two that do hold a customer id are held to the rule of every
+    // customer table further down, and to "no grant" here as well.
+    // turned_away is the same kind of table: a number that texted without signing up is
+    // nobody's, and only the router, as the owner role, keeps count of it.
+    //
+    // A table with a customer's data must never be put on `closed`: that list takes a
+    // table out of the rule that it has a customer id and a policy. Whatever is on it is
+    // held to "no grant" as well, because that list is made from this one, so a table
+    // cannot be closed here and still be handed to the run role.
+    const closed = ["signups", "turned_away"];
+    const noGrant = [...closed, "signin_links", "web_sessions"];
     const created = [...migrations.matchAll(/CREATE TABLE "(\w+)" \(([\s\S]*?)\n\);/g)];
     expect(created.length).toBeGreaterThan(10);
     expect(created.map(([, table]) => table)).toEqual(expect.arrayContaining(shared));
+    expect(created.map(([, table]) => table)).toEqual(expect.arrayContaining(noGrant));
+    for (const table of noGrant) {
+      // Any GRANT that names the table, in any migration, to anyone.
+      expect(migrations, table).not.toMatch(new RegExp(`GRANT[^;]* ON "?${table}"?(?!\\w)`));
+    }
     for (const [, table, body] of created) {
+      if (table !== undefined && closed.includes(table)) {
+        expect(body, table).not.toContain('"customer_id"');
+        expect(migrations, table).toContain(`ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY;`);
+        expect(migrations, table).not.toMatch(
+          new RegExp(`CREATE POLICY [a-z_]+ ON ${table}(?!\\w)`),
+        );
+        continue;
+      }
       if (table !== undefined && shared.includes(table)) {
         expect(body, table).not.toContain('"customer_id"');
         expect(migrations, table).toContain(`ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY;`);
