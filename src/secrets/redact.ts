@@ -275,7 +275,6 @@ function removeCards(text: string): string {
     const longerCard =
       after !== undefined &&
       cardEnd + 1 <= chainEnd &&
-      writtenAsOne(cardStart, cardEnd + 1) &&
       isCard(groups.slice(cardStart, cardEnd + 2));
     const takeAfter = securityCode || (longerCard && !phoneInThrees);
     const lastRemoved = groups[takeAfter ? cardEnd + 1 : cardEnd];

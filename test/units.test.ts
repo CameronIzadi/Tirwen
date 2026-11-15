@@ -454,12 +454,9 @@ describe("removing what must not be stored", () => {
       while (!passesCheckDigit(card + more)) {
         more = more === 999 ? 100 : more + 1;
       }
-      // One separator throughout, the last three digits included: one of the newer
-      // separators counts only in a card that is written with it from end to end.
-      const gap = from(gaps);
-      const written = write(card, fours, gap);
+      const written = write(card, fours, from(gaps));
       const tail = n % 2 === 0 ? `.${100 + pick(900)} MHz` : ` ${1000000 + pick(9000000)}`;
-      const text = `Card ${written}${gap}${more}${tail}`;
+      const text = `Card ${written} ${more}${tail}`;
       if (runsOn(text, written, 4)) {
         continue;
       }
