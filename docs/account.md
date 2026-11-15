@@ -6,6 +6,8 @@ Decided by the user on 2026-11-15:
 
 - The setting that stops her conversations being used to improve Metis lives on a website she signs in to, not in the chat.
 - She signs in with her phone number and a one-time link that Metis texts her. There is no password.
+- She signs up on the website and gives her name there, before her first text. She can tell Metis later to call her something else.
+- Her first text is answered with a welcome, and Metis sends its contact card for her to save, as OpenAI's Dots does. The picture for the card comes later.
 
 Everything else here is the lead's design and is listed again at the end as choices the user has not reviewed.
 
@@ -15,7 +17,9 @@ The same server that takes the webhooks serves them. There is no separate site a
 
 | Path | What it is |
 | --- | --- |
-| `GET /` | The start page: one line on what Metis is, a button that opens her messages app with a text to Metis ready to send, the number written out beside it, and a link to sign in. |
+| `GET /` | The start page: one line on what Metis is, a button to sign up, and a link to sign in. |
+| `GET /signup` | A form with one field, the name she wants Metis to call her. |
+| `POST /signup` | Takes the name and answers with the page that starts the conversation: a button that opens her messages app with a text to Metis ready to send, and the number and the text written out beside it for a phone that will not open the button. |
 | `GET /signin` | A form with one field, her phone number. |
 | `POST /signin` | Takes the number. Always answers with the same page. |
 | `GET /s/:token` | The page a texted link opens. It shows one button, "Sign in". Opening it changes nothing. |
@@ -39,6 +43,24 @@ The same server that takes the webhooks serves them. There is no separate site a
 11. **Every page sends:** `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and, on any page behind a link or a session, `Cache-Control: no-store`. Every value written into a page is escaped.
 12. **Errors here follow the house rule:** fixed words, no token, no phone number, no provider's words.
 
+## Signing up, and her first text
+
+13. **Signing up asks for her name and nothing else.** No phone number is typed into a form: her number is the one her first text comes from. So the form cannot be used to put a name on someone else's number, or to make Metis text anyone.
+14. **A sign-up is a name and a short code, kept for a day.** The code is random, written in letters and digits that cannot be mistaken for one another, in one fixed shape (two groups of four). Only its hash is stored. The text the button prepares is fixed wording that ends with the code.
+15. **Her first text that holds a live code gives her the name.** Code looks in an incoming text for that one fixed shape and nothing looser, looks the code up by its hash, and if it is live and unused, puts the name on her card and marks the code used. A name already on her card is not replaced this way. A text with no code, a wrong one or a stale one is an ordinary text: she is still a customer, and Metis does not yet know what to call her. The name is cleaned and cut to a set length when it is taken, and it is data wherever it is shown: to the model, to a business, on a page.
+16. **A code never signs a browser in.** The browser that filled in the form gets nothing when the text arrives. If it did, someone could fill in the form, talk another person into sending the code, and be handed that person's account. Signing in is always the texted link.
+17. **She can change what Metis calls her by telling it,** through the tool that already writes her card. The website does not need to be visited again for that.
+18. **Sign-ups are limited** for one address on the network and in all, counted in the database, and old ones are swept away. Over the limit the form answers with one fixed page.
+19. **The welcome.** On a customer's first text, the model is told that it is her first and, if a sign-up gave one, her name. It answers what she said and says in a line who it is. Then code shares the line's contact card into the chat and sends one fixed line after it. The card goes out once for a customer, only over iMessage, only when a card has been set up for the line, and only after the reply has been sent, because the provider lets a card be shared only into a chat the line has already written in. It is an outgoing action like any other: recorded once before it is sent, and never retried when the outcome is unknown (rule 4 of `AGENTS.md`). If the card cannot be shared, the fixed line is not sent.
+
+The fixed line after the card:
+
+> I sent you my contact card too. Save it and you can text me here anytime.
+
+The text the sign-up button prepares, with the code put in by code:
+
+> Hi Metis! My sign-up code is {{code}}
+
 ## The text
 
 One fixed wording, with the link put in by code:
@@ -51,7 +73,8 @@ The pages use the colours of the product brief: off-white `#faf9f5`, ink `#14141
 
 ## What is not in this version
 
-- A way to start from the website without texting first. She still becomes a customer by sending the first text.
+- An account before her first text. Signing up only prepares her name: she becomes a customer when she sends the first text, and until then nothing of hers can be signed in to.
+- The picture on the contact card. The card is set up for the line once, outside this code, when the picture exists.
 - Her bookings, her preferences, or deleting her data from the page.
 - A sign-in for the owner of Metis to read conversations in production.
 - A privacy policy and terms. The start page links to neither until they are written.
@@ -71,3 +94,9 @@ The link is built from `PUBLIC_BASE_URL`. While that is `http://localhost:3000`,
 - Signing in does not end her other sessions.
 - The wording of the text and of the sentence beside the switch.
 - She cannot ask for the link in the chat.
+- Signing up asks for a name and no phone number, and her name reaches her account through a code in her first text.
+- The browser that signed up is not signed in when her text arrives.
+- A sign-up lasts a day.
+- Someone who texts without signing up is still a customer, with no name until she gives one.
+- The model writes the welcome, and code writes only the line after the contact card.
+- The wording of the prepared text and of the line after the card.
