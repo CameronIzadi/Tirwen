@@ -18,6 +18,7 @@ import {
   CANCEL,
   CANCELLED_LUNA,
   cancelFirst,
+  cancelId,
   knownAppointments,
   LIST,
   LUNA_LINE,
@@ -287,6 +288,70 @@ describe("moving a booking", () => {
     await h.metis.housekeeping();
     expect(calendar.cancelAttempts).toBe(1);
     expect(textsSince(h, phone, before)).toEqual([MOVED]);
+  });
+
+  it("does not release the old time once she has cancelled the new one, and tells her the old one still stands", async () => {
+    const LATER = "cancel the later haircut";
+    let newId: string | undefined;
+    const { h, phone, scope, calendar, bookedRef } = await shownTimesToMoveTo(db(), {
+      [LATER]: cancelId(() => newId),
+    });
+    // The process dies after the new booking is recorded and before the release is sent.
+    const real = h.metis.outbox.dispatch.bind(h.metis.outbox);
+    const crash = vi.spyOn(h.metis.outbox, "dispatch").mockImplementation(async (within, id) => {
+      const [row] = await within.run((tx) =>
+        tx.select({ payload: actions.payload }).from(actions).where(eq(actions.id, id)),
+      );
+      return row?.payload.forMove ? { status: "skipped" as const } : real(within, id);
+    });
+    await h.text(phone, "5");
+    // Before housekeeping gets to the release, she cancels the new time with her tap.
+    newId = (await appointmentsOf(scope)).find((row) => row.staffName === "Priya")?.id;
+    await h.text(phone, LATER);
+    expect((await tap(h, h.lastApprovalToken())).status).toBe(200);
+    crash.mockRestore();
+    expect(await bookedTimes(scope)).toEqual(["Dana: booked", "Priya: cancelled"]);
+
+    const before = h.messaging.bodies(phone).length;
+    h.clock.advanceMinutes(3);
+    await h.metis.housekeeping();
+    // Releasing the old time now would leave her with neither.
+    expect(await bookedTimes(scope)).toEqual(["Dana: booked", "Priya: cancelled"]);
+    expect(calendar.cancellations).toHaveLength(1);
+    expect(calendar.cancellations.map((row) => row.providerRef)).not.toContain(bookedRef);
+    expect((await releasesOf(scope)).map((row) => row.status)).toEqual(["failed", "sent"]);
+    expect(textsSince(h, phone, before)).toEqual([
+      `I could not cancel your Haircut at Luna Salon on ${LUNA_WHEN}. It is still booked as far as I know. To cancel it, contact Luna Salon.`,
+    ]);
+  });
+
+  it("does not say her present booking stands when it was cancelled before a move she approved was sent", async () => {
+    const { h, phone, scope, calendar, appointment } = await startBooked(db(), {
+      ...MOVE_TURNS,
+      [CANCEL]: cancelFirst,
+    });
+    // With a fee on the old booking, the move and the cancellation both wait for her tap.
+    await setFee(h, appointment.id, 2500);
+    await h.text(phone, MOVE);
+    await h.text(phone, "5");
+    const moveToken = h.lastApprovalToken();
+    await h.text(phone, CANCEL);
+    const cancelToken = h.lastApprovalToken();
+    // She taps for the move, and its send is held up while her cancellation goes through.
+    const move = await h.metis.approvals.redeem(moveToken);
+    if (!move.ok) {
+      throw new Error("the move's tap was not taken");
+    }
+    expect((await tap(h, cancelToken)).status).toBe(200);
+    expect(await bookedTimes(scope)).toEqual(["Dana: cancelled"]);
+
+    const before = h.messaging.bodies(phone).length;
+    await h.metis.outbox.dispatch(scope, move.actionId);
+    expect(calendar.bookings).toHaveLength(1);
+    expect(await bookedTimes(scope)).toEqual(["Dana: cancelled"]);
+    expect(textsSince(h, phone, before)).toEqual([
+      "I could not book Haircut at Luna Salon for Sat, Nov 14 at 2:30 PM. Nothing was booked.",
+    ]);
   });
 });
 

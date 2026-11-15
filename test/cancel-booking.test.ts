@@ -371,6 +371,32 @@ describe("how a cancellation can end", () => {
     expect(h.messaging.bodies(phone).filter((body) => body === UNCONFIRMED)).toHaveLength(1);
   });
 
+  it("ends as cancelled when the cancellation goes through after housekeeping had called it unknown", async () => {
+    const { h, phone, scope, calendar } = await startBooked(db(), {
+      [VAGUE]: cancelFirst,
+      [LIST]: sendList,
+    });
+    await h.text(phone, VAGUE);
+    expect((await h.metis.approvals.redeem(h.lastApprovalToken())).ok).toBe(true);
+    const [waiting] = await cancelsOf(scope);
+    // The business is slow to answer. Housekeeping gives up on the send in the meantime,
+    // and then the answer comes: cancelled.
+    calendar.whileCancelling = async () => {
+      calendar.whileCancelling = undefined;
+      h.clock.advanceMinutes(11);
+      expect(await h.metis.outbox.sweepStuck()).toBe(1);
+      expect(await statusOf(scope)).toEqual(["cancel_unknown"]);
+    };
+    await h.metis.outbox.dispatch(scope, waiting?.id ?? "");
+
+    expect(calendar.cancellations).toHaveLength(1);
+    expect((await cancelsOf(scope)).map((row) => row.status)).toEqual(["sent"]);
+    expect(await statusOf(scope)).toEqual(["cancelled"]);
+    await h.text(phone, LIST);
+    expect(h.messaging.bodies(phone)).toContain(CANCELLED_LUNA);
+    expect(h.messaging.bodies(phone).at(-1)).toBe(NOTHING_COMING_UP);
+  });
+
   it("leaves the booking booked when the business's calendar turns the cancellation down, and tells her", async () => {
     const { h, phone, scope, calendar } = await startBooked(db(), {
       [CANCEL]: cancelFirst,

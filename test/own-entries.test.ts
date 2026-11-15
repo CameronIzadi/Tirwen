@@ -8,7 +8,7 @@ import { call } from "../src/agent/models/scripted.js";
 import { actions, messages, type OwnEntryStatus, ownEntries } from "../src/db/schema.js";
 import type { Scope } from "../src/db/scope.js";
 import { applyEntryReadBack } from "../src/her-bookings/entries.js";
-import { loadHerList } from "../src/her-bookings/list.js";
+import { herListText, loadHerList } from "../src/her-bookings/list.js";
 import { type Harness, refusal, startedBy, type Turn, whatTheModelKnows } from "./helpers.js";
 import {
   accepted,
@@ -19,6 +19,7 @@ import {
   contextAfter,
   endCall,
   entriesOf,
+  knownEntries,
   lastOutputs,
   once,
   onFirstEntry,
@@ -175,6 +176,28 @@ describe("an entry counts only once it has been read back to her", () => {
       status: "on_her_list",
       entry_id: stored[0]?.id,
     });
+  });
+
+  it("does not call an entry on her list when the event that added it is run again after she removed it", async () => {
+    // A scripted model goes by her latest text, which on the re-run is the removal. So the
+    // turn for it does the first event's work again once nothing is left to remove.
+    const { h, phone, scope } = await start(db(), {
+      [TELL]: addConcert(),
+      [DROP]: (request, outputs) =>
+        (knownEntries(request).length > 0 ? remove : addConcert())(request, outputs),
+    });
+    const eventId = accepted(await h.text(phone, TELL));
+    await h.text(phone, DROP);
+    await runAgain(h, eventId);
+    expect(lastOutputs(h)).toEqual([
+      {
+        ok: true,
+        status: "read_back_earlier",
+        note: "It was read back to her earlier and has since been changed or removed. Look at her list before saying anything about it.",
+      },
+    ]);
+    expect((await entriesOf(scope)).map((entry) => entry.status)).toEqual(["removed"]);
+    expect(h.messaging.bodies(phone)).toEqual([READ_BACK, REMOVED]);
   });
 
   it("is refused when the run has no texts left, and nothing is stored", async () => {
@@ -447,11 +470,15 @@ describe("stored words are cleaned, and a time must make sense", () => {
     expect(await entriesOf(scope)).toEqual([]);
   });
 
-  it("holds at most a hundred entries of hers ahead", async () => {
-    const { h, phone, scope } = await start(db(), { [TELL]: addConcert() });
+  it("holds at most fifty entries of hers ahead, so her list shows or counts every one she was allowed to add", async () => {
+    const ALSO = "And a dinner the night after";
+    const { h, phone, scope } = await start(db(), {
+      [TELL]: addConcert(),
+      [ALSO]: addConcert({ title: "Dinner", starts_at: SATURDAY_AT }),
+    });
     await scope.run((tx) =>
       tx.insert(ownEntries).values(
-        Array.from({ length: 100 }, (_, n) => ({
+        Array.from({ length: 49 }, (_, n) => ({
           customerId: scope.customerId,
           title: `Thing ${n}`,
           startsAt: new Date(h.clock.now().getTime() + (n + 1) * 3_600_000),
@@ -462,11 +489,21 @@ describe("stored words are cleaned, and a time must make sense", () => {
         })),
       ),
     );
+    // The fiftieth is taken, and the one that would be number 51 is refused.
     await h.text(phone, TELL);
+    expect(lastOutputs(h)[0]).toMatchObject({ ok: true, status: "on_her_list" });
+    await h.text(phone, ALSO);
     expect(lastOutputs(h)).toEqual([
       { ok: false, error: "her list already holds as many entries of her own as it can" },
     ]);
-    expect(await entriesOf(scope)).toHaveLength(100);
+    expect(await entriesOf(scope)).toHaveLength(50);
+
+    // Her list holds all fifty: twenty lines, and the rest counted.
+    const list = await listOf(h, scope);
+    expect(list.timed).toHaveLength(50);
+    const lines = herListText(list, h.clock.now()).split("\n");
+    expect(lines.filter((line) => line.startsWith("- "))).toHaveLength(20);
+    expect(lines.at(-1)).toBe("And 30 more.");
   });
 });
 
@@ -542,6 +579,71 @@ describe("an entry linked to a phone call", () => {
     expect((known.from_others as Record<string, unknown>).phone_bookings_reported).toEqual([]);
     // Only the call she asked for was ever placed.
     expect(h.voice.attempts).toBe(1);
+  });
+
+  const UPTOWN_AT = "Gel manicure at Uptown branch, Thu, Nov 19 at 5:30 PM";
+  /** The same linked entry, with the branch she named. */
+  const linkWithPlace: Turn = once("add_own_entry", (request) => {
+    const others = whatTheModelKnows(request).from_others as {
+      phone_bookings_reported: { call_id: string }[];
+    };
+    return {
+      title: "Gel manicure",
+      place: "Uptown branch",
+      starts_at: THURSDAY,
+      call_id: others.phone_bookings_reported[0]?.call_id,
+    };
+  });
+
+  it("reads the place of a linked entry back to her, and shows it on her list", async () => {
+    const { h, phone } = await start(
+      db(),
+      { [CALL_ASK]: phoneHalo, [PUT]: linkWithPlace },
+      listOnAsk,
+    );
+    await h.text(phone, CALL_ASK);
+    await endCall(h, { result: "booked", summary: "Booked Thursday 5:30 with Kim." });
+    await h.text(phone, PUT);
+    expect(h.messaging.bodies(phone).at(-1)).toBe(
+      `On your list, booked by phone at Halo Nails: ${UPTOWN_AT}. That time is what Halo Nails reported, and I have not checked it. Tell me if it is wrong.`,
+    );
+    await h.text(phone, "list");
+    expect(h.messaging.bodies(phone).at(-1)).toBe(
+      [
+        "Here is what you have coming up:",
+        "- Thu, Nov 19 at 5:30 PM: Gel manicure at Uptown branch, booked by phone at Halo Nails. The time is what Halo Nails reported, and I have not checked it.",
+      ].join("\n"),
+    );
+  });
+
+  it("keeps the marking of a linked entry when it is corrected or removed, and in what the next run is shown", async () => {
+    const LATER = "Halo moved me to Friday at 6";
+    const OFF = "The Halo appointment is off";
+    const { h, phone, scope } = await start(db(), {
+      [CALL_ASK]: phoneHalo,
+      [PUT]: linkWithPlace,
+      [LATER]: onFirstEntry("change_own_entry", { starts_at: "2026-11-20T18:00:00-05:00" }),
+      [OFF]: remove,
+    });
+    await h.text(phone, CALL_ASK);
+    await endCall(h, { result: "booked", summary: "Booked Thursday 5:30 with Kim." });
+    await h.text(phone, PUT);
+
+    await h.text(phone, LATER);
+    const fridayAt = "Gel manicure at Uptown branch, Fri, Nov 20 at 6:00 PM";
+    expect(h.messaging.bodies(phone).at(-1)).toBe(
+      `Changed on your list, booked by phone at Halo Nails: ${fridayAt}. It was: ${UPTOWN_AT}. I have not checked the time with Halo Nails.`,
+    );
+    const known = await contextAfter(h, phone, "ok");
+    expect(known.her_own_entries).toMatchObject([
+      { booked_by_phone_at: "Halo Nails", time_is: "the business's report, not checked" },
+    ]);
+
+    await h.text(phone, OFF);
+    expect(h.messaging.bodies(phone).at(-1)).toBe(
+      `Removed from your list: ${fridayAt}, booked by phone at Halo Nails.`,
+    );
+    expect((await entriesOf(scope)).map((entry) => entry.status)).toEqual(["replaced", "removed"]);
   });
 
   it("refuses the call of another customer, a call that did not end as booked, and one still under way", async () => {

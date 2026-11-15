@@ -18,10 +18,12 @@ import {
   CONCERT_AT,
   contextAfter,
   endCall,
+  knownEntries,
   LIST,
   LUNA_LINE,
   lastOutputs,
   lookForHaircut,
+  onFirstEntry,
   phoneHalo,
   runAgain,
   sendList,
@@ -376,6 +378,34 @@ describe("the list is one of the run's texts", () => {
       await scope.run((tx) => tx.select().from(actions).where(eq(actions.kind, "message.send")))
     ).filter((row) => row.payload.body === expected);
     expect(lists.map((row) => row.status)).toEqual(["sent"]);
+  });
+
+  it("says on a re-run that she was texted her list as it stood then, when it has changed since", async () => {
+    const DROP = "The concert is off";
+    // A scripted model goes by her latest text, which on the re-run is the removal. So the
+    // turn for it asks for the list again once nothing is left to remove.
+    const { h, phone } = await start(db(), {
+      [TELL]: addConcert(),
+      [LIST]: sendList,
+      [DROP]: (request, outputs) =>
+        (knownEntries(request).length > 0 ? onFirstEntry("remove_own_entry") : sendList)(
+          request,
+          outputs,
+        ),
+    });
+    await h.text(phone, TELL);
+    const eventId = accepted(await h.text(phone, LIST));
+    await h.text(phone, DROP);
+    const sent = h.messaging.bodies(phone);
+
+    await runAgain(h, eventId);
+    expect(h.messaging.bodies(phone)).toEqual(sent);
+    expect(lastOutputs(h)[0]).toMatchObject({
+      ok: true,
+      status: "texted_to_her",
+      items: [],
+      note: "An earlier try at this event already texted her her list, as it stood then. Do not repeat it. The items here are her list as it stands now.",
+    });
   });
 
   it("tells the model when the text did not go out or could not be confirmed", async () => {

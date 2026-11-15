@@ -5,13 +5,16 @@ import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import { MessagePayload } from "../actions/payloads.js";
 import type { Tx } from "../db/client.js";
 import { actions, calls, customers, ownEntries } from "../db/schema.js";
-import { callBusinessNames } from "./list.js";
+import { callBusinessNames, MAX_ROWS } from "./list.js";
 import { listWhen } from "./wording.js";
 
 export type OwnEntryRow = typeof ownEntries.$inferSelect;
 
-/** The most confirmed entries she may have ahead of her at once. */
-export const MAX_ENTRIES_AHEAD = 100;
+/**
+ * The most confirmed entries she may have ahead of her at once. It is the number of rows
+ * her list reads, so an entry she was allowed to add is never missing from her list.
+ */
+export const MAX_ENTRIES_AHEAD = MAX_ROWS;
 /** How far ahead an entry's time may be. */
 export const MAX_AHEAD_MS = 730 * 86_400_000;
 const DAY_MS = 86_400_000;

@@ -240,7 +240,12 @@ export async function buildContext(
               place: item.place,
               starts_at: item.startsAt.toISOString(),
               when: listWhen(item.startsAt, item.timezone, now),
-              ...(item.phoneBusiness ? { booked_by_phone_at: item.phoneBusiness } : {}),
+              ...(item.phoneBusiness
+                ? {
+                    booked_by_phone_at: item.phoneBusiness,
+                    time_is: "the business's report, not checked",
+                  }
+                : {}),
             },
           ]
         : [],

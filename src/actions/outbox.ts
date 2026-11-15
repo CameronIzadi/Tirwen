@@ -921,9 +921,18 @@ export class Outbox {
       .limit(1);
     const read =
       booking?.kind === "booking.make" ? BookingPayload.safeParse(booking.payload) : undefined;
-    return read?.success && read.data.moves?.appointmentId === payload.appointmentId
-      ? read.data
-      : undefined;
+    if (!read?.success || read.data.moves?.appointmentId !== payload.appointmentId) {
+      return undefined;
+    }
+    // The booking action stays "sent" after she cancels the new appointment. Only while
+    // that appointment still stands is this the release of a move: otherwise releasing the
+    // old time would leave her with neither.
+    const [held] = await tx
+      .select({ status: appointments.status })
+      .from(appointments)
+      .where(eq(appointments.actionId, payload.forMove.bookingActionId))
+      .limit(1);
+    return held?.status === "booked" ? read.data : undefined;
   }
 
   /**
@@ -1003,11 +1012,16 @@ export class Outbox {
       providerRef: prepared.providerRef,
       finalize: async (tx) => {
         await lockCustomer(tx, action.customerId);
+        // Housekeeping may have called a slow cancellation unknown in the meantime. It has
+        // gone through, so the booking ends as cancelled from that mark too.
         await tx
           .update(appointments)
           .set({ status: "cancelled" })
           .where(
-            and(eq(appointments.id, payload.appointmentId), eq(appointments.status, "booked")),
+            and(
+              eq(appointments.id, payload.appointmentId),
+              inArray(appointments.status, ["booked", "cancel_unknown"]),
+            ),
           );
         // The result is written in the same step that records the cancellation. For the
         // release half of a move it is the one text about the whole move, and it counts
@@ -1161,8 +1175,12 @@ export class Outbox {
       const words = bookingWords(action);
       body = bookingNoticeText(outcome, refused, words);
       if (words?.moves) {
-        // The new half of a move did not go through, so the old time was left alone.
-        body += oldTimeKeptSentence(words.moves);
+        // The new half of a move did not go through, so the old time was left alone. That
+        // is said only while the old booking does stand: it may have gone another way.
+        const old = await loadAppointment(tx, words.moves.appointmentId);
+        if (old?.status === "booked") {
+          body += oldTimeKeptSentence(words.moves);
+        }
       }
       about = action.id;
     } else if (action.kind === "booking.cancel") {

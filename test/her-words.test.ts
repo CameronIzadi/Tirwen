@@ -125,7 +125,10 @@ describe("rule 3: a message that names no booking", () => {
     // "cancel that appointment" would be "cancel <business>" by the name rules.
     expect(readHerCancel("cancel that appointment", [odd], ["concert"])).toBeUndefined();
     expect(readHerCancel("cancel that appointment", [odd, LUNA], [])).toBeUndefined();
-    expect(readHerCancel("cancel my that appointment booking", [odd, LUNA], [])).toBe("odd");
+    // Such a name is made of the messages' own words, so no other message is written from
+    // it either. The booking is still named by its service.
+    expect(readHerCancel("cancel my that appointment booking", [odd, LUNA], [])).toBeUndefined();
+    expect(readHerCancel("cancel my facial", [odd, LUNA], [])).toBe("odd");
   });
 });
 
@@ -206,6 +209,37 @@ describe("rule 4: the messages written out for each booking", () => {
     expect(readHerCancel(`cancel caf${E_ACUTE} luna`, [cafe, STUDIO], [])).toBeUndefined();
     // Its plain short name still names it.
     expect(readHerCancel("cancel luna", [cafe, STUDIO], [])).toBe("cafe");
+  });
+
+  it("writes nothing out for a name that holds a word of the messages, so no message reads two ways", () => {
+    // "cancel my haircut appointment" is this service by name, and it is also the fixed
+    // message about the other thing on her list, which is called "Haircut".
+    const direct: CancellableBooking = {
+      id: "direct",
+      businessName: "Luna Salon",
+      businessAlsoCalled: "Luna",
+      serviceName: "Haircut Appointment",
+    };
+    const others = ["Haircut\nStudio Nine"];
+    expect(readHerCancel("cancel my haircut appointment", [direct], others)).toBeUndefined();
+    expect(readHerCancel("cancel the haircut appointment booking", [direct], [])).toBeUndefined();
+    // Its other names still name it.
+    expect(readHerCancel("cancel luna", [direct], others)).toBe("direct");
+
+    const glow: CancellableBooking = {
+      id: "glow",
+      businessName: "The Glow Room",
+      businessAlsoCalled: "Glow",
+      serviceName: "Thank You Facial",
+    };
+    for (const message of [
+      "cancel the glow room",
+      "cancel my appointment at the glow room",
+      "cancel my thank you facial",
+    ]) {
+      expect(readHerCancel(message, [glow, STUDIO], []), message).toBeUndefined();
+    }
+    expect(readHerCancel("cancel my glow appointment", [glow, STUDIO], [])).toBe("glow");
   });
 
   it("compares a name with its closing mark dropped, as her message is", () => {
@@ -328,14 +362,18 @@ const FORMS: Form[] = [
   { write: (x, v) => `cancel the ${v} at ${x}`, uses: ["v", "x"] },
 ];
 
-/** Made-up places. Some share a word, and one name sits inside another. */
+/**
+ * Made-up places. Some share a word, and one name sits inside another. None holds a word
+ * of the fixed messages, such as "the": the reader writes nothing out for such a name, and
+ * these tests write a message for every name here.
+ */
 const PLACES = [
   { name: "Luna Salon", short: "Luna" },
   { name: "Luna Park Spa", short: null },
   { name: "Halo Nails", short: "Halo" },
   { name: "Studio Nine", short: null },
   { name: "Brow Bar", short: "Brows" },
-  { name: "The Glow Room", short: "Glow" },
+  { name: "Glow Room", short: "Glow" },
   { name: "Nine West Massage", short: null },
 ];
 const SERVICES = [

@@ -66,18 +66,27 @@ function entryPhrase(entry: EntryWords, now: Date): string {
 export function addedText(entry: EntryWords, now: Date): string {
   if (entry.phoneBusiness) {
     const business = entry.phoneBusiness;
-    return `On your list, booked by phone at ${business}: ${entry.title}, ${listWhen(entry.startsAt, entry.timezone, now)}. That time is what ${business} reported, and I have not checked it. Tell me if it is wrong.`;
+    return `On your list, booked by phone at ${business}: ${entryPhrase(entry, now)}. That time is what ${business} reported, and I have not checked it. Tell me if it is wrong.`;
   }
   return `On your list: ${entryPhrase(entry, now)}. Tell me if any of that is wrong.`;
 }
 
 /** The text that reads a correction back to her, with what it replaces. */
 export function changedText(entry: EntryWords, old: EntryWords, now: Date): string {
+  if (entry.phoneBusiness) {
+    // A corrected entry is still the record of a phone booking, and still says so. Whoever
+    // gave the new time, code has not checked it with the business.
+    const business = entry.phoneBusiness;
+    return `Changed on your list, booked by phone at ${business}: ${entryPhrase(entry, now)}. It was: ${entryPhrase(old, now)}. I have not checked the time with ${business}.`;
+  }
   return `Changed on your list: ${entryPhrase(entry, now)}. It was: ${entryPhrase(old, now)}.`;
 }
 
 /** The text that reads a removal back to her. */
 export function removedText(entry: EntryWords, now: Date): string {
+  if (entry.phoneBusiness) {
+    return `Removed from your list: ${entryPhrase(entry, now)}, booked by phone at ${entry.phoneBusiness}.`;
+  }
   return `Removed from your list: ${entryPhrase(entry, now)}.`;
 }
 
@@ -117,10 +126,10 @@ function directLine(item: DirectWords, now: Date): string {
 
 function ownLine(item: EntryWords, now: Date): string {
   const when = listWhen(item.startsAt, item.timezone, now);
-  if (item.phoneBusiness) {
-    return `- ${when}: ${item.title}, booked by phone at ${item.phoneBusiness}. The time is what ${item.phoneBusiness} reported, and I have not checked it.`;
-  }
   const what = item.place ? `${item.title} at ${item.place}` : item.title;
+  if (item.phoneBusiness) {
+    return `- ${when}: ${what}, booked by phone at ${item.phoneBusiness}. The time is what ${item.phoneBusiness} reported, and I have not checked it.`;
+  }
   return `- ${when}: ${what}. You told me about this one.`;
 }
 

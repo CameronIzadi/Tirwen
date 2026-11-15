@@ -45,6 +45,29 @@ const NO_NAME_CORES = new Set([
 const NOT_A_NAME = new Set(["it", "that", "appointment", "booking", "the", "my"]);
 
 /**
+ * Every word the fixed messages are built from. A name that holds one of them could be read
+ * two ways: "cancel my haircut appointment" is the service "Haircut Appointment", and it is
+ * also the fixed message about a thing called "Haircut". Such a name is never written out.
+ */
+const MESSAGE_WORDS = new Set([
+  "cancel",
+  "it",
+  "that",
+  "my",
+  "the",
+  "appointment",
+  "booking",
+  "at",
+  "please",
+  "pls",
+  "can",
+  "could",
+  "you",
+  "thanks",
+  "thank",
+]);
+
+/**
  * A text as it is compared: lower case, trimmed, every run of spaces closed to one, and one
  * final full stop, exclamation mark or question mark dropped. Undefined when it holds any
  * character outside printable ASCII: such a text is never compared at all.
@@ -67,6 +90,9 @@ function usableName(name: string | null): string | undefined {
   }
   const plain = normalise(name);
   if (plain === undefined || plain.length < 3 || NOT_A_NAME.has(plain)) {
+    return undefined;
+  }
+  if (plain.split(" ").some((word) => MESSAGE_WORDS.has(word))) {
     return undefined;
   }
   return plain;

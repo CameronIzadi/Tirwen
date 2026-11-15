@@ -33,7 +33,7 @@ import {
   MAX_AHEAD_MS,
   MAX_ENTRIES_AHEAD,
 } from "./entries.js";
-import { herListForModel, herListText, loadHerList } from "./list.js";
+import { callBusinessNames, herListForModel, herListText, loadHerList } from "./list.js";
 import {
   cancellationsOf,
   cancelState,
@@ -84,6 +84,14 @@ const NO_TEXTS_LEFT =
 type Refusal = { refused: string };
 type Recorded = { action: ActionRow };
 
+/** The business an entry's linked phone call went to, or null for an entry with no call. */
+async function linkedBusiness(tx: Tx, callId: string | null): Promise<string | null> {
+  if (!callId) {
+    return null;
+  }
+  return (await callBusinessNames(tx, [callId])).get(callId) ?? "the business";
+}
+
 /** The entries a read-back text is about, as its stored payload names them. */
 function entryOf(action: ActionRow): NonNullable<MessagePayload["entry"]> {
   const payload = MessagePayload.safeParse(action.payload);
@@ -130,12 +138,19 @@ export function herBookingTools(
           note: "Code has told her it is removed. Do not repeat it.",
         };
       }
-    } else if (fresh && fresh.status !== "pending") {
+    } else if (fresh?.status === "confirmed") {
       return {
         ok: true,
         status: "on_her_list",
         entry_id: fresh.id,
         note: "Code has read it back to her. Do not repeat it.",
+      };
+    } else if (fresh?.status === "replaced" || fresh?.status === "removed") {
+      // A re-run of an older event: the entry was on her list once and has left it since.
+      return {
+        ok: true,
+        status: "read_back_earlier",
+        note: "It was read back to her earlier and has since been changed or removed. Look at her list before saying anything about it.",
       };
     }
     const unchanged =
@@ -184,20 +199,20 @@ export function herBookingTools(
       const now = ctx.clock.now();
       const canText = mayText(ctx);
       const key = args.send_to_her && canText ? ctx.nextKey("her-bookings") : undefined;
-      const { list, action } = await ctx.scope.run(async (tx) => {
+      const { list, action, fromEarlierTry } = await ctx.scope.run(async (tx) => {
         const list = await loadHerList(tx, now);
         if (key === undefined) {
-          return { list, action: undefined };
+          return { list, action: undefined, fromEarlierTry: false };
         }
         // A re-run of this event: the list was written down the first time, and that text
         // is the one she is sent.
         const before = await ctx.outbox.findByKey(tx, key);
         if (before) {
-          return { list, action: before };
+          return { list, action: before, fromEarlierTry: true };
         }
         // Code writes the text from the rows it has just read. The model's words are not in it.
         const recorded = await recordText(ctx, tx, key, herListText(list, now));
-        return { list, action: recorded.action };
+        return { list, action: recorded.action, fromEarlierTry: false };
       });
       const shown = { items: herListForModel(list, now), about_phone_reports: PHONE_NOTE };
       if (!args.send_to_her) {
@@ -217,7 +232,10 @@ export function herBookingTools(
             ok: true,
             status: "texted_to_her",
             ...shown,
-            note: "Code has texted her this list. Do not repeat it.",
+            // Her list may have changed between the two tries, and the items here are read now.
+            note: fromEarlierTry
+              ? "An earlier try at this event already texted her her list, as it stood then. Do not repeat it. The items here are her list as it stands now."
+              : "Code has texted her this list. Do not repeat it.",
           };
         case "failed":
           return {
@@ -404,7 +422,8 @@ export function herBookingTools(
         if (!entry) {
           throw new Error("could not write the entry down");
         }
-        const body = changedText(entry, old, now);
+        const phoneBusiness = await linkedBusiness(tx, old.callId);
+        const body = changedText({ ...entry, phoneBusiness }, { ...old, phoneBusiness }, now);
         return recordText(ctx, tx, key, body, {
           entry: { confirms: entry.id, ends: { id: old.id, as: "replaced" } },
         });
@@ -442,7 +461,10 @@ export function herBookingTools(
           return { refused: "a change to that entry is already on its way to her" };
         }
         // The entry is not touched here: it stays on her list until she has been told.
-        const body = removedText(entry, now);
+        const body = removedText(
+          { ...entry, phoneBusiness: await linkedBusiness(tx, entry.callId) },
+          now,
+        );
         return recordText(ctx, tx, key, body, {
           entry: { ends: { id: entry.id, as: "removed" } },
         });
