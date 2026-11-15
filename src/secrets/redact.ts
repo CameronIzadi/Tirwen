@@ -8,9 +8,28 @@ const CARD_REMOVED = "[card number removed]";
  * What may stand between two groups of one card number: a space or two (also a tab or a
  * non-breaking space, as pasted text has), a dash or a dot, a dash with a space on each
  * side, or a line break. Anything else ends the number. A full stop followed by a space
- * ends a sentence, so the digits after it are something else.
+ * ends a sentence, so the digits after it are something else. A dash is the ASCII one or
+ * any of U+2010 to U+2015, which pasted text often has in its place. The space on either
+ * side of a spaced dash may be a non-breaking one.
  */
-const CARD_GAP = /^(?:[ \t\u00a0]{1,2}|-|\.| - |\r?\n)$/;
+const CARD_GAP =
+  /^(?:[ \t\u00a0]{1,2}|[-\u2010-\u2015]|\.|[ \u00a0][-\u2010-\u2015][ \u00a0]|\r?\n)$/;
+
+/**
+ * The separators a card could always have: a space or two, a plain dash or dot, a spaced
+ * plain dash, a line break. The others above were added later. They count only in a card
+ * that uses the one separator throughout, so that a reference joined to a card by an en
+ * dash does not pair with it, and four clock times in two ranges are not a card.
+ */
+const BASE_CARD_GAP = /^(?:[ \t\u00a0]{1,2}|-|\.| - |\r?\n)$/;
+
+/**
+ * Digits that a dot or a dash, with no space, joins to more digits: the start of a date, an
+ * amount, a house-number range, a measurement. The dash is the ASCII one or U+2010 to U+2015.
+ */
+const JOINED_ON = /^\d+[-.\u2010-\u2015]\d/;
+/** The one exception: after the dash stands an expiry, as in 123-12/29 or 123-1/2029. */
+const EXPIRY_JOINED_ON = /^\d+[-\u2010-\u2015]\d{1,2}\/(?:\d{2}|\d{4})(?!\d)/;
 
 /** Card lengths, most usual first: 16 for most cards, 15 for Amex, then the rarer ones. */
 const USUAL_LENGTHS = [16, 15, 19, 14, 13, 18, 17];
@@ -75,7 +94,10 @@ function writtenLikeACard(sizes: number[]): boolean {
   return sizes.slice(0, -1).every((size) => size === 4) && last >= 1 && last <= 4;
 }
 
-/** Whether eight digits read as a date, in any of the usual orders of day, month and year. */
+/**
+ * Whether eight digits read as a real calendar date from 1900 to 2099, in any of the usual
+ * orders of day, month and year. 31 February is no date, so it does not shield a card.
+ */
 function isCompactDate(digits: string): boolean {
   if (digits.length !== 8) {
     return false;
@@ -86,7 +108,8 @@ function isCompactDate(digits: string): boolean {
     Number(month) >= 1 &&
     Number(month) <= 12 &&
     Number(day) >= 1 &&
-    Number(day) <= 31;
+    // A real day of that month: the day after the last one rolls over into the next month.
+    new Date(Date.UTC(Number(year), Number(month) - 1, Number(day))).getUTCDate() === Number(day);
   return (
     plausible(digits.slice(4), digits.slice(2, 4), digits.slice(0, 2)) ||
     plausible(digits.slice(4), digits.slice(0, 2), digits.slice(2, 4)) ||
@@ -129,14 +152,20 @@ function removeCards(text: string): string {
   }));
   const joined = (a: DigitGroup, b: DigitGroup) => CARD_GAP.test(text.slice(a.end, b.start));
 
-  let result = "";
-  let copied = 0;
-  let index = 0;
-  while (index < groups.length) {
-    const start = groups[index];
-    if (!start) {
-      break;
+  // Whether the groups from one to another are written as one card is: with the long
+  // accepted separators only, or with one and the same separator throughout.
+  const writtenAsOne = (from: number, to: number) => {
+    const gaps: string[] = [];
+    for (let at = from; at < to; at += 1) {
+      const [a, b] = [groups[at], groups[at + 1]];
+      gaps.push(a && b ? text.slice(a.end, b.start) : "");
     }
+    return gaps.every((gap) => BASE_CARD_GAP.test(gap)) || gaps.every((gap) => gap === gaps[0]);
+  };
+
+  // The search for a card that starts at one group. It is a function so that the group
+  // after a card can be asked the same question, with the same rules.
+  const cardFrom = (index: number): { chainEnd: number; cardEnd: number } => {
     // How far the groups from here run on as one number.
     let chainEnd = index;
     for (let next = groups[chainEnd + 1]; next; next = groups[chainEnd + 1]) {
@@ -158,34 +187,100 @@ function removeCards(text: string): string {
         break;
       }
       const rank = USUAL_LENGTHS.indexOf(length);
-      if (rank !== -1 && rank < bestRank && isCard(window)) {
+      if (rank !== -1 && rank < bestRank && writtenAsOne(index, last) && isCard(window)) {
         cardEnd = last;
         bestRank = rank;
       }
     }
-    if (cardEnd === -1) {
+    return { chainEnd, cardEnd };
+  };
+
+  let result = "";
+  let copied = 0;
+  let index = 0;
+  while (index < groups.length) {
+    const start = groups[index];
+    if (!start) {
+      break;
+    }
+    const found = cardFrom(index);
+    if (found.cardEnd === -1) {
       index += 1;
       continue;
     }
+    const chainEnd = found.chainEnd;
+    // A number in front of a card can pair with the card's first groups and read as a card
+    // itself (4008 before 4111 1111 1111 1111), which would leave the real card's last
+    // digits behind. So each later group of what was found is asked for a card too. One
+    // that ends further on moves the end of the removal, and the asking goes on from there.
+    // One thing stops it: a later card that ends just one group further on, where that
+    // group begins a phone number written 3-3-4. That is a sixteen-digit card's own tail
+    // read together with the phone's first three digits. A later card that ends two or
+    // more groups further on always moves the end, or a real card behind it would be left.
+    // So does a card that starts after the first card's last group: that is the next card.
+    const beginsPhone = (at: number) => {
+      const [a, b, c] = [groups[at], groups[at + 1], groups[at + 2]];
+      return (
+        a !== undefined &&
+        b !== undefined &&
+        c !== undefined &&
+        a.digits.length === 3 &&
+        b.digits.length === 3 &&
+        c.digits.length === 4 &&
+        BASE_CARD_GAP.test(text.slice(a.end, b.start)) &&
+        BASE_CARD_GAP.test(text.slice(b.end, c.start))
+      );
+    };
+    let cardStart = index;
+    let cardEnd = found.cardEnd;
+    for (let inner = index + 1; inner <= cardEnd; inner += 1) {
+      const later = cardFrom(inner).cardEnd;
+      const ownTail = inner <= found.cardEnd && later === cardEnd + 1 && beginsPhone(later);
+      if (later > cardEnd && !ownTail) {
+        cardStart = inner;
+        cardEnd = later;
+      }
+    }
     // Three digits straight after a card are most likely its security code, so they go
     // too. American Express, the fifteen-digit card, has four. Four digits after any other
-    // card are left alone: they are more likely a year. And three digits that begin a
-    // phone number (3-3-4) are left alone as well.
+    // card are left alone: they are more likely a year. And digits that begin a phone
+    // number (3-3-4 or 3-7), another card, a date or a decimal amount are left alone too.
     const after = groups[cardEnd + 1];
     const cardLength = groups
-      .slice(index, cardEnd + 1)
+      .slice(cardStart, cardEnd + 1)
       .reduce((sum, group) => sum + group.digits.length, 0);
     const following = groups.slice(cardEnd + 1, chainEnd + 1).map((group) => group.digits.length);
-    const phoneFollows = following[0] === 3 && following[1] === 3 && following[2] === 4;
+    const phoneFollows =
+      following[0] === 3 && ((following[1] === 3 && following[2] === 4) || following[1] === 7);
+    // Four digits after an American Express card may be the start of the next card.
+    const cardFollows = after !== undefined && cardFrom(cardEnd + 1).cardEnd !== -1;
+    // Digits that run on into more digits (2026-11-14, 123.45, 123-125 Main St) are not a
+    // code, unless what they run on into is the card's expiry ("123-12/29").
+    const fromAfter = after === undefined ? "" : text.slice(after.start);
+    const dateOrAmountFollows = JOINED_ON.test(fromAfter) && !EXPIRY_JOINED_ON.test(fromAfter);
     const securityCode =
       after !== undefined &&
       cardEnd + 1 <= chainEnd &&
+      !cardFollows &&
       !phoneFollows &&
+      !dateOrAmountFollows &&
       after.digits.length === (cardLength === 15 ? 4 : 3);
-    const lastRemoved = groups[securityCode ? cardEnd + 1 : cardEnd];
+    // A group that makes the card a longer card of its brand, check digit and all, is card
+    // digits. It goes whatever else it looks like: an amount, the start of a phone number
+    // written 3-7. One thing it does not override: a phone number written 3-3-4, which has
+    // always been left whole after a card.
+    // It is a phone number only when the separators between its groups are ones a card
+    // could always have. "128" then an en dash is not the start of one.
+    const phoneInThrees = cardEnd + 3 <= chainEnd && beginsPhone(cardEnd + 1);
+    const longerCard =
+      after !== undefined &&
+      cardEnd + 1 <= chainEnd &&
+      isCard(groups.slice(cardStart, cardEnd + 2));
+    const takeAfter = securityCode || (longerCard && !phoneInThrees);
+    const lastRemoved = groups[takeAfter ? cardEnd + 1 : cardEnd];
     result += text.slice(copied, start.start) + CARD_REMOVED;
     copied = lastRemoved ? lastRemoved.end : start.end;
-    index = (securityCode ? cardEnd + 1 : cardEnd) + 1;
+    index = (takeAfter ? cardEnd + 1 : cardEnd) + 1;
   }
   return result + text.slice(copied);
 }
@@ -195,8 +290,9 @@ function removeCards(text: string): string {
  *
  * A card number is recognised when it starts and measures like a card of a known brand,
  * passes the standard check digit, and is written the way cards are written: in one run,
- * or in groups (fours, two eights, or the layouts printed on some cards) with a single
- * space, dash, dot or line break between them. A card written some other way gets
+ * or in groups (fours, two eights, or the layouts printed on some cards) with a space or
+ * two, a tab, a dash (the ASCII one or U+2010 to U+2015, alone or with a space on each
+ * side), a dot or a line break between them. A card written some other way gets
  * through. Dates of birth and insurance numbers cannot be told apart from ordinary text,
  * so they are not caught here.
  */
