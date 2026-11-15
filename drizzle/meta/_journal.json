@@ -36,6 +36,20 @@
       "when": 1794700740968,
       "tag": "0004_delivery_failure",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1794763446473,
+      "tag": "0005_her_bookings_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1794763447653,
+      "tag": "0006_her_bookings_security",
+      "breakpoints": true
     }
   ]
 }

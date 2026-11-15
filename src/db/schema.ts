@@ -5,6 +5,7 @@
 // (drizzle/*_row_security.sql), not here.
 
 import {
+  type AnyPgColumn,
   bigint,
   index,
   integer,
@@ -23,7 +24,12 @@ const ts = (name: string) => timestamp(name, { withTimezone: true });
 export type Trust = "customer" | "third_party" | "system";
 export type Channel = "imessage" | "sms";
 export type BusinessKind = "salon" | "medical" | "retail" | "other";
-export type ActionKind = "message.send" | "call.place" | "payment.make" | "booking.make";
+export type ActionKind =
+  | "message.send"
+  | "call.place"
+  | "payment.make"
+  | "booking.make"
+  | "booking.cancel";
 export type ActionStatus =
   | "awaiting_approval"
   | "approved"
@@ -371,7 +377,13 @@ export const calls = pgTable(
   ],
 );
 
-export type AppointmentStatus = "requested" | "booked" | "failed" | "unknown";
+export type AppointmentStatus =
+  | "requested"
+  | "booked"
+  | "failed"
+  | "unknown"
+  | "cancelled"
+  | "cancel_unknown";
 
 /**
  * The directory of businesses that approved Metis on their booking platform. Not customer
@@ -482,4 +494,38 @@ export const appointments = pgTable(
     uniqueIndex("appointments_action").on(t.actionId),
     index("appointments_customer_starts").on(t.customerId, t.startsAt),
   ],
+);
+
+export type OwnEntryStatus = "pending" | "confirmed" | "replaced" | "removed";
+
+/**
+ * Something she booked herself and told Metis about. What it says never changes once it is
+ * written: a correction is a new row that names the one it replaces. It counts as on her
+ * list only from the moment the text that read it back to her is recorded as sent.
+ */
+export const ownEntries = pgTable(
+  "own_entries",
+  {
+    id: id(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    title: text("title").notNull(),
+    place: text("place"),
+    startsAt: ts("starts_at").notNull(),
+    /** Her own timezone when the entry was written, so every text about it reads the same clock. */
+    timezone: text("timezone").notNull(),
+    /** A phone call this entry records. The time is then the business's report, not a fact. */
+    callId: uuid("call_id").references(() => calls.id),
+    /** The entry this one corrects. */
+    replacesId: uuid("replaces_id").references((): AnyPgColumn => ownEntries.id),
+    status: text("status").$type<OwnEntryStatus>().notNull().default("pending"),
+    /** Where the text that read it back sits in the stored order of messages. */
+    readBackSeq: bigint("read_back_seq", { mode: "number" }),
+    confirmedAt: ts("confirmed_at"),
+    /** When it was replaced or removed. */
+    endedAt: ts("ended_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [index("own_entries_customer_starts").on(t.customerId, t.startsAt)],
 );

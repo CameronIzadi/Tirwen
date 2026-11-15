@@ -1593,6 +1593,7 @@ describe("one record, one send", () => {
     expect(known.texts_to_her_that_did_not_go_through).toEqual([]);
     expect(known.her_appointments).toEqual([
       {
+        appointment_id: expect.any(String),
         business: "Luna Salon",
         service: "Haircut",
         person: "Dana",
@@ -1964,6 +1965,7 @@ describe("context", () => {
     expect(booked.open_times_she_was_shown).toEqual([]);
     expect(booked.her_appointments).toEqual([
       {
+        appointment_id: expect.any(String),
         business: "Luna Salon",
         service: "Haircut",
         person: "Dana",

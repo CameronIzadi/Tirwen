@@ -50,6 +50,7 @@ import {
 } from "../db/schema.js";
 import { ClaimLost, type Scope } from "../db/scope.js";
 import { MessageReceived } from "../events/types.js";
+import { herBookingTools } from "../her-bookings/tools.js";
 import { safeErrorText } from "../secrets/redact.js";
 import { secretPlaceholder } from "../secrets/vault.js";
 import type { ToolSpec } from "./model.js";
@@ -142,7 +143,7 @@ export type ToolOutput = Record<string, unknown>;
 type BusinessRow = typeof businesses.$inferSelect;
 type OfferRow = typeof offers.$inferSelect;
 
-interface ToolDef<Args> {
+export interface ToolDef<Args> {
   name: string;
   description: string;
   args: z.ZodType<Args>;
@@ -162,7 +163,7 @@ const shortText = (max: number) => z.string().trim().min(1).max(max);
 
 const SENSITIVE_FIELD = /birth|dob|insur|card|cvv|ssn|social|passw|passcode|pin\b/i;
 
-type TextStatus = "sent" | "already_sent" | "in_progress" | "failed" | "unknown";
+export type TextStatus = "sent" | "already_sent" | "in_progress" | "failed" | "unknown";
 
 /** What became of a text that an earlier run of this event already recorded. */
 function settled(status: ActionStatus): TextStatus {
@@ -190,6 +191,7 @@ function recordText(
     approval?: { id: string; actionId: string; ttlMinutes: number };
     options?: { retires: string[] };
     about?: string[];
+    entry?: MessagePayload["entry"];
   } = {},
 ) {
   return ctx.outbox.record(tx, {
@@ -1792,6 +1794,16 @@ const ALL_TOOLS: ToolDef<any>[] = [
   rememberObservation,
   createTask,
   setUpkeep,
+  ...herBookingTools({
+    tool,
+    ANY_RUN,
+    HER_WORDS_ONLY,
+    shortText,
+    recordText,
+    dispatchText,
+    mayText,
+    settled,
+  }),
 ];
 
 /** The tools a run of this kind is offered. A run never sees a tool it may not use. */

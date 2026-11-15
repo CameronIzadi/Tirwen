@@ -30,6 +30,17 @@ export const MessagePayload = z.object({
    * counts as not told, and code sends it again.
    */
   about: z.union([z.uuid(), z.array(z.uuid()).min(1).max(50)]).optional(),
+  /**
+   * Set on a text that reads one of her own entries back to her. The entry in "confirms"
+   * goes on her list, and the entry in "ends" leaves it, only in the step that records this
+   * text as sent. If the text never goes out, her list stays as it was.
+   */
+  entry: z
+    .object({
+      confirms: z.uuid().optional(),
+      ends: z.object({ id: z.uuid(), as: z.enum(["replaced", "removed"]) }).optional(),
+    })
+    .optional(),
 });
 export type MessagePayload = z.infer<typeof MessagePayload>;
 

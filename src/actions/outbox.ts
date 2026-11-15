@@ -32,6 +32,7 @@ import {
   sensitiveDetails,
 } from "../db/schema.js";
 import { customerScope, type Scope, systemRun } from "../db/scope.js";
+import { applyEntryReadBack } from "../her-bookings/entries.js";
 import { safeErrorText } from "../secrets/redact.js";
 import { insertSecrets, type Vault } from "../secrets/vault.js";
 import { BookingPayload, CallPayload, MessagePayload } from "./payloads.js";
@@ -553,6 +554,10 @@ export class Outbox {
         throw new DefiniteFailure("payments are not connected yet");
       case "booking.make":
         return this.makeBooking(scope, action);
+      case "booking.cancel":
+        // The kind exists in the database so that cancelling needs no migration of its
+        // own. Nothing records one yet, and one that turned up would not be sent.
+        throw new DefiniteFailure("cancelling a booking is not built yet");
     }
   }
 
@@ -620,6 +625,9 @@ export class Outbox {
             createdAt: now,
           })
           .returning({ seq: messages.seq });
+        if (payload.entry && stored) {
+          await applyEntryReadBack(tx, payload.entry, stored.seq, now);
+        }
         if (payload.options && stored) {
           // Only now have these times been shown to her. Each offer is marked with where
           // this text sits among her messages, so her answer can be told from what she
