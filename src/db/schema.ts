@@ -483,3 +483,88 @@ export const appointments = pgTable(
     index("appointments_customer_starts").on(t.customerId, t.startsAt),
   ],
 );
+
+export type TimerKind = "appointment_reminder" | "upkeep_due" | "watch_found" | "watch_ended";
+
+/**
+ * A stretch of time at one connected business that she asked to be told about if a time
+ * opens in it. Code polls it and compares each answer with the last one. A run makes one
+ * and may end it. Only the owner role, in the housekeeping pass, writes what a poll found.
+ */
+export const watches = pgTable(
+  "watches",
+  {
+    id: id(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    connectedBusinessId: uuid("connected_business_id")
+      .notNull()
+      .references(() => connectedBusinesses.id),
+    /** The directory's name for it, cleaned, as used in any text about this watch. */
+    businessName: text("business_name").notNull(),
+    /** The platform's own ids for the services watched, resolved when the watch was made. */
+    serviceIds: jsonb("service_ids").$type<string[]>().notNull(),
+    windowFrom: ts("window_from").notNull(),
+    /** The end of the stretch of time, and so the end of the watch. */
+    windowTo: ts("window_to").notNull(),
+    /** The message of hers that asked for it. */
+    createdByEventId: uuid("created_by_event_id").references(() => events.id),
+    /** The open times the last poll saw, as "service|person|start" keys. */
+    snapshot: jsonb("snapshot").$type<string[]>().notNull().default([]),
+    /** Counts polls. A poll claims the watch by moving this on, so two workers never both poll. */
+    pollCount: integer("poll_count").notNull().default(0),
+    nextPollAt: ts("next_poll_at").notNull(),
+    lastPolledAt: ts("last_polled_at"),
+    lastFoundAt: ts("last_found_at"),
+    endedAt: ts("ended_at"),
+    endReason: text("end_reason").$type<"expired" | "stopped" | "booked" | "disconnected">(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("watches_customer_ended").on(t.customerId, t.endedAt),
+    index("watches_next_poll").on(t.nextPollAt),
+  ],
+);
+
+/**
+ * Something to tell one customer at or after a time. Written only by the owner role in the
+ * housekeeping pass, and handed to the router once as a timer.fired event whose id is this
+ * row's id. See docs/timers.md.
+ */
+export const timers = pgTable(
+  "timers",
+  {
+    id: id(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    kind: text("kind").$type<TimerKind>().notNull(),
+    dueAt: ts("due_at").notNull(),
+    /** Unique for the thing the timer is about, so that planning it twice writes one row. */
+    dedupeKey: text("dedupe_key").notNull(),
+    appointmentId: uuid("appointment_id").references(() => appointments.id),
+    /** An item that is deleted takes its timers with it. */
+    upkeepItemId: uuid("upkeep_item_id").references(() => upkeepItems.id, { onDelete: "cascade" }),
+    watchId: uuid("watch_id").references(() => watches.id),
+    /**
+     * The instant the timer was made for: the appointment's start or the item's due time
+     * as it stood then. If the row underneath has moved since, the timer says nothing.
+     */
+    subjectAt: ts("subject_at"),
+    /** Facts code fixed when it wrote the timer, such as the keys of the times a poll found. */
+    data: jsonb("data").$type<Record<string, unknown>>().notNull().default({}),
+    /** Set when the event has been handed to the router. */
+    raisedAt: ts("raised_at"),
+    /** How it ended: "sent", or why nothing was sent. Written by the run that handled it. */
+    outcome: text("outcome"),
+    handledAt: ts("handled_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("timers_dedupe_key").on(t.dedupeKey),
+    index("timers_due").on(t.raisedAt, t.dueAt),
+    index("timers_customer_raised").on(t.customerId, t.raisedAt),
+    index("timers_appointment").on(t.appointmentId),
+  ],
+);
