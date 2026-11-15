@@ -243,6 +243,7 @@ export async function buildContext(
               source: pictures.source,
               expiresAt: pictures.expiresAt,
               deletedAt: pictures.deletedAt,
+              createdAt: pictures.createdAt,
             })
             .from(pictures)
             .where(inArray(pictures.id, namedPictures))
@@ -429,16 +430,21 @@ export async function buildContext(
   const showable = new Set<string>();
   if (input.trust === "customer") {
     const oldest = now.getTime() - limits.hours * HOUR_MS;
+    // Recent by the picture's own arrival, which its row holds. The message's time is
+    // when its run began, and a run can begin long after the photo came.
     const alive = new Set(
       state.pictureRows
         .filter(
           (row) =>
-            row.source === "hers" && !row.deletedAt && row.expiresAt.getTime() > now.getTime(),
+            row.source === "hers" &&
+            !row.deletedAt &&
+            row.expiresAt.getTime() > now.getTime() &&
+            row.createdAt.getTime() >= oldest,
         )
         .map((row) => row.id),
     );
     const recentOnes = state.recent.flatMap((message) =>
-      message.direction === "in" && message.createdAt.getTime() >= oldest
+      message.direction === "in"
         ? message.media.flatMap((entry) =>
             "picture" in entry && alive.has(entry.picture) ? [entry.picture] : [],
           )

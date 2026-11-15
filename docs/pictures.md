@@ -64,17 +64,17 @@ What must hold, each with tests.
 - **At most six pictures from one text.** The rest are not fetched.
 - **Where.** In a blob store behind `BlobStore`, under a random id. The stand-in is a folder on disk, or memory when no folder is set. Cloudflare R2 is the plan for production: its adapter is written and has never been run. The bytes are sealed with the vault's key before any store sees them, so the store holds ciphertext.
 - **What the database holds.** One row in `pictures`: the id, whose it is, whether she sent it or Metis made it, its size in bytes and pixels, when it runs out and when it was deleted. No bytes, no address, no file name and no hash of the picture.
-- **For how long.** Seven days from arrival (`PICTURE_KEEP_DAYS`). Then the bytes are deleted and the row stays, marked as deleted. A made picture is kept as long, from when it was made.
+- **For how long.** Seven days from arrival (`PICTURE_KEEP_DAYS`). Then the bytes are deleted and the row stays, marked as deleted: by a run of hers at her next text, or by the housekeeping pass if she does not text. A made picture is kept as long, from when it was made.
 - **Who can read it.** A run in her own scope, through the blob store, for the two uses below. The development pages for reading conversations show a picture's id and never the picture. No page serves a picture.
 - **A picture that was not kept** is counted on the message (`{ notKept }`), so the model can tell her that an attachment could not be read. No text of code's own is sent for it.
-- **A text from someone who is not a customer.** The picture is fetched before the router has said whose text it is. When the router does not take the event (a repeat, or a sender it turns away), the bytes are deleted in the same request. When the router fails, they are left where they are, because it may have stored the event first and the provider will deliver again. An incoming picture that no run claims within an hour is swept.
+- **A text from someone who is not a customer.** The picture is fetched before the router has said whose text it is. When the router does not take the event (a repeat, or a sender it turns away), the bytes are deleted in the same request. When the router fails, they are left where they are, because it may have stored the event first and the provider will deliver again. An incoming picture that no run claims within an hour is swept by code, in memory and in a folder. On Cloudflare R2 nothing is swept by code: such a picture stays until the bucket's lifecycle rule removes it, after a day.
 - **Linq keeps its own copy** of every attachment until it is deleted. Once a picture is kept, code asks Linq to delete its copy (`LINQ_FORGET_MEDIA`, on by default). A failure of that request changes nothing else and is logged in fixed words.
 
 ### What is sent to which provider, and when
 
 Her photos are of her body and her face. After health details they are the most private thing Metis holds.
 
-- **The language model's provider** is sent a picture only in a run her own message started, and only her own recent pictures: at most eight, sent in the last 48 hours, among the messages that run is shown. They go as part of the request, with `store: false`, and are not uploaded as files. A run started by a business's words or a call's report is shown no picture, only a line that says one was sent.
+- **The language model's provider** is sent a picture only in a run her own message started, and only her own recent pictures: at most eight, sent in the last 48 hours, counted from when each picture arrived, among the messages that run is shown. They go as part of the request, with `store: false`, and are not uploaded as files. A run started by a business's words or a call's report is shown no picture, only a line that says one was sent.
 - **The image maker's provider** is sent a picture only by a `picture.make` action, which only a run her own message started can record, and only the pictures that request names, each of which must be one she sent herself and still kept. A picture Metis made is never handed back to the maker.
 - **The texting provider** is given the bytes of a picture Metis made, to deliver it. They go by Linq's upload route, so the picture is never placed at an address of ours. Linq then holds a copy at an address on its own host that is long and unguessable and, by its documentation, not protected by a sign-in. Code keeps Linq's name for that copy on the picture's row and asks Linq to delete it when the picture is deleted or runs out.
 - **Nobody else.** A product's picture is public and is fetched by Linq from the shop's own host.
@@ -132,7 +132,7 @@ Code cannot see who is in a photo. These are the model's rules, the fixed wordin
 ### How she deletes her photos
 
 - She asks in the chat. The model calls `delete_my_pictures`, offered only to a run her own text started. It deletes every picture Metis keeps for her, the ones she sent and the ones it made: the bytes go from the blob store, Linq is asked to delete its copies, and each row is marked as deleted. Code tells her in fixed wording how many were deleted.
-- A deleted picture cannot be shown to the model, handed to the maker or sent again.
+- A deleted picture cannot be shown to the model, handed to the maker or sent again. That holds inside the run that deleted it too: its later requests to the model carry no bytes of it.
 - What code cannot delete, and says so in that text: the copies in the message thread on her own phone. What it cannot delete and the README states: what the model's and the maker's provider retains under its own terms (see below).
 - The settings page of the website can call the same function. That page is not built.
 

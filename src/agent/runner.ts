@@ -472,7 +472,7 @@ export class Runner {
     const named = context.messages.flatMap((message) =>
       message.role === "user" ? (message.pictures ?? []) : [],
     );
-    const shown =
+    let shown =
       named.length > 0 && this.deps.pictures
         ? await this.deps.pictures.load(scope, named)
         : undefined;
@@ -511,6 +511,7 @@ export class Runner {
         break;
       }
       transcript.push({ role: "assistant_tool_calls", calls: response.toolCalls });
+      let deletedHers = false;
       for (const toolCall of response.toolCalls) {
         const output =
           toolsUsed.length >= maxToolCalls
@@ -518,9 +519,15 @@ export class Runner {
             : await executeTool(toolContext, toolCall.name, toolCall.arguments);
         if (toolsUsed.length < maxToolCalls) {
           toolsUsed.push(toolCall.name);
+          deletedHers ||= toolCall.name === "delete_my_pictures";
         }
         transcript.push({ role: "tool", callId: toolCall.id, content: JSON.stringify(output) });
         await trace.record("tool_result", { callId: toolCall.id, output }, toolCall.name);
+      }
+      // She asked for her photos to be deleted, so the bytes loaded when the run began
+      // must not go to the model again. The keeper hands back nothing for a deleted one.
+      if (deletedHers && shown && this.deps.pictures) {
+        shown = await this.deps.pictures.load(scope, named);
       }
     }
 

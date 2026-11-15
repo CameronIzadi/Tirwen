@@ -112,6 +112,21 @@ describe("the address check", () => {
     );
   });
 
+  it("drops an address that holds a brace, so that none can hold a secret placeholder", async () => {
+    const pages = ["shop.metis.test"];
+    const page = "https://shop.metis.test/p/coat?x={{secret:x}}";
+    const picture = "https://img.metis.test/p/coat.jpg?x={{secret:x}}";
+    expect(cleanAddress(page, pages, "page")).toBeNull();
+    expect(cleanAddress(picture, hosts, "picture")).toBeNull();
+    expect(cleanAddress("https://shop.metis.test/p/coat?x={", pages, "page")).toBeNull();
+    expect(cleanAddress("https://shop.metis.test/p/coat?x=}", pages, "page")).toBeNull();
+    // The product is kept, without them.
+    const { desk } = deskWith(listing({ pageUrl: page, pictureUrl: picture }));
+    expect(await desk.search(ASK)).toMatchObject([
+      { name: "Black Wool Coat", pageUrl: null, pictureUrl: null },
+    ]);
+  });
+
   it("allows nothing when the adapter names no host", () => {
     expect(cleanAddress(PICTURE, [], "picture")).toBeNull();
   });

@@ -33,6 +33,7 @@ import { Vault } from "../src/secrets/vault.js";
 import {
   freshDatabase,
   type Harness,
+  harness,
   newPhone,
   replyOnce,
   startedBy,
@@ -490,7 +491,7 @@ describe("where pictures cannot be kept", () => {
     expect(metis.blobs).toBeUndefined();
     expect(metis.pictures).toBeUndefined();
     expect(metis.pictureIntake).toBeUndefined();
-    expect((await metis.housekeeping()).pictures).toEqual({ incoming: 0, kept: 0 });
+    expect((await metis.housekeeping()).pictures).toEqual({ expired: 0, incoming: 0, kept: 0 });
 
     const phone = newPhone();
     // An event that names pictures, as if an earlier version of the server had kept them.
@@ -627,6 +628,28 @@ describe("who is shown a picture", () => {
     // It takes nothing: there is no picture, address or customer for the model to name.
     const spec = toolsFor("customer").find((tool) => tool.name === "delete_my_pictures");
     expect(spec?.parameters).toMatchObject({ type: "object", properties: {} });
+  });
+
+  it("counts the 48 hours from when the photo arrived, not from when its run began", async () => {
+    const h = harness(database, { queueMode: "manual", script: replyOnce("Got it.") });
+    const phone = newPhone();
+    await h.text(phone, "hi");
+    await h.metis.inlineQueue?.drain();
+    // Her photo arrives and waits in a queue that is held up for 49 hours.
+    const { ids } = await textWithPictures(h, phone, {
+      body: "see this",
+      pictures: [await jpeg(21, 21)],
+    });
+    h.clock.advanceMinutes(49 * 60);
+    await h.metis.inlineQueue?.drain();
+    const [request] = requestOf(h, "see this");
+    expect(request).not.toHaveProperty("pictures");
+    expect(request?.messages.some((message) => "pictures" in message)).toBe(false);
+    expect(startedBy(request as ModelRequest)).toBe(`see this\n${PICTURE_NOT_SHOWN_LINE}`);
+    // It is still kept, and listed, for its seven days.
+    expect(whatTheModelKnows(request as ModelRequest).her_pictures).toMatchObject([
+      { picture_id: ids[0] },
+    ]);
   });
 
   it("shows her at most eight of her newest pictures, from the last 48 hours only", async () => {
@@ -810,17 +833,85 @@ describe("keeping her pictures", () => {
     const { h, phone } = await start(database, {});
     const orphan = randomUUID();
     await h.metis.blobs?.put("incoming", orphan, await jpeg());
+    // A kept blob with no row, as a claim cut short between its two steps would leave.
+    const rowless = randomUUID();
+    await h.metis.blobs?.put("kept", rowless, await jpeg());
     const { ids } = await textWithPictures(h, phone, { pictures: [await jpeg()] });
     h.clock.advanceMinutes(59);
-    expect((await h.metis.housekeeping()).pictures).toEqual({ incoming: 0, kept: 0 });
+    expect((await h.metis.housekeeping()).pictures).toMatchObject({ incoming: 0, kept: 0 });
     h.clock.advanceMinutes(2);
-    expect((await h.metis.housekeeping()).pictures).toEqual({ incoming: 1, kept: 0 });
+    expect((await h.metis.housekeeping()).pictures).toMatchObject({ incoming: 1, kept: 0 });
     expect(await h.metis.blobs?.get("incoming", orphan)).toBeUndefined();
     expect(await h.metis.blobs?.get("kept", ids[0] ?? "")).toBeDefined();
-    // She never texts again, so no run of hers deletes it. The sweep does, a day late.
+    // The one with a row goes by its row. The one with none goes by age, a day late.
     h.clock.advanceMinutes(8 * DAY_MINUTES);
-    expect((await h.metis.housekeeping()).pictures).toEqual({ incoming: 0, kept: 1 });
+    expect((await h.metis.housekeeping()).pictures).toMatchObject({ incoming: 0, kept: 1 });
+    expect(await h.metis.blobs?.get("kept", rowless)).toBeUndefined();
     expect(await h.metis.blobs?.get("kept", ids[0] ?? "")).toBeUndefined();
+  });
+
+  it("deletes a picture whose time is up in the housekeeping pass when she never texts again", async () => {
+    const { h, phone, scope } = await start(database, {});
+    const { ids } = await textWithPictures(h, phone, { pictures: [await jpeg()] });
+    const hers = ids[0] ?? "";
+    // The texting provider's names for two copies it holds of her picture.
+    await scope.run((tx) =>
+      tx
+        .update(pictures)
+        .set({ providerRefs: ["att-1", "att-2"] })
+        .where(eq(pictures.id, hers)),
+    );
+    const rows = () => scope.run((tx) => tx.select().from(pictures));
+
+    h.clock.advanceMinutes(7 * DAY_MINUTES - 5);
+    await h.metis.housekeeping();
+    expect((await rows()).every((row) => row.deletedAt === null)).toBe(true);
+    expect(await h.metis.blobs?.get("kept", hers)).toBeDefined();
+    expect(h.messaging.forgotten).toEqual([]);
+
+    // She never texts again. The pass does what a run of hers would have.
+    h.clock.advanceMinutes(6);
+    const swept = (await h.metis.housekeeping()).pictures;
+    // Other tests' customers in this database may be due as well.
+    expect(swept.expired).toBeGreaterThanOrEqual(1);
+    expect(swept).toMatchObject({ incoming: 0, kept: 0 });
+    expect(await h.metis.blobs?.get("kept", hers)).toBeUndefined();
+    const after = await rows();
+    expect(after).toHaveLength(1);
+    expect(after[0]?.deletedAt).toEqual(h.clock.now());
+    expect(h.messaging.forgotten).toEqual(["att-1", "att-2"]);
+
+    // Nothing of hers is left for the next pass.
+    await h.metis.housekeeping();
+    expect(h.messaging.forgotten).toEqual(["att-1", "att-2"]);
+  });
+
+  it("goes on to the next customer when one customer's pictures cannot be deleted", async () => {
+    const { h, phone, scope } = await start(database, {});
+    await textWithPictures(h, phone, { pictures: [await jpeg()] });
+    const second = await start(database, {});
+    await textWithPictures(second.h, second.phone, { pictures: [await jpeg()] });
+    const keeper = h.metis.pictures;
+    if (!keeper) {
+      throw new Error("the harness keeps no pictures");
+    }
+    h.clock.advanceMinutes(7 * DAY_MINUTES + 1);
+    const expire = keeper.expire.bind(keeper);
+    vi.spyOn(keeper, "expire").mockImplementation(async (its) => {
+      if (its.customerId === scope.customerId) {
+        throw new Error(`could not delete for ${phone}`);
+      }
+      return expire(its);
+    });
+    await h.metis.housekeeping();
+    expect(logged).toContain(
+      "pictures: one customer's pictures past their time could not be deleted",
+    );
+    expect(logged.join(" ")).not.toContain(phone);
+    const [left] = await scope.run((tx) => tx.select().from(pictures));
+    expect(left?.deletedAt).toBeNull();
+    const [done] = await second.scope.run((tx) => tx.select().from(pictures));
+    expect(done?.deletedAt).toEqual(expect.any(Date));
   });
 });
 
@@ -857,6 +948,20 @@ describe("deleting her pictures", () => {
     // Asked again, there is nothing left, and she is told that.
     await h.text(phone, DELETE);
     expect(h.messaging.bodies(phone).at(-1)).toBe(NO_PICTURES_TEXT);
+  });
+
+  it("sends a deleted photo to the model no more, in the very run that deleted it", async () => {
+    const { h, phone } = await start(database, { [DELETE]: deleteThem });
+    const { ids } = await textWithPictures(h, phone, {
+      body: "a photo",
+      pictures: [await jpeg(33, 33)],
+    });
+    await h.text(phone, DELETE);
+    const [first, second] = requestOf(h, DELETE);
+    // The first request of the run carried the photo. The one after the deletion does not.
+    expect([...(first?.pictures?.keys() ?? [])]).toEqual(ids);
+    expect(second).toBeDefined();
+    expect([...(second?.pictures?.keys() ?? [])]).toEqual([]);
   });
 
   it("sends one text, with the first count, when the event is tried a second time", async () => {

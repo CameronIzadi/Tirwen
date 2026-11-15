@@ -73,6 +73,11 @@ export const MessagePayload = z.object({
     .min(1)
     .max(10)
     .optional(),
+  /**
+   * The products whose lines this text holds, with or without a picture. They count as
+   * shown to her only once this text is recorded as sent.
+   */
+  shows: z.array(z.uuid()).max(10).optional(),
 });
 export type MessagePayload = z.infer<typeof MessagePayload>;
 

@@ -54,6 +54,11 @@ export function cleanAddress(
   if (NOT_IN_AN_ADDRESS.test(value)) {
     return null;
   }
+  // A page address is written into a text, where "{{secret:name}}" is a placeholder that
+  // code fills at send time. An address must not be able to hold one.
+  if (value.includes("{") || value.includes("}")) {
+    return null;
+  }
   let url: URL;
   try {
     url = new URL(value);

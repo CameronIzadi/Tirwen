@@ -819,6 +819,28 @@ describe("which pictures may be worked from", () => {
     expect(s.maker.attempts).toBe(0);
   });
 
+  it("hands the texting provider's copies of made pictures to forget in the housekeeping pass, when she never texts again", async () => {
+    const s = await start();
+    s.asks[DRESS] = () => week(s, ["Monday", "Tuesday"]);
+    await sheAsks(s);
+    const made = (await picturesOf(s.scope)).filter((row) => row.source === "made");
+    expect(made).toHaveLength(2);
+    const refs = made.flatMap((row) => row.providerRefs);
+    expect(refs).toHaveLength(2);
+    const before = s.h.messaging.forgotten.length;
+
+    // Seven days on she has not texted again, so no run of hers deletes them.
+    s.h.clock.advanceMinutes(7 * 24 * 60 + 1);
+    expect((await s.h.metis.housekeeping()).pictures.expired).toBeGreaterThanOrEqual(1);
+    // Other tests' customers in this database may be due as well, so hers are looked for.
+    expect(s.h.messaging.forgotten.slice(before)).toEqual(expect.arrayContaining(refs));
+    const after = await picturesOf(s.scope);
+    expect(after.every((row) => row.deletedAt !== null)).toBe(true);
+    for (const row of after) {
+      expect(await s.h.metis.blobs?.get("kept", row.id)).toBeUndefined();
+    }
+  });
+
   it("asks for no picture from a photo she deleted between the request and the making", async () => {
     const s = await start({ manual: true });
     await sheAsks(s);

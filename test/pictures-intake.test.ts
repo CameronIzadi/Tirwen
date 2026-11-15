@@ -227,6 +227,29 @@ describe("taking the pictures of a text", () => {
     }
   });
 
+  it("does not wait for a body whose cancel never answers", async () => {
+    const stalled = () => {
+      const response = new Response(null, { status: 200 });
+      // A body that never ends and never answers its cancel, as a hung connection can.
+      Object.defineProperty(response, "body", {
+        value: {
+          getReader: () => ({
+            read: () => new Promise<never>(() => {}),
+            cancel: () => new Promise<never>(() => {}),
+          }),
+        },
+      });
+      return response;
+    };
+    const { intake, raw } = setup(stalled, { totalTimeoutMs: 60 });
+    const taken = await Promise.race([
+      intake.take([{ url: address("a.jpg") }], 1),
+      new Promise<"still waiting">((resolve) => setTimeout(() => resolve("still waiting"), 2000)),
+    ]);
+    expect(taken).toEqual({ pictures: [], notKept: 1, providerRefs: [] });
+    expect(raw.count("incoming")).toBe(0);
+  });
+
   it("fetches at most six pictures of one text and counts the rest as not kept", async () => {
     const { intake, raw, fetched } = setup(() => photo());
     const media = Array.from({ length: 9 }, (_, i) => ({ url: address(`p${i}.jpg`) }));

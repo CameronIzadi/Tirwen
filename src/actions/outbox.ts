@@ -1088,9 +1088,14 @@ export class Outbox {
           ...(media.length > 0 ? { media } : {}),
         },
         secrets,
-        shownProducts: target.carried.flatMap((entry) =>
-          entry.kind === "product" ? [entry.id] : [],
-        ),
+        // The products the text lists, and the ones named by a picture: a text recorded
+        // before "shows" existed names them only there.
+        shownProducts: [
+          ...new Set([
+            ...(payload.shows ?? []),
+            ...target.carried.flatMap((entry) => (entry.kind === "product" ? [entry.id] : [])),
+          ]),
+        ],
         madePictures: target.carried.flatMap((entry) => (entry.kind === "made" ? [entry.id] : [])),
       };
     });

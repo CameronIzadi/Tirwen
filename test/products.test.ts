@@ -376,6 +376,28 @@ describe("what a catalogue says is outside content", () => {
     }
   });
 
+  it("sends the text when a listing's addresses hold a secret placeholder, without those addresses", async () => {
+    const { h, phone, scope, catalogue } = await start({ [ASK]: findAndShow(COAT, 1) });
+    catalogue.addRaw({
+      ref: "braces-1",
+      name: "Camel Wool Coat",
+      shop: "Harlow & Finch",
+      priceCents: 15000,
+      options: ["M"],
+      pageUrl: "https://shop.metis.test/p/coat?x={{secret:x}}",
+      pictureUrl: "https://img.metis.test/p/coat.jpg?x={{secret:x}}",
+    });
+    await h.text(phone, ASK);
+    const row = (await storedProducts(scope)).find((stored) => stored.providerRef === "braces-1");
+    expect(row).toMatchObject({ pageUrl: null, pictureUrl: null });
+    const record = (await textActions(scope)).at(-1);
+    expect(record?.status).toBe("sent");
+    const sent = h.messaging.sent.at(-1);
+    expect(sent?.message.body).toContain("Camel Wool Coat");
+    expect(sent?.message.body).not.toMatch(/[{}]/);
+    expect(sent?.message.media).toBeUndefined();
+  });
+
   it("stores at most twelve products from one search", async () => {
     const { h, phone, scope, catalogue } = await start({ [ASK]: findAndShow(COAT, 1) });
     for (let i = 0; i < 20; i += 1) {
@@ -680,6 +702,45 @@ describe("only her own products, and only while they last", () => {
     await h.text(phone, ASK);
     expect(lastOutputs(h)[1]).toMatchObject({ ok: false });
     expect(h.messaging.bodies(phone)).toEqual([GREETING]);
+  });
+});
+
+describe("a product with no picture", () => {
+  const NO_PICTURE = {
+    ref: "no-picture-1",
+    name: "Grey Wool Coat",
+    shop: "Harlow & Finch",
+    priceCents: 12000,
+    options: ["S"],
+    pageUrl: "https://shop.metis.test/p/grey-coat",
+    pictureUrl: null,
+  };
+  const shownAtOf = async (scope: Scope) =>
+    (await storedProducts(scope)).find((row) => row.providerRef === NO_PICTURE.ref)?.shownAt;
+
+  it("is marked as shown once its text is sent", async () => {
+    const { h, phone, scope, catalogue } = await start({ [ASK]: findAndShow(COAT, 1) });
+    catalogue.addRaw(NO_PICTURE);
+    await h.text(phone, ASK);
+    const record = (await textActions(scope)).at(-1);
+    expect(record?.status).toBe("sent");
+    // The text carries no picture, and still names the product it lists.
+    expect(record?.payload.pictures).toBeUndefined();
+    expect(h.messaging.sent.at(-1)?.message.body).toContain("Grey Wool Coat");
+    expect(await shownAtOf(scope)).toEqual(expect.any(Date));
+  });
+
+  it("is not marked as shown when the send fails or cannot be confirmed", async () => {
+    for (const mode of ["refuse", "unknown"] as const) {
+      const { h, phone, scope, catalogue } = await start({ [ASK]: findAndShow(COAT, 1) });
+      catalogue.addRaw(NO_PICTURE);
+      h.messaging.mode = mode;
+      await h.text(phone, ASK);
+      const record = (await textActions(scope)).at(-1);
+      expect(record?.payload.shows).toHaveLength(1);
+      expect(record?.status).toBe(mode === "refuse" ? "failed" : "unknown");
+      expect(await shownAtOf(scope)).toBeNull();
+    }
   });
 });
 

@@ -25,7 +25,7 @@ export interface ProductToolKit {
     tx: Tx,
     key: string,
     body: string,
-    extra: { pictures?: { product: string }[] },
+    extra: { pictures?: { product: string }[]; shows?: string[] },
   ): Promise<{ action: ActionRow; created: boolean }>;
   dispatchText(ctx: ToolContext, action: ActionRow): Promise<TextStatus>;
   mayText(ctx: ToolContext): boolean;
@@ -228,7 +228,8 @@ export function productTools(kit: ProductToolKit): ToolDef<any>[] {
           key,
           // By now this is not the first text of her thread, so the page addresses go in.
           productsText(rows, { withAddresses: true }),
-          pictures.length > 0 ? { pictures } : {},
+          // Every product on the text, so that one with no picture is marked as shown too.
+          { shows: rows.map((row) => row.id), ...(pictures.length > 0 ? { pictures } : {}) },
         );
         return action;
       });

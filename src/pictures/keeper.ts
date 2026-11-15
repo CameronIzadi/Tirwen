@@ -122,8 +122,8 @@ export class PictureKeeper {
   /**
    * Deletes her pictures whose time has run out: the bytes, the texting provider's
    * copies, and then the mark on the row. Never throws: a picture that could not be
-   * deleted now is tried again at her next text, and is not shown in the meantime,
-   * because every reader goes by the time on the row.
+   * deleted now is tried again at her next text or the next housekeeping pass, and is
+   * not shown in the meantime, because every reader goes by the time on the row.
    */
   async expire(scope: Scope): Promise<number> {
     try {

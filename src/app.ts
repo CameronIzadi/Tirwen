@@ -25,6 +25,7 @@ import { PictureIntake } from "./pictures/intake.js";
 import { PictureKeeper } from "./pictures/keeper.js";
 import { FakeImageMaker } from "./pictures/maker-fake.js";
 import { OpenAIImageMaker } from "./pictures/maker-openai.js";
+import { sweepExpiredPictures } from "./pictures/sweep.js";
 import type { BlobStore, ImageMaker } from "./pictures/types.js";
 import { PlaceDesk } from "./places/desk.js";
 import { FakePlaces } from "./places/fake.js";
@@ -111,8 +112,11 @@ export interface Metis {
    */
   housekeeping(): Promise<{
     timers: { planned: number; polled: number; raised: number };
-    /** Blobs removed by age: incoming ones no run claimed, and kept ones a day past their time. */
-    pictures: { incoming: number; kept: number };
+    /**
+     * Customers whose pictures past their time were deleted, and blobs removed by age:
+     * incoming ones no run claimed, and kept ones a day past their time.
+     */
+    pictures: { expired: number; incoming: number; kept: number };
     stuck: number;
     released: number;
     requeued: number;
@@ -379,14 +383,19 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
       return router.ingest(event);
     },
   });
-  // Blobs go by age alone: an incoming picture that no run claimed within the hour, and a
-  // kept one a day past its time, whose row a run of hers has not yet marked. A store
-  // that cannot be swept now is tried again at the next pass.
+  // First the pictures whose rows say their time is up, for a customer who has not texted
+  // since: the bytes, the texting provider's copies and the mark on the row. Then blobs by
+  // age alone, as the fallback for a blob with no row: an incoming picture that no run
+  // claimed within the hour, and a kept one a day past its time. A store that cannot be
+  // swept now is tried again at the next pass.
   const sweepPictures = async () => {
     const ago = (ms: number) => new Date(clock.now().getTime() - ms);
-    const swept = { incoming: 0, kept: 0 };
+    const swept = { expired: 0, incoming: 0, kept: 0 };
     if (!blobs) {
       return swept;
+    }
+    if (pictures) {
+      swept.expired = await sweepExpiredPictures({ db, clock, keeper: pictures });
     }
     try {
       swept.incoming = await blobs.sweep("incoming", ago(3_600_000));

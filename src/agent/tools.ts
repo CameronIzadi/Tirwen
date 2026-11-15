@@ -231,6 +231,7 @@ function recordText(
     about?: string[];
     entry?: MessagePayload["entry"];
     pictures?: MessagePayload["pictures"];
+    shows?: MessagePayload["shows"];
   } = {},
 ) {
   return ctx.outbox.record(tx, {

@@ -211,8 +211,10 @@ export class PictureIntake {
       return undefined;
     }
     const reader = response.body?.getReader();
-    const giveUp = async () => {
-      await reader?.cancel().catch(() => {});
+    // Not waited for: a body that never answers its cancel would hold the webhook open
+    // past the time limit.
+    const giveUp = () => {
+      reader?.cancel().catch(() => {});
       return undefined;
     };
     if (response.status !== 200 || response.redirected || !reader) {
