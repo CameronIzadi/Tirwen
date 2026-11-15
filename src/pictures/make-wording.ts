@@ -72,8 +72,21 @@ export function picturesMadeText(rows: readonly SettledMake[]): {
       : `Here are the ${made.length} pictures you asked for:`,
     ...made.map((row) => `- ${row.label}`),
   ];
-  if (notMade.length > 0) {
-    lines.push(`${notMade.length} more could not be made, and I have not tried again.`);
+  // A picture whose outcome nobody knows may have been made and charged for, so it is
+  // never said to have failed.
+  const unconfirmed = notMade.filter(
+    (row) => row.status === "unknown" || row.status === "asking",
+  ).length;
+  const failed = notMade.length - unconfirmed;
+  if (failed > 0) {
+    lines.push(`${failed} more could not be made, and I have not tried again.`);
+  }
+  if (unconfirmed > 0) {
+    lines.push(
+      unconfirmed === 1
+        ? "For 1 more I could not confirm whether it was made. I have not tried again."
+        : `For ${unconfirmed} more I could not confirm whether they were made. I have not tried again.`,
+    );
   }
   lines.push(MADE_BY_AI_LINE);
   return { body: lines.join("\n"), pictures: made.map((row) => ({ made: row.pictureId })) };

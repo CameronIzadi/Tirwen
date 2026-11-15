@@ -16,6 +16,7 @@ import type { PictureMakePayload } from "../actions/payloads.js";
 import { decidePictures } from "../agent/policy.js";
 import type { TextStatus, ToolContext, ToolDef, ToolOutput } from "../agent/tools.js";
 import { cleanLabel } from "../booking/clean.js";
+import { idempotencyKey } from "../core/ids.js";
 import type { Tx } from "../db/client.js";
 import { lockCustomer } from "../db/queries.js";
 import { actions, pictureMakes, pictures, type Trust } from "../db/schema.js";
@@ -58,15 +59,25 @@ const LABEL_MAX = 40;
 const BEING_MADE_NOTE =
   "The pictures are being made in the background, and code will text them to her when they are ready. Tell her in one short reply that they are on the way and will take a few minutes. Never say they are done, and do not call make_pictures again for them.";
 
-/** What the model is told about a request that an earlier try at this event recorded. */
+/**
+ * What the model is told about the request this event already has on record, whether an
+ * earlier call in this run recorded it or an earlier try at the event did.
+ */
 function describeRequest(action: ActionRow): ToolOutput {
   if (action.status === "approved" || action.status === "sending") {
     return { ok: true, status: "being_made", note: BEING_MADE_NOTE };
   }
+  if (action.status === "sent") {
+    return {
+      ok: true,
+      status: "settled",
+      note: "That request has already settled, and code has texted her how it went. Do not ask again in this run.",
+    };
+  }
   return {
-    ok: true,
-    status: "settled",
-    note: "That request has already settled, and code has texted her how it went. Do not ask again in this run.",
+    ok: false,
+    status: "failed",
+    note: "The request for these pictures did not go through, and code tells her so in a text. Do not ask again in this run.",
   };
 }
 
@@ -207,9 +218,11 @@ export function pictureTools(kit: PictureToolKit): ToolDef<any>[] {
           error: "making pictures is not connected. Tell her you cannot make pictures yet.",
         };
       }
-      // Every call takes the next key, whether or not it is then refused, so that a second
-      // try at this event gives each call the key its first try had.
-      const key = ctx.nextKey("pictures");
+      // One request for pictures an event, so the key comes from the event alone. A key
+      // that counted calls let a second try at the event record a second request: a call
+      // refused on the first try (no text of ours in her thread yet) went through on the
+      // second under a number the first try never recorded.
+      const key = idempotencyKey("event", ctx.eventId, "pictures");
       const now = ctx.clock.now();
       const wanted = args.pictures.map((entry, index) => ({
         id: randomUUID(),
@@ -221,7 +234,9 @@ export function pictureTools(kit: PictureToolKit): ToolDef<any>[] {
       const outcome = await ctx.scope.run(
         async (tx): Promise<{ action: ActionRow; created: boolean } | { refused: ToolOutput }> => {
           await lockCustomer(tx, ctx.scope.customerId);
-          // A second try at this event: the request is on record, and nothing is added.
+          // This event already has its request, from an earlier call or an earlier try,
+          // settled or not: nothing is added. Looked for before every other check, because
+          // those can answer differently the second time.
           const earlier = await ctx.outbox.findByKey(tx, key);
           if (earlier) {
             return { action: earlier, created: false };

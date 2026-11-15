@@ -328,6 +328,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     pictureKeepDays: config.PICTURE_KEEP_DAYS,
     pictureMakeTimeoutMs: config.PICTURE_MAKE_TIMEOUT_SECONDS * 1000,
     picturesAtOnce: config.PICTURES_AT_ONCE,
+    background: (work) => pictureWork.start(work),
   });
   const approvals = new Approvals({
     db,

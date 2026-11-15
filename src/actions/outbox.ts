@@ -116,6 +116,11 @@ export interface OutboxDeps {
   pictureMakeTimeoutMs?: number;
   /** How many pictures of one request are asked of the maker at the same moment. */
   picturesAtOnce?: number;
+  /**
+   * Where housekeeping hands a recovered request for pictures, so that its minutes do not
+   * hold the rest of the pass. Left out, the pass waits for it.
+   */
+  background?: (work: () => Promise<unknown>) => void;
 }
 
 /**
@@ -490,12 +495,20 @@ export class Outbox {
     const cutoff = new Date(this.deps.clock.now().getTime() - olderThanMinutes * 60_000);
     const waiting = await systemRun(this.deps.db, (tx) =>
       tx
-        .select({ id: actions.id, customerId: actions.customerId })
+        .select({ id: actions.id, customerId: actions.customerId, kind: actions.kind })
         .from(actions)
         .where(and(eq(actions.status, "approved"), lt(actions.updatedAt, cutoff))),
     );
     let handled = 0;
     for (const row of waiting) {
+      const background = this.deps.background;
+      if (background && row.kind === "picture.make") {
+        // Pictures take minutes, and the rest of the pass must not wait for them. The
+        // claim in dispatch still lets only one caller make them.
+        background(() => this.dispatch(customerScope(this.deps.db, row.customerId), row.id));
+        handled += 1;
+        continue;
+      }
       // dispatch sends what is recent and expires what has waited too long.
       const result = await this.dispatch(customerScope(this.deps.db, row.customerId), row.id);
       if (result.status !== "skipped") {

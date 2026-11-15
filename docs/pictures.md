@@ -29,7 +29,7 @@ No real provider is connected for any of it. The product catalogue, the place pi
 2. The model decides the outfits and calls `make_pictures`: for each picture a short label ("Monday"), a description, and which of her stored pictures to work from, by id.
 3. Code checks the limits, records the request and each picture in it, and answers the model at once. The model tells her they are on the way.
 4. In the background, code asks the image maker for each picture, one request a picture.
-5. When the request has settled, code texts her the pictures that were made, in order, in fixed wording, and says how many could not be made.
+5. When the request has settled, code texts her the pictures that were made, in order, in fixed wording, and says how many could not be made and how many could not be confirmed as made.
 
 ## The rule
 
@@ -99,15 +99,16 @@ Her photos are of her body and her face. After health details they are the most 
   - at most 14 in any 24 hours (`PICTURES_PER_DAY_MAX`);
   - at most 60 in any 30 days for one customer (`PICTURES_PER_MONTH_MAX`);
   - one request at a time: a new one is refused while an earlier one has not settled.
+  - one request a message: the request's key comes from the event her message became, so a second call in the same run, or in a second try at that event, records nothing and is told how the request stands (being made, made and sent, or failed). A later message of hers is a new event and can ask again.
     A picture counts from the moment it is planned. One that failed before the maker was reached does not count.
 - **The cost of each is recorded,** in millionths of a dollar on its row, from the token counts the maker returned and the price table in the adapter.
-- **It runs in the background.** A picture can take two minutes. The run that asked ends at once, and her later texts are answered while the pictures are made. The work is started by the process that recorded it, and housekeeping starts it once it has waited two minutes if that process died. A whole request has eight minutes: a picture not yet asked for by then fails without being asked for.
+- **It runs in the background.** A picture can take two minutes. The run that asked ends at once, and her later texts are answered while the pictures are made. The work is started by the process that recorded it, and housekeeping starts it once it has waited two minutes if that process died, handing it to the same background work without waiting for the pictures. A whole request has eight minutes: a picture not yet asked for by then fails without being asked for. The eight minutes bound the maker's answer and not the blob store: a store that does not answer, on the read of her photo or the write of a made picture, holds the request until housekeeping's ten-minute rule settles it and tells her, and a write that finishes after that is thrown away.
 - **Code sends the pictures.** In the step that settles the request, code writes down one text in fixed wording: the labels in order, the pictures attached, and a closing line that says they were made by AI. Housekeeping sends it if that step's own send did not happen.
 - **What she is told when it fails,** always in fixed wording and never the maker's own words:
-  - some made and some not: the pictures that were made, and how many could not be;
+  - some made and some not: the pictures that were made, then how many could not be made ("2 more could not be made, and I have not tried again."), then how many have an outcome that could not be confirmed ("For 1 more I could not confirm whether it was made. I have not tried again."). A picture of unknown outcome is never said to have failed;
   - none made: that the pictures could not be made and that nothing was tried again;
   - the maker refused under its rules: that the image service would not make them;
-  - an outcome that could not be confirmed: that it is not known whether they were made, that nothing was tried again, and that she can ask again.
+  - none made and an outcome that could not be confirmed: that it is not known whether they were made, that nothing was tried again, and that she can ask again.
 - **A made picture is kept as the maker returned it,** checked to be a JPEG or a PNG of sane size, so the provenance marks the maker puts in its files stay in the one she receives.
 
 ### What Metis must refuse

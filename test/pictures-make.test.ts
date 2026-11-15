@@ -494,7 +494,8 @@ describe("when a picture is not made", () => {
       [
         "Here are the 5 pictures you asked for:",
         ...kept.map((day) => `- ${day}`),
-        "2 more could not be made, and I have not tried again.",
+        "1 more could not be made, and I have not tried again.",
+        "For 1 more I could not confirm whether it was made. I have not tried again.",
         MADE_BY_AI_LINE,
       ].join("\n"),
     );
@@ -617,7 +618,8 @@ describe("when a picture is not made", () => {
       [
         "Here is the picture you asked for:",
         "- Monday",
-        "2 more could not be made, and I have not tried again.",
+        "1 more could not be made, and I have not tried again.",
+        "For 1 more I could not confirm whether it was made. I have not tried again.",
         MADE_BY_AI_LINE,
       ].join("\n"),
     );
@@ -641,11 +643,73 @@ describe("when a picture is not made", () => {
     expect(s.maker.attempts).toBe(0);
     s.h.clock.advanceMinutes(3);
     expect((await s.h.metis.housekeeping()).released).toBeGreaterThanOrEqual(1);
-    expect(s.maker.attempts).toBe(1);
-    expect(lastText(s).media).toHaveLength(1);
-    // The held work then finds nothing left to claim.
+    // Housekeeping hands the request to the background work and does not wait for it.
+    expect(s.maker.attempts).toBe(0);
+    // The dead process's own start and housekeeping's: one claims it, the other finds
+    // nothing left to claim.
+    expect(s.h.metis.pictureWork.waiting).toBe(2);
     await s.h.metis.pictureWork.drain();
     expect(s.maker.attempts).toBe(1);
+    expect(lastText(s).media).toHaveLength(1);
+  });
+
+  it("does not hold the housekeeping pass while a recovered request is being made", async () => {
+    const s = await start();
+    s.asks[DRESS] = () => week(s, ["Monday"]);
+    // The process that recorded the request died before it started the work.
+    vi.spyOn(s.h.metis.pictureWork, "start").mockImplementationOnce(() => {});
+    let release: (() => void) | undefined;
+    s.maker.whileMaking = () =>
+      new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    await sheAsks(s);
+    expect((await actionsOfKind(s.scope, "picture.make"))[0]?.status).toBe("approved");
+    expect(s.maker.attempts).toBe(0);
+    const before = s.h.messaging.sent.length;
+
+    s.h.clock.advanceMinutes(3);
+    const pass = await Promise.race([
+      s.h.metis.housekeeping(),
+      new Promise<"waited">((resolve) => setTimeout(() => resolve("waited"), 3000)),
+    ]);
+    if (pass === "waited") {
+      release?.();
+      throw new Error("housekeeping waited for the pictures");
+    }
+    expect(pass.released).toBeGreaterThanOrEqual(1);
+    // The maker is reached, and is still held.
+    await vi.waitFor(() => expect(s.maker.attempts).toBe(1));
+    expect(release).toBeDefined();
+    expect((await latestMakes(s.scope))[0]?.status).toBe("asking");
+    expect(s.h.messaging.sent.length).toBe(before);
+
+    release?.();
+    await s.h.metis.pictureWork.idle();
+    const texts = s.h.messaging.sent.slice(before).map((entry) => entry.message);
+    expect(texts.map((text) => text.body)).toEqual([
+      ["Here is the picture you asked for:", "- Monday", MADE_BY_AI_LINE].join("\n"),
+    ]);
+    expect(texts[0]?.media).toHaveLength(1);
+    expect(s.maker.attempts).toBe(1);
+  });
+
+  it("says of a picture whose outcome nobody knows that it could not be confirmed, never that it could not be made", async () => {
+    const s = await start();
+    s.asks[DRESS] = () => week(s, ["Monday", "Tuesday"]);
+    s.maker.modeFor = (request) => (request.prompt.includes("Tuesday") ? "unknown" : "ok");
+    await sheAsks(s);
+    expect((await latestMakes(s.scope)).map((row) => row.status)).toEqual(["made", "unknown"]);
+    expect(lastText(s).body).toBe(
+      [
+        "Here is the picture you asked for:",
+        "- Monday",
+        "For 1 more I could not confirm whether it was made. I have not tried again.",
+        MADE_BY_AI_LINE,
+      ].join("\n"),
+    );
+    expect(lastText(s).body).not.toContain("could not be made");
+    expect(lastText(s).media).toHaveLength(1);
   });
 });
 
@@ -918,6 +982,88 @@ describe("who may ask for pictures, and when", () => {
     ]);
   });
 
+  it("makes the pictures once when an event whose first call was refused is tried again", async () => {
+    // Her first text has the photo. The first call is refused (reply first), the model
+    // replies and calls again, the request settles, and the process dies before the event
+    // is marked done. On the second try her thread holds the reply, so the first call
+    // would go through if it were not held to the request this event already has.
+    const turns: Turn = (request, outputs) => {
+      const [photo] = whatTheModelKnows(request).her_pictures as { picture_id: string }[];
+      if (outputs.length === 0 || outputs.length === 2) {
+        return [
+          call("make_pictures", {
+            pictures: [{ label: "Monday", description: "A coat.", uses: [photo?.picture_id] }],
+          }),
+        ];
+      }
+      if (outputs.length === 1) {
+        return [call("reply_to_customer", { text: "Lovely. One moment." })];
+      }
+      return undefined;
+    };
+    const h = harness(database, { script: byHerText({ [DRESS]: turns }) });
+    const maker = h.metis.fakeImageMaker;
+    const phone = newPhone();
+    const sent = await textWithPictures(h, phone, { body: DRESS, pictures: [await jpeg()] });
+    await h.metis.pictureWork.idle();
+    expect(lastOutputs(h)[0]).toMatchObject({ ok: false, status: "reply_first" });
+    expect(maker?.attempts).toBe(1);
+
+    await runAgain(h, accepted(sent.result));
+    await h.metis.pictureWork.idle();
+    const outputs = lastOutputs(h);
+    expect(outputs[0]).toMatchObject({ ok: true, status: "settled" });
+    expect(outputs[2]).toMatchObject({ ok: true, status: "settled" });
+    const scope = await h.scopeFor(phone);
+    expect(await actionsOfKind(scope, "picture.make")).toHaveLength(1);
+    expect(await makesOf(scope)).toHaveLength(1);
+    expect(maker?.attempts).toBe(1);
+    expect(h.messaging.sent.map((entry) => entry.message.body)).toEqual([
+      "Lovely. One moment.",
+      ["Here is the picture you asked for:", "- Monday", MADE_BY_AI_LINE].join("\n"),
+    ]);
+  });
+
+  it("records one request for an event, whatever a second call in the same run asks for", async () => {
+    const turns: Turn = (request, outputs) => {
+      const [photo] = whatTheModelKnows(request).her_pictures as { picture_id: string }[];
+      const entry = (label: string) => ({
+        label,
+        description: "A coat.",
+        uses: [photo?.picture_id],
+      });
+      if (outputs.length === 0) {
+        return [call("make_pictures", { pictures: [entry("Monday")] })];
+      }
+      if (outputs.length === 1) {
+        return [call("make_pictures", { pictures: [entry("Tuesday"), entry("Wednesday")] })];
+      }
+      return undefined;
+    };
+    const h = harness(database, {
+      script: byHerText({
+        Hi: (_request, outputs) =>
+          outputs.length === 0 ? [call("reply_to_customer", { text: "Hello." })] : undefined,
+        [DRESS]: turns,
+      }),
+      pictureWorkMode: "manual",
+    });
+    const phone = newPhone();
+    await h.text(phone, "Hi");
+    await textWithPictures(h, phone, { body: DRESS, pictures: [await jpeg()] });
+    const outputs = lastOutputs(h);
+    expect(outputs[0]).toMatchObject({ ok: true, status: "being_made", pictures: 1 });
+    // The second call is told of the first request, and adds nothing.
+    expect(outputs[1]).toMatchObject({ ok: true, status: "being_made" });
+    expect(outputs[1]).not.toHaveProperty("pictures");
+    const scope = await h.scopeFor(phone);
+    expect(await actionsOfKind(scope, "picture.make")).toHaveLength(1);
+    expect((await makesOf(scope)).map((row) => row.label)).toEqual(["Monday"]);
+    await h.metis.pictureWork.drain();
+    expect(h.metis.fakeImageMaker?.attempts).toBe(1);
+    expect(await makesOf(scope)).toHaveLength(1);
+  });
+
   it("is not offered to a run started by outside content, and is refused there", async () => {
     expect(toolsFor("customer").map((tool) => tool.name)).toContain("make_pictures");
     expect(toolsFor("third_party").map((tool) => tool.name)).not.toContain("make_pictures");
@@ -1180,6 +1326,16 @@ describe("the fixed wording", () => {
     });
     expect(picturesMadeText([row(1, "made"), row(2, "failed", MAKE_ERRORS.rules)]).body).toBe(
       `Here is the picture you asked for:\n- Day 1\n1 more could not be made, and I have not tried again.\n${MADE_BY_AI_LINE}`,
+    );
+    // Failures first, then the outcomes nobody knows, each line written for its count.
+    expect(
+      picturesMadeText([row(1, "made"), row(2, "failed", MAKE_ERRORS.refused), row(3, "unknown")])
+        .body,
+    ).toBe(
+      `Here is the picture you asked for:\n- Day 1\n1 more could not be made, and I have not tried again.\nFor 1 more I could not confirm whether it was made. I have not tried again.\n${MADE_BY_AI_LINE}`,
+    );
+    expect(picturesMadeText([row(1, "made"), row(2, "unknown"), row(3, "unknown")]).body).toBe(
+      `Here is the picture you asked for:\n- Day 1\nFor 2 more I could not confirm whether they were made. I have not tried again.\n${MADE_BY_AI_LINE}`,
     );
     expect(picturesMadeText([row(1, "failed", MAKE_ERRORS.rules), row(2, "unknown")])).toEqual({
       body: PICTURES_UNKNOWN_TEXT,
