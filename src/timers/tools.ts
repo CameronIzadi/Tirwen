@@ -132,15 +132,17 @@ async function watchSheHas(
     )
     .orderBy(asc(watches.createdAt))
     .limit(200);
-  // A re-run of this event must not make a second watch. The end of the stretch tells
-  // two watches of one event apart: the start is moved up to now, so it can differ
-  // between two tries.
+  // A re-run of this event must not make a second watch. The watch an earlier try made
+  // has the same end, and a start that is no later: a start in the past is moved up to
+  // now, so a later try asks for a later one. A second call in one run that asks for an
+  // earlier start is asking for more, and is not this watch.
   const mine = hers.find(
     (watch) =>
       watch.createdByEventId === ctx.eventId &&
       watch.connectedBusinessId === asked.businessId &&
       sameServices(watch.serviceIds, asked.serviceIds) &&
-      watch.windowTo.getTime() === asked.to.getTime(),
+      watch.windowTo.getTime() === asked.to.getTime() &&
+      watch.windowFrom.getTime() <= asked.from.getTime(),
   );
   if (mine) {
     return { watch: mine, status: "watching" };
@@ -162,7 +164,7 @@ async function watchSheHas(
 }
 
 /** What the model is told about the watch, or about the cap. */
-function watchAnswer(made: WatchSheHas, openNow: number): ToolOutput {
+function watchAnswer(made: WatchSheHas, openNow: number | undefined): ToolOutput {
   if ("tooMany" in made) {
     return {
       ok: false,
@@ -175,10 +177,11 @@ function watchAnswer(made: WatchSheHas, openNow: number): ToolOutput {
     watch_id: made.watch.id,
     place: made.watch.businessName,
     until: made.watch.windowTo.toISOString(),
-    open_now: openNow,
+    // Left out when the business was not asked just now: an old count is not what is open.
+    ...(openNow === undefined ? {} : { open_now: openNow }),
     note: [
       "Code will text her the numbered times if a new one opens. Tell her you are watching, and until when.",
-      ...(openNow > 0
+      ...(openNow !== undefined && openNow > 0
         ? ["The times that are open now will not be reported as new. find_open_times shows them."]
         : []),
     ].join(" "),
@@ -318,7 +321,7 @@ const watchOpenTimes: ToolDef<z.infer<typeof watchArgs>> = {
       watchSheHas(tx, ctx, asked, now, settings.watchMaxLive),
     );
     if (early) {
-      return watchAnswer(early, "watch" in early ? early.watch.snapshot.length : 0);
+      return watchAnswer(early, undefined);
     }
     if (!mayRead()) {
       return SET_UP_ENOUGH;

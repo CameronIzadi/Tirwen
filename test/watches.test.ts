@@ -1427,7 +1427,9 @@ describe("what a second model's review of watches found", () => {
 
     // Asked in a later run for a watch she has: its open times are not read again.
     const again = await use(phone, "You are watching Saturday, yes?", watchLuna);
-    expect(again).toMatchObject({ ok: true, status: "already_watching", open_now: 1 });
+    expect(again).toMatchObject({ ok: true, status: "already_watching" });
+    // The business was not asked, so nothing is said about what is open now.
+    expect(again).not.toHaveProperty("open_now");
     expect(counting.asked).toBe(2);
     expect(await allWatches(h)).toHaveLength(2);
   });
@@ -1471,5 +1473,52 @@ describe("what a second model's review of watches found", () => {
     expect((await pass(h, 15)).raised).toBe(1);
     expect(h.messaging.bodies(phone)).toEqual([found(`1. ${PRIYA_LINE}`)]);
     expect(await offersOf(scope)).toMatchObject([{ serviceId: "haircut", staffId: "priya" }]);
+  });
+});
+
+describe("what the last check of the watch fixes found", () => {
+  it("does not take a wider watch asked for in the same run for the narrower one it has just made", async () => {
+    const { h, use, fake } = await rig({ slots: [] });
+    const { phone } = await newCustomer(h);
+    const AFTERNOON = "2026-11-14T12:00:00-05:00";
+    await use(phone, "Watch Saturday afternoon. No, all of Saturday", () => [
+      {
+        name: "watch_open_times",
+        args: { place: "Luna", service: "haircut", from: AFTERNOON, to: TO },
+      },
+      { name: "watch_open_times", args: { place: "Luna", service: "haircut", from: FROM, to: TO } },
+    ]);
+    const made = await allWatches(h);
+    expect(made.map((watch) => watch.windowFrom.toISOString())).toEqual([
+      "2026-11-14T17:00:00.000Z",
+      "2026-11-14T05:00:00.000Z",
+    ]);
+
+    // A morning time opens. Only the whole-day watch covers it.
+    fake.addSlot("luna-salon", DANA);
+    expect((await pass(h, 15)).raised).toBe(1);
+    expect(h.messaging.bodies(phone)).toEqual([found(`1. ${DANA_LINE}`)]);
+  });
+
+  it("tells her a time again when the text that showed it was reported as not delivered", async () => {
+    const { h, use, fake } = await rig({ slots: [] });
+    const { phone } = await newCustomer(h);
+    await use(phone, WATCH, watchLuna);
+    fake.addSlot("luna-salon", DANA);
+    expect((await pass(h, 15)).raised).toBe(1);
+    expect(h.messaging.bodies(phone)).toEqual([found(`1. ${DANA_LINE}`)]);
+    // The provider took that text and then reports that it never reached her.
+    const first = h.messaging.sent.at(-1);
+    expect(await h.metis.outbox.markUndelivered(h.messaging.name, first?.providerRef ?? "")).toBe(
+      true,
+    );
+
+    // The time goes and comes back, so it is new to the watch again after its rest.
+    fake.removeSlot("luna-salon", DANA.startsAt, DANA.staffId);
+    expect((await pass(h, 121)).raised).toBe(0);
+    fake.addSlot("luna-salon", DANA);
+    expect((await pass(h, 15)).raised).toBe(1);
+    // The offer on the undelivered list is not one she is holding, so she is told.
+    expect(h.messaging.bodies(phone)).toEqual([found(`1. ${DANA_LINE}`), found(`2. ${DANA_LINE}`)]);
   });
 });

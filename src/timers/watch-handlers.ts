@@ -13,7 +13,7 @@ import { lengthMinutes, whenText } from "../booking/wording.js";
 import type { Clock } from "../core/clock.js";
 import { idempotencyKey } from "../core/ids.js";
 import { ensureCustomerConversation, lockCustomer } from "../db/queries.js";
-import { connectedBusinesses, offers, type TimerKind, watches } from "../db/schema.js";
+import { actions, connectedBusinesses, offers, type TimerKind, watches } from "../db/schema.js";
 import { dispatchTimerText, type KindHandler, sendTimerText } from "./handlers.js";
 import { TIMER_LIMITS } from "./settings.js";
 import { bookable, keyService, keyStart, slotKey } from "./watch.js";
@@ -175,12 +175,15 @@ export function watchHandlers(deps: WatchHandlersDeps): Partial<Record<TimerKind
           startsAt: offers.startsAt,
         })
         .from(offers)
+        .innerJoin(actions, eq(offers.textActionId, actions.id))
         .where(
           and(
             eq(offers.connectedBusinessId, business.id),
             isNotNull(offers.shownSeq),
             isNull(offers.retiredAt),
             gt(offers.expiresAt, now),
+            // A text the provider later reported as not delivered did not show her anything.
+            isNull(actions.undeliveredAt),
           ),
         );
       const held = new Set(holding.map(slotKey));

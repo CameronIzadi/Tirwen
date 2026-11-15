@@ -722,3 +722,67 @@ Each fix in these two rounds was then taken out in turn, 44 removals in all, to 
 It listed six fault-only cases, all already among the README's limits. These two fixes have been read by no second model.
 
 Fix-removal over these last two steps: eleven removals, each caught by a test.
+
+## Reminders and watches (15 November 2026)
+
+The timer mechanism, appointment reminders, upkeep nudges and watches for open times were built on the branch `watches` against the contract in `docs/timers.md`. GPT-6.1 Sol reviewed them at its highest effort, read-only, in two jobs of one area each, and then checked the fixes for each area once. The rule for this work was set before it started: fix what can happen in ordinary use with one small fix and one test, write down what needs a fault or an unusual input, and stop after two rounds whatever the verdict says. All four verdicts were "fail".
+
+### The timer mechanism and the reminders: first round (commit `94fe1ad`, 764 tests)
+
+Five findings, all reproduced.
+
+| What it found                                                                                                                             | What was done                                                                                                                                                                   |
+| ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A timer raised a second before her quiet hours was sent a second after they began, because the hours were checked only when it was raised | Fixed. Nothing is raised, and no watch is polled, in the ten minutes before quiet hours (`mustWait`). `timers`: "raises nothing in the last minutes before her quiet hours"     |
+| Five hundred timers held back by quiet hours filled every pass, and a customer behind them who could be texted was never reached          | Fixed. Who may be texted is decided for each customer first, and only then are timers read. `timers`: "is not kept waiting by any number of timers of a customer who is asleep" |
+| A text written down by a try that died was sent by the next try though the appointment had changed in between                             | Listed. It needs a crash, and housekeeping sends an approved text after two minutes in any case. The second try now sends that text first and records what became of it         |
+| Two workers, one of whose hand-overs failed, raised a fourth timer past the cap of three                                                  | Listed. It needs two workers and a failure at the same moment                                                                                                                   |
+| Deleting an upkeep item deleted its timers, and with them the record the daily cap counts: six nudges went out within minutes             | Fixed. The link is emptied and the timer row stays (`ON DELETE SET NULL` on that one column). `reminders`: "still counts the nudges of deleted items toward her day"            |
+
+It also said that no test exercised the links that pair a timer or a watch with the customer id. One was added: `timers`: "will not link a timer or a watch to another customer's rows, whoever writes it".
+
+### The check of those fixes (commit `d86c5f8`)
+
+The margin before quiet hours: fixed, on eighteen boundary cases. The two findings left as limits: described accurately. Three things were new:
+
+| What it found                                                                                                                         | What was done                                                                                                                                                                                                  |
+| ------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| With 5,000 customers all asleep and all waiting longer, a customer behind them still waits                                            | Listed. A pass looks at 5,000 waiting customers                                                                                                                                                                |
+| A database migrated at the earlier commit would keep the old cascading link, because a migration was edited                           | Not a fault here: the two migrations were on this branch only, and a migration is frozen once it is on `main`                                                                                                  |
+| Timers left behind by deleted items were raised, said nothing, and used up her three places, so three real nudges were held for a day | Fixed. The cap counts only timers that sent a text, may have, or are still waiting for their run. `timers`: "does not count a timer that had nothing to say toward her day". No second model has read this fix |
+
+### The watches: first round (commit `d86c5f8`, 805 tests)
+
+Nine findings, all reproduced.
+
+| What it found                                                                                                                 | What was done                                                                                                                                                                                         |
+| ----------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A watch asked for on another day was answered with the watch she already had, and the other day was never looked at           | Fixed. A watch answers a request only if it covers the whole stretch and every service. `watches`: "makes a second watch for another stretch of time, and reports a time that opens in it"            |
+| With five new times, all five went into the snapshot and three into the text, so the other two were never reported            | Fixed. The ones that did not fit stay out of the snapshot and are reported at the next poll. `watches`: "reports the new times that did not fit in one text at the watch's next poll, and none twice" |
+| Two watches whose services overlapped each texted her the same time                                                           | Fixed. A time already on a list she is holding is left out. `watches`: "tells her once about a time that two of her watches both found"                                                               |
+| A found time waiting in the queue was texted after she had booked at that business                                            | Fixed. The run asks, under her lock, whether she has booked there since, and ends the watch. `watches`: "sends nothing for a found time when she booked there before the run, and ends the watch"     |
+| Twelve calls of the tool in one run made twelve reads of a calendar and one watch                                             | Fixed. Two calls in a run may reach a calendar, and a request that makes no new watch reads no open times. `watches`: "lets one run set up two watches at most"                                       |
+| The two hours of rest are counted from the poll, so with a slow queue the business was asked again 110 minutes after the text | Listed as it is                                                                                                                                                                                       |
+| A time that started while the business was being asked again was still shown                                                  | Fixed. The clock is read after the business has answered. `watches`: "sends nothing when the time passes while the business is asked again"                                                           |
+| Two services with one name gave two lines that read the same, where a look she asked for shows one                            | Fixed. The same test of sameness as in `find_open_times`. `watches`: "shows one line for two times that would read the same in every word"                                                            |
+| A list written down by a try that died was sent by the next try though the watch had been stopped and the time had gone       | Listed. It needs a crash, as for a reminder                                                                                                                                                           |
+
+It also noted that a time that closes and opens again is reported again, which is what comparing with the last snapshot means, and that is now written down.
+
+### The check of those fixes (commit `bcd13f2`, 813 tests)
+
+Fixed: the booking before a queued report, the clock, and the lines that read the same. The two listed findings: described accurately. Four were found partly fixed:
+
+| What it found                                                                                                                                  | What was done                                                                                                                                                             |
+| ---------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Two calls in one run, first for Saturday afternoon and then for all of Saturday, gave one watch, for the afternoon                             | Fixed. The watch an earlier try made must also start no later than what is asked. `watches`: "does not take a wider watch asked for in the same run for the narrower one" |
+| A list the provider reported as not delivered still counted as one she was holding, so a second watch kept quiet about the time                | Fixed. Such a list is not one she holds. `watches`: "tells her a time again when the text that showed it was reported as not delivered"                                   |
+| Asked again for a watch she has, the tool gave the count of open times from when the watch was made as if it were today's                      | Fixed. No count is given when the business was not asked                                                                                                                  |
+| A business that lists one service twice under one name, with more than three such times opening at once, can put one time in two texts running | Listed. It needs an unusual calendar                                                                                                                                      |
+
+### Where reminders and watches stand
+
+- 815 tests pass, with 9 more that run only on a real Postgres server, which was not run for this work.
+- The three fixes of the last table, and the cap fix above, have a test each that fails without the fix, and have not been read by a second model.
+- No review looked at `src/booking/lists.ts` against `find_open_times` line by line beyond the watch job's comparison, which found the numbering, the one-list rule, the retiring and the shown marks to match.
+- Not run: Inngest's dev server, Inngest's cloud, a real or hosted Postgres, and two workers at the same moment.
