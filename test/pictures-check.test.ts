@@ -4,6 +4,8 @@
 import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import {
+  AVIF_MAX_PIXELS,
+  brandsOf,
   checkMadePicture,
   checkPicture,
   KEPT_MAX_SIDE,
@@ -13,6 +15,8 @@ import {
 } from "../src/pictures/check.js";
 import {
   avif,
+  avifCalledGenericHeif,
+  avifGrid,
   avifStatingSize,
   avifWithProperty,
   avifWithSequenceBrand,
@@ -293,12 +297,122 @@ describe("an AVIF", () => {
     );
     expect(await corners((await checkPicture(deep, LIMITS)).bytes)).toBe("64x48 RRRR");
     const large = new Uint8Array(
-      await sharp({ create: { width: 4000, height: 3000, channels: 3, background: "#804020" } })
+      await sharp({ create: { width: 3200, height: 2400, channels: 3, background: "#804020" } })
         .avif({ effort: 0 })
         .toBuffer(),
     );
     const kept = await checkPicture(large, LIMITS);
     expect([kept.width, kept.height]).toEqual([KEPT_MAX_SIDE, 1152]);
+  });
+
+  it("has a pixel limit of its own, 8 million, and the other types keep theirs", async () => {
+    expect(AVIF_MAX_PIXELS).toBe(8_000_000);
+    expect(AVIF_MAX_PIXELS).toBeLessThan(MAX_INPUT_PIXELS);
+    // Nine million pixels: over the limit for an AVIF, and an ordinary photo otherwise.
+    const create = { width: 3000, height: 3000, channels: 3, background: "#804020" } as const;
+    const asAvif = new Uint8Array(await sharp({ create }).avif({ effort: 0 }).toBuffer());
+    expect((await refusal(checkPicture(asAvif, LIMITS))).reason).toBe("too_many_pixels");
+    for (const same of [
+      await sharp({ create }).jpeg().toBuffer(),
+      await sharp({ create }).png().toBuffer(),
+      await sharp({ create }).webp().toBuffer(),
+    ]) {
+      await expect(checkPicture(new Uint8Array(same), LIMITS)).resolves.toMatchObject({
+        width: KEPT_MAX_SIDE,
+        height: KEPT_MAX_SIDE,
+      });
+    }
+    // Just under the limit, an AVIF is taken.
+    const under = new Uint8Array(
+      await sharp({ create: { ...create, width: 2828, height: 2828 } })
+        .avif({ effort: 0 })
+        .toBuffer(),
+    );
+    expect(2828 * 2828).toBeLessThanOrEqual(AVIF_MAX_PIXELS);
+    await expect(checkPicture(under, LIMITS)).resolves.toMatchObject({ width: KEPT_MAX_SIDE });
+  });
+
+  it("made of a grid of tiles is refused before it is decoded, and the refusal names what it was", async () => {
+    // A reviewer's file: a grid that states 64 by 48 over one tile of 42 million pixels.
+    // The decoder alone takes it and decodes the whole tile.
+    const tile = new Uint8Array(
+      await sharp({ create: { width: 7000, height: 6000, channels: 3, background: "#123456" } })
+        .avif({ effort: 0 })
+        .toBuffer(),
+    );
+    const small = avifGrid(tile, 1, 1, 64, 48);
+    expect(small.length).toBeLessThan(4000);
+    expect(Buffer.from(small).includes("grid")).toBe(true);
+    const started = Date.now();
+    const error = await refusal(checkPicture(small, LIMITS));
+    expect(error.reason).toBe("not_a_photo_type");
+    expect(error.detected).toBe("image/avif-grid");
+    // Decoding that tile takes most of a second. Reading the boxes takes none of it.
+    expect(Date.now() - started).toBeLessThan(300);
+
+    // And a plain grid of four small tiles, which nothing is wrong with.
+    const four = avifGrid(await avif(64, 64), 2, 2, 128, 128);
+    const plain = await refusal(checkPicture(four, LIMITS));
+    expect(plain.reason).toBe("not_a_photo_type");
+    expect(plain.detected).toBe("image/avif-grid");
+    // The tile both were built from is a good picture by itself.
+    await expect(checkPicture(await avif(64, 64), LIMITS)).resolves.toMatchObject({ width: 64 });
+  });
+
+  it("that calls itself generic HEIF goes to the AVIF decoder, not the HEIC one", async () => {
+    // A reviewer's file: a 10-bit AVIF from sharp with its major brand changed to mif1,
+    // and avif still among its compatible brands.
+    const deep = new Uint8Array(
+      await sharp({ create: { width: 64, height: 48, channels: 3, background: "#ff0000" } })
+        .avif({ bitdepth: 10, lossless: true })
+        .toBuffer(),
+    );
+    const generic = avifCalledGenericHeif(deep);
+    expect(Buffer.from(generic).toString("latin1", 4, 12)).toBe("ftypmif1");
+    expect(brandsOf(generic)).toEqual({ major: "mif1", compatible: ["mif1", "avif", "miaf"] });
+    expect(await corners((await checkPicture(generic, LIMITS)).bytes)).toBe("64x48 RRRR");
+    // Every rule for an AVIF holds for it: the limit of its own, and no grid.
+    const large = new Uint8Array(
+      await sharp({ create: { width: 3000, height: 3000, channels: 3, background: "#804020" } })
+        .avif({ effort: 0 })
+        .toBuffer(),
+    );
+    expect((await refusal(checkPicture(avifCalledGenericHeif(large), LIMITS))).reason).toBe(
+      "too_many_pixels",
+    );
+    const grid = avifCalledGenericHeif(avifGrid(await avif(64, 64), 2, 2, 128, 128));
+    expect((await refusal(checkPicture(grid, LIMITS))).detected).toBe("image/avif-grid");
+  });
+
+  it("is told by its brands only when its first box is laid out exactly", () => {
+    const ftyp = (size: number, ...brands: string[]) => {
+      const bytes = Buffer.alloc(8 + brands.length * 4 + 8);
+      bytes.writeUInt32BE(size, 0);
+      bytes.write("ftyp", 4, "latin1");
+      // The major brand, four bytes of version, then the compatible brands.
+      bytes.write(brands[0] ?? "", 8, "latin1");
+      brands.slice(1).forEach((brand, i) => {
+        bytes.write(brand, 16 + i * 4, "latin1");
+      });
+      return new Uint8Array(bytes);
+    };
+    expect(brandsOf(ftyp(24, "mif1", "avif", "miaf"))).toEqual({
+      major: "mif1",
+      compatible: ["avif", "miaf"],
+    });
+    expect(brandsOf(ftyp(16, "mif1"))).toEqual({ major: "mif1", compatible: [] });
+    // A size that is too small, not a whole number of brands, past the end of the file,
+    // or longer than any real list; and a first box of another type.
+    expect(brandsOf(ftyp(12, "mif1", "avif"))).toBeUndefined();
+    expect(brandsOf(ftyp(22, "mif1", "avif", "miaf"))).toBeUndefined();
+    expect(brandsOf(ftyp(4000, "mif1", "avif"))).toBeUndefined();
+    expect(
+      brandsOf(new Uint8Array(Buffer.concat([ftyp(16 + 65 * 4, "mif1"), Buffer.alloc(400)]))),
+    ).toBeUndefined();
+    const other = ftyp(24, "mif1", "avif", "miaf");
+    other.set(Buffer.from("free", "latin1"), 4);
+    expect(brandsOf(other)).toBeUndefined();
+    expect(brandsOf(new Uint8Array(8))).toBeUndefined();
   });
 
   it("over the pixel limit by its header is refused before it is decoded", async () => {
@@ -315,10 +429,15 @@ describe("an AVIF", () => {
     expect(
       (await refusal(checkPicture(avifStatingSize(await avif(), 7000, 6000), LIMITS))).reason,
     ).toBe("too_many_pixels");
+    // One pixel row over the AVIF limit by its header is refused the same way.
+    expect(
+      (await refusal(checkPicture(avifStatingSize(await avif(), 4000, 2001), LIMITS))).reason,
+    ).toBe("too_many_pixels");
     // Right at the limit by its header, it gets as far as the decoder, which finds a
     // picture of another size.
+    expect(4000 * 2000).toBe(AVIF_MAX_PIXELS);
     expect(
-      (await refusal(checkPicture(avifStatingSize(await avif(), 8000, 5000), LIMITS))).reason,
+      (await refusal(checkPicture(avifStatingSize(await avif(), 4000, 2000), LIMITS))).reason,
     ).toBe("unreadable");
   });
 

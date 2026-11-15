@@ -2,11 +2,18 @@
 // docs/pictures.md is the contract: "Only an ordinary photo" and "Nothing but the picture
 // is kept".
 //
-// Nothing here reads a file's bytes by hand. The type comes from `file-type`, the decode
-// and the new JPEG from `sharp` (libvips), and an iPhone's HEIC from `heic-decode`
+// Nothing here reads a picture's bytes by hand. The type comes from `file-type`, the
+// decode and the new JPEG from `sharp` (libvips), and an iPhone's HEIC from `heic-decode`
 // (libheif compiled to WebAssembly), because sharp's prebuilt binaries do not read HEIC.
 // An AVIF, which is what many websites serve, is decoded in WebAssembly too: avif.ts says
-// how, and what of that path has never met a real file.
+// how, and what of that path has never met a real file. The one thing read by hand is the
+// list of brands in a file's first box, to tell an AVIF that calls itself generic HEIF
+// from an iPhone's photo (`brandsOf`).
+//
+// HEIC and AVIF decodes take turns, one at a time for the whole process, and libheif is
+// started so that it prints nothing: decoders.ts. heic-decode's own code still writes a
+// line to the console for a file it cannot parse: the line holds libheif's words and
+// nothing of hers.
 //
 // THE HEIC PATH HAS NEVER BEEN RUN ON A REAL iPHONE PHOTO. Its tests cover the wiring
 // only: no HEIC file can be made here to test with. Not verified: that a real photo
@@ -14,7 +21,10 @@
 // own boxes, and whether heic-decode applies it is not documented), and how much memory
 // a full-size photo takes. The decode is synchronous work inside the library: it blocks
 // the whole server for as long as it takes, which for a 12-megapixel photo may be a
-// second or more. A worker thread would fix that and is not built.
+// second or more. libheif's WebAssembly memory grows to what the largest photo so far
+// needed and is never given back: how much that is for an iPhone's photo is not known,
+// because none could be decoded here. A separate process for decoding would fix all of
+// this and is not built: the README lists it as something to do before real customers.
 //
 // Known and accepted: a PNG or WebP with see-through parts comes out with those parts
 // black, because a JPEG has no transparency.
@@ -22,10 +32,18 @@
 import { fileTypeFromBuffer } from "file-type";
 import sharp, { type Sharp } from "sharp";
 import { decodeAvif, type Turn } from "./avif.js";
+import { inTurn, loadLibheif } from "./decoders.js";
 import { type CheckedPicture, KEPT_MEDIA_TYPE } from "./types.js";
 
 /** The most pixels a photo may have, width times height. An iPhone's largest is 48 million in ProRAW and 12 or 24 otherwise. */
 export const MAX_INPUT_PIXELS = 40_000_000;
+/**
+ * The most pixels an AVIF may have. Far lower than the rest, because of what its decoder
+ * costs: a reviewer measured a valid AVIF of 40 million pixels blocking the process for
+ * 2.1 to 4.4 seconds with 934 to 1,755 MiB in use at the peak. Pictures on web pages are
+ * well under 8 million, and no camera writes AVIF.
+ */
+export const AVIF_MAX_PIXELS = 8_000_000;
 /** The longer side of a kept picture, in pixels. */
 export const KEPT_MAX_SIDE = 1536;
 /** How long one decode and encode may take. */
@@ -74,8 +92,8 @@ export class NotAPhoto extends Error {
     /**
      * For a file of the wrong type: the type its own bytes showed, as the type library
      * names it, or undefined when it could not tell. It is one of that library's fixed
-     * names, or the one fixed name this file gives an animated AVIF, never anything read
-     * out of the file, so it is safe in a log line.
+     * names, or one of the two fixed names this file gives an animated AVIF and an AVIF
+     * made of tiles, never anything read out of the file, so it is safe in a log line.
      */
     readonly detected?: string | undefined,
   ) {
@@ -95,6 +113,54 @@ const DECODED_BY_LIBHEIF = new Set(["image/heic", "image/heif"]);
 const AVIF = "image/avif";
 /** What an animated AVIF is called in a refusal. A name fixed here, on the pattern of the HEIF sequence types. */
 const AVIF_SEQUENCE = "image/avif-sequence";
+/** What an AVIF made of a grid of tiles, or derived from other pictures, is called in a refusal. */
+const AVIF_GRID = "image/avif-grid";
+
+/** More brands than any real file lists. */
+const MOST_BRANDS = 64;
+
+/**
+ * The brands a file of the HEIF family states in its first box: the major one and the
+ * compatible ones. Undefined unless the box is exactly as the format lays it out, whole
+ * and inside the file. Exported for its tests.
+ */
+export function brandsOf(bytes: Uint8Array): { major: string; compatible: string[] } | undefined {
+  if (bytes.length < 16) {
+    return undefined;
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const size = view.getUint32(0);
+  const word = (at: number) => String.fromCharCode(...bytes.subarray(at, at + 4));
+  // A size, "ftyp", the major brand, a version, then compatible brands of four bytes each.
+  if (
+    size < 16 ||
+    size > bytes.length ||
+    (size - 16) % 4 !== 0 ||
+    (size - 16) / 4 > MOST_BRANDS ||
+    word(4) !== "ftyp"
+  ) {
+    return undefined;
+  }
+  const compatible: string[] = [];
+  for (let at = 16; at < size; at += 4) {
+    compatible.push(word(at));
+  }
+  return { major: word(8), compatible };
+}
+
+/**
+ * An AVIF may name the whole HEIF family as its major brand (`mif1`) and AVIF only among
+ * its compatible ones, and the type library goes by the major brand alone. Such a file
+ * went to the HEIC decoder, which cannot read AV1.
+ */
+function isAvifByItsBrands(bytes: Uint8Array): boolean {
+  const brands = brandsOf(bytes);
+  return (
+    brands !== undefined &&
+    brands.major === "mif1" &&
+    (brands.compatible.includes("avif") || brands.compatible.includes("avis"))
+  );
+}
 
 type Input =
   | { bytes: Uint8Array }
@@ -178,8 +244,9 @@ async function decodeHeic(
   let tooLarge = false;
   try {
     // Loaded only when a HEIC arrives: the decoder is several megabytes of WebAssembly.
-    const { default: decode } = await import("heic-decode");
-    const found = await decode.all({ buffer: bytes });
+    // heic-decode is given the copy of libheif that prints nothing.
+    const { default: build } = await import("heic-decode/lib.js");
+    const found = await build(await loadLibheif()).all({ buffer: bytes });
     try {
       const first = found[0];
       if (!first || !(first.width > 0) || !(first.height > 0)) {
@@ -210,13 +277,16 @@ async function decodeHeic(
 
 /** An AVIF still, decoded to raw pixels outside libvips. See avif.ts. */
 async function decodeAvifStill(bytes: Uint8Array): Promise<Extract<Input, { pixels: Uint8Array }>> {
-  const decoded = await decodeAvif(bytes, MAX_INPUT_PIXELS);
+  const decoded = await decodeAvif(bytes, AVIF_MAX_PIXELS);
   if (!("refused" in decoded)) {
     return decoded;
   }
   if (decoded.refused === "sequence") {
     // An animation is not a photo, as the HEIF sequence types are not.
     throw new NotAPhoto("not_a_photo_type", AVIF_SEQUENCE);
+  }
+  if (decoded.refused === "grid") {
+    throw new NotAPhoto("not_a_photo_type", AVIF_GRID);
   }
   throw new NotAPhoto(decoded.refused);
 }
@@ -236,11 +306,13 @@ export async function checkPicture(
     throw new NotAPhoto("too_many_bytes");
   }
   const mime = await realType(bytes);
-  if (mime !== undefined && DECODED_BY_LIBHEIF.has(mime)) {
-    return reencode(await decodeHeic(bytes));
+  // The pixels of a decoded photo are held until its JPEG is written, so the turn covers
+  // both steps.
+  if (mime === AVIF || (mime === "image/heif" && isAvifByItsBrands(bytes))) {
+    return inTurn(async () => reencode(await decodeAvifStill(bytes)));
   }
-  if (mime === AVIF) {
-    return reencode(await decodeAvifStill(bytes));
+  if (mime !== undefined && DECODED_BY_LIBHEIF.has(mime)) {
+    return inTurn(async () => reencode(await decodeHeic(bytes)));
   }
   if (mime === undefined || !DECODED_BY_SHARP.has(mime)) {
     throw new NotAPhoto("not_a_photo_type", mime);

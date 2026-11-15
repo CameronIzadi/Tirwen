@@ -247,6 +247,149 @@ export function avifWithSequenceBrand(original: Uint8Array): Uint8Array {
   return new Uint8Array(file);
 }
 
+/** A copy of an AVIF whose major brand is the HEIF family's own, with AVIF left among its compatible brands. */
+export function avifCalledGenericHeif(original: Uint8Array): Uint8Array {
+  const file = Buffer.from(original);
+  if (!file.toString("latin1", 16, file.readUInt32BE(0)).includes("avif")) {
+    throw new Error("the test AVIF does not list avif among its compatible brands");
+  }
+  file.write("mif1", 8, "latin1");
+  return new Uint8Array(file);
+}
+
+/** One box: its size, its four-letter type and what it holds. */
+function box(type: string, ...parts: Uint8Array[]): Buffer {
+  const body = Buffer.concat(parts);
+  const head = Buffer.alloc(8);
+  head.writeUInt32BE(body.length + 8, 0);
+  head.write(type, 4, "latin1");
+  return Buffer.concat([head, body]);
+}
+/** A box that starts with a version and three bytes of flags, all zero unless given. */
+const fullBox = (type: string, version: number, ...parts: Uint8Array[]): Buffer =>
+  box(type, Buffer.from([version, 0, 0, 0]), ...parts);
+const u16 = (...values: number[]): Buffer => {
+  const out = Buffer.alloc(values.length * 2);
+  values.forEach((value, i) => {
+    out.writeUInt16BE(value, i * 2);
+  });
+  return out;
+};
+const u32 = (...values: number[]): Buffer => {
+  const out = Buffer.alloc(values.length * 4);
+  values.forEach((value, i) => {
+    out.writeUInt32BE(value, i * 4);
+  });
+  return out;
+};
+
+/**
+ * An AVIF whose main picture is a grid of tiles, built box by box around the coded picture
+ * of an AVIF sharp wrote (one without alpha or metadata), which is used for every tile.
+ * The output size is what the grid's own boxes state, and it need not be the tiles' size
+ * added up: that is the point of one of the tests.
+ */
+export function avifGrid(
+  tile: Uint8Array,
+  columns: number,
+  rows: number,
+  outputWidth: number,
+  outputHeight: number,
+): Uint8Array {
+  const file = Buffer.from(tile);
+  const { ipco, pitm, iloc } = avifBoxes(file);
+  // Where the tile's coded picture is: the one item of a plain file.
+  const mainItem = file.readUInt16BE(pitm.at + 12);
+  const version = file[iloc.at + 8] ?? 0;
+  // Offsets and lengths of four bytes, and a base offset of four bytes or none.
+  const baseSize = (file[iloc.at + 13] ?? 0) >> 4;
+  if (
+    version > 1 ||
+    file[iloc.at + 12] !== 0x44 ||
+    (baseSize !== 0 && baseSize !== 4) ||
+    file.readUInt16BE(iloc.at + 14) !== 1
+  ) {
+    throw new Error("the test AVIF is not a plain one-item file");
+  }
+  let at = iloc.at + 16;
+  if (file.readUInt16BE(at) !== mainItem) {
+    throw new Error("the test AVIF's one item is not its main picture");
+  }
+  at += version === 0 ? 4 : 6;
+  const base = baseSize === 4 ? file.readUInt32BE(at) : 0;
+  at += baseSize;
+  if (file.readUInt16BE(at) !== 1) {
+    throw new Error("the test AVIF's picture is in more than one piece");
+  }
+  const codedAt = base + file.readUInt32BE(at + 2);
+  const coded = file.subarray(codedAt, codedAt + file.readUInt32BE(at + 6));
+  const property = (type: string): Buffer => {
+    const found = findBox(file, ipco.at + 8, ipco.at + ipco.size, type);
+    return file.subarray(found.at, found.at + found.size);
+  };
+
+  const tiles = columns * rows;
+  const grid = tiles + 1;
+  const tileIds = Array.from({ length: tiles }, (_, i) => i + 1);
+  // A grid's own data: a version, flags, rows and columns less one, and the output size.
+  const gridData = Buffer.concat([
+    Buffer.from([0, 0, rows - 1, columns - 1]),
+    u16(outputWidth, outputHeight),
+  ]);
+  const item = (id: number, type: string) =>
+    fullBox("infe", 2, u16(id, 0), Buffer.from(type, "latin1"), Buffer.from([0]));
+  const meta = (dataAt: number): Buffer =>
+    fullBox(
+      "meta",
+      0,
+      fullBox("hdlr", 0, u32(0), Buffer.from("pict", "latin1"), Buffer.alloc(13)),
+      fullBox("pitm", 0, u16(grid)),
+      fullBox(
+        "iloc",
+        0,
+        Buffer.from([0x44, 0]),
+        u16(tiles + 1),
+        // Every tile is the same coded picture, and the grid's data follows it.
+        ...tileIds.map((id) => Buffer.concat([u16(id, 0, 1), u32(dataAt, coded.length)])),
+        Buffer.concat([u16(grid, 0, 1), u32(dataAt + coded.length, gridData.length)]),
+      ),
+      fullBox(
+        "iinf",
+        0,
+        u16(tiles + 1),
+        ...tileIds.map((id) => item(id, "av01")),
+        item(grid, "grid"),
+      ),
+      fullBox("iref", 0, box("dimg", u16(grid, tiles, ...tileIds))),
+      box(
+        "iprp",
+        box(
+          "ipco",
+          property("av1C"),
+          property("ispe"),
+          property("pixi"),
+          fullBox("ispe", 0, u32(outputWidth, outputHeight)),
+        ),
+        fullBox(
+          "ipma",
+          0,
+          u32(tiles + 1),
+          ...tileIds.map((id) => Buffer.concat([u16(id), Buffer.from([3, 0x81, 2, 3])])),
+          Buffer.concat([u16(grid), Buffer.from([2, 4, 3])]),
+        ),
+      ),
+    );
+  const ftyp = box(
+    "ftyp",
+    Buffer.from("avif", "latin1"),
+    u32(0),
+    Buffer.from("avifmif1miaf", "latin1"),
+  );
+  // Built twice: the first time to learn how long it is, and so where the data starts.
+  const dataAt = ftyp.length + meta(0).length + 8;
+  return new Uint8Array(Buffer.concat([ftyp, meta(dataAt), box("mdat", coded, gridData)]));
+}
+
 /** A picture with noise in it, so that its file is not tiny and its base64 is distinctive. */
 export async function noisyJpeg(width = 320, height = 240): Promise<Uint8Array> {
   const pixels = Buffer.alloc(width * height * 3);

@@ -964,3 +964,35 @@ The four tests are in `test/tool-args.test.ts` under "reading arguments and movi
 The fifth, "decides whether a tool acts from its declaration alone", is the one that fails without the reader. Both changes were tried on this branch after the review, and the tests failed as described.
 
 Each of the two fixes has a test that was written first and seen to fail. No second model has read the two fixes.
+
+## An AVIF she sends (15 November 2026)
+
+Fable wrote the branch `avif` after a real customer's photo, saved from a web page, was refused as not a photo: an AVIF still is decoded to raw pixels in WebAssembly, outside libvips, with no loader unblocked. Sol at `xhigh` read commit `3535a50` in two jobs, read-only, after a first job that OpenAI's own filter stopped: one on whether the change does what it says, and one that measured what a decode costs.
+
+### What it confirmed
+
+- No libvips loader is unblocked: the three buffer loaders are the only ones left on, and sharp could read neither the header nor the pixels of an AVIF.
+- A file refused by the byte limit or by the size in its boxes reaches the pixel decoder zero times.
+- The eight orientations, transparency, the refusals of a crop and of a sequence (a two-frame file of its own making included), and the output: a JPEG with no metadata, held to the largest side.
+- GIF, TIFF, SVG and JPEG XL are refused as before.
+- The built code, under plain Node, finds its WebAssembly file and decodes a turned 10-bit AVIF.
+- Over 679 cuts through two files, none was kept and no error escaped. After each of 100 failed decodes the next good picture came out the same, and the decoder's copy had been replaced each time.
+
+### What it measured, and what was done
+
+| Finding                                                                                                                                                                         | When                      | Done                                                                                                                                                                             |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A valid AVIF of 40 million pixels blocked the process for 2.1 to 4.4 seconds with 934 to 1,755 MiB in use at the peak, and the decoder's memory stayed grown, at up to 1.58 GiB | An ordinary large picture | An AVIF may now have at most 8 million pixels (`AVIF_MAX_PIXELS`), and HEIC and AVIF decodes take turns. The rest is the open item in the README: decoding in a separate process |
+| A 1,820-byte file, a 64 by 48 grid over one tile of 7000 by 6000, was kept, and 42 million pixels were decoded for it (0.9 seconds, 660 MiB)                                    | An unusual file           | Fixed. A grid of tiles, and any picture derived from other items, is refused from the boxes before anything is decoded                                                           |
+| A file that stated 64 by 48 over a coded 40 million pixels cost 885 ms and 640 MiB before it was refused                                                                        | An unusual file           | Listed in the README, with the open item. Nothing in this process can stop it                                                                                                    |
+| A 10-bit AVIF with its major brand changed to `mif1` went to the HEIC decoder, was refused, and libheif's own sentence was written to the console                               | An unusual file           | Fixed. The brands in the first box are read strictly, and such a file goes to the AVIF decoder                                                                                   |
+| A decoder whose start-up was made to fail wrote the marked error to the console                                                                                                 | Needs a fault             | Fixed for both WebAssembly programs, which are started with callbacks that print nothing. heic-decode's own JavaScript still writes a line for a HEIC it cannot parse: listed    |
+| With the comparison of the decoded size and the header's taken out, every test still passed                                                                                     | A later change            | Fixed. A test hands the check a decoder's answer that disagrees, and each of the three comparisons has a case that fails without it                                              |
+| A cut-off box after a whole picture is accepted                                                                                                                                 | An unusual file           | Listed in the README                                                                                                                                                             |
+| The libavif inside `@jsquash/avif` is 1.0.1, from 2023                                                                                                                          | Always                    | Listed in the README                                                                                                                                                             |
+
+### What was tried and not done
+
+The lead asked that the AVIF decoder's copy be dropped after every decode, so that its grown memory could be freed, unless the memory could be shown to be small. It is not small: 146 MiB after one 8-million-pixel picture. Dropping it was measured on this branch and made things worse, so it was not done. A copy that is let go is freed only when the JavaScript engine next collects. Over twelve decodes in a row with a new copy each time, as many as five dead copies stood at once (896 MiB, against 334 MiB with one copy kept), and the engine held on to the copy last used whatever was done, forced collection included. So one copy is kept and reused, and replaced only after a failure. The HEIC path is the same: one copy of libheif for the life of the process. Only a separate process gives the memory back.
+
+Each change has a test that fails without it: nine one-line removals were tried on this branch, and each failed at least one test. No second model has read these changes.

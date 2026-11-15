@@ -10,6 +10,7 @@ import { PictureIntake, type PictureIntakeOptions } from "../src/pictures/intake
 import { Vault } from "../src/secrets/vault.js";
 import {
   avif,
+  avifCalledGenericHeif,
   avifWithSequenceBrand,
   gif,
   jpeg,
@@ -140,6 +141,16 @@ describe("taking the pictures of a text", () => {
     expect((await sharp(kept).metadata()).format).toBe("jpeg");
     expect(logged).toEqual(["pictures: 1 of 1 attachments kept"]);
     holdsNoAddress(taken);
+  });
+
+  it("keeps an AVIF that calls itself generic HEIF, and no library's words reach the console", async () => {
+    const generic = avifCalledGenericHeif(await avif());
+    const { intake, raw } = setup(() => new Response(generic, { status: 200 }));
+    const taken = await intake.take([{ url: address("saved.heif") }], 1);
+    expect(taken.notKept).toBe(0);
+    expect(raw.count("incoming")).toBe(1);
+    // It used to go to the HEIC decoder, which wrote libheif's own sentence here.
+    expect(logged).toEqual(["pictures: 1 of 1 attachments kept"]);
   });
 
   it("does not keep an animated AVIF, and the log names what it was", async () => {
