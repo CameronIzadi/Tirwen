@@ -2,9 +2,11 @@
 
 import { and, eq, sql } from "drizzle-orm";
 import { Hono } from "hono";
+import decodeQR from "qr/decode.js";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { accountPage, signUpDonePage } from "../src/account/pages.js";
 import { maskPhone, normaliseUsPhone } from "../src/account/phone.js";
+import { qrSvg, signUpQrContent } from "../src/account/qr.js";
 import {
   LINKS_PER_DAY,
   LINKS_PER_HOUR,
@@ -144,6 +146,33 @@ async function storedText(h: Harness): Promise<string> {
   return String(list[0]?.everything);
 }
 
+/**
+ * Reads the QR code drawn on a page the way a camera would: paints the one <svg>'s path
+ * onto a bitmap, eight pixels to a module, and hands that to the decoder of the `qr`
+ * package. Fails when the page has no code, or more than one.
+ */
+function readQr(html: string): string {
+  const svgs = html.match(/<svg[\s\S]*?<\/svg>/g) ?? [];
+  expect(svgs).toHaveLength(1);
+  const svg = String(svgs[0]);
+  const side = Number(/viewBox="0 0 (\d+) \1"/.exec(svg)?.[1]);
+  expect(side).toBeGreaterThan(0);
+  const scale = 8;
+  const width = side * scale;
+  const data = new Uint8Array(width * width * 3).fill(255);
+  const d = /<path fill="#000" d="([^"]*)"/.exec(svg)?.[1] ?? "";
+  // The path is nothing but one-module-high bars, and the drawing must stay that simple.
+  expect(d).toMatch(/^(M\d+,\d+h\d+v1h-\d+z)+$/);
+  for (const bar of d.matchAll(/M(\d+),(\d+)h(\d+)v1h-(\d+)z/g)) {
+    const [x, y, run, back] = bar.slice(1).map(Number) as [number, number, number, number];
+    expect(back).toBe(run);
+    for (let py = y * scale; py < (y + 1) * scale; py += 1) {
+      data.fill(0, (py * width + x * scale) * 3, (py * width + (x + run) * scale) * 3);
+    }
+  }
+  return decodeQR({ width, height: width, data });
+}
+
 describe("the typed phone number", () => {
   it("reads a US number written the usual ways as the one stored form", () => {
     for (const typed of [
@@ -265,8 +294,10 @@ describe("the pages' headers (rules 11 and 12)", () => {
     const done = signUpDonePage({
       name: nasty,
       text: nasty,
-      line: { number: nasty, href: `sms:${nasty}` },
+      line: { number: nasty, href: `sms:${nasty}`, scan: signUpQrContent(nasty, nasty) },
     });
+    // The QR code holds the same values, and none of them is written into its markup.
+    expect(readQr(done)).toBe(`SMSTO:${nasty}:${nasty}`);
     expect(done).not.toContain("<script>");
     expect(done).not.toContain('alert("x")');
     expect(done).toContain("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;&#39;&amp;");
@@ -295,6 +326,8 @@ describe("signing up (rules 13, 14, 16 and 18)", () => {
     // The harness has no texting line, and the page says so instead of showing a number.
     expect(html).toContain("Texting is not connected on this server");
     expect(html).not.toContain("sms:");
+    // With no number to text there is nothing for a QR code to hold, so none is drawn.
+    expect(html).not.toMatch(/<svg|SMSTO/i);
 
     const rows = await systemRun(h.metis.db, (tx) =>
       tx.select().from(signups).where(eq(signups.name, "Maya Lin")),
@@ -337,6 +370,90 @@ describe("signing up (rules 13, 14, 16 and 18)", () => {
       )
     ).text();
     expect(android).toMatch(/href="sms:\+15550100000\?body=Hi%20Metis!%20My%20sign-up%20code/);
+  });
+
+  it("draws a QR code that reads back as the number and the prepared text, and nothing else", async () => {
+    const h = harness(database);
+    const app = new Hono();
+    registerAccount(app, {
+      account: h.metis.account,
+      baseUrl: "https://metis.test",
+      lineNumber: "+15550100000",
+    });
+    const response = await app.request("/signup", form({ name: "Maya" }));
+    const html = await response.text();
+    const code = new RegExp(SIGNUP_CODE_SHAPE.source).exec(html)?.[0];
+    expect(code).toBeDefined();
+    expect(readQr(html)).toBe(`SMSTO:+15550100000:Hi Metis! My sign-up code is ${code}`);
+
+    // Drawn in the page itself: the headers allow no image, no data address and no script.
+    expect(html).not.toMatch(/<img|<script|<canvas|<object|<embed|<iframe|data:|src=|url\(/i);
+    expect(response.headers.get("content-security-policy")).toBe(PAGE_CSP);
+    expect(PAGE_CSP).toBe(
+      "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    );
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+
+    // Dark on white whatever the page's colours, with the blank border a scanner needs,
+    // and a text alternative that does not give the code away.
+    const svg = String(/<svg[\s\S]*?<\/svg>/.exec(html)?.[0]);
+    expect(svg).toContain('fill="#fff"');
+    expect(svg).toContain('fill="#000"');
+    expect(svg).toContain('role="img"');
+    expect(svg).toContain('aria-label="QR code that opens a text to Metis on your phone"');
+    expect(svg).not.toContain(String(code));
+    expect(svg).not.toContain("+15550100000");
+    const side = Number(/viewBox="0 0 (\d+)/.exec(svg)?.[1]);
+    const cells = [...svg.matchAll(/M(\d+),(\d+)h(\d+)/g)].flatMap((bar) => [
+      Number(bar[1]),
+      Number(bar[2]),
+      Number(bar[1]) + Number(bar[3]),
+      Number(bar[2]) + 1,
+    ]);
+    expect(Math.min(...cells)).toBe(4);
+    expect(Math.max(...cells)).toBe(side - 4);
+    // Large enough to scan from a laptop: no module is drawn under five pixels wide.
+    expect(Number(/ width="(\d+)"/.exec(svg)?.[1]) / side).toBeGreaterThanOrEqual(5);
+  });
+
+  it("puts the QR code first on a wide screen and the button first on a phone", async () => {
+    const h = harness(database);
+    const app = new Hono();
+    registerAccount(app, {
+      account: h.metis.account,
+      baseUrl: "https://metis.test",
+      lineNumber: "+15550100000",
+    });
+    const order = async (agent: string) => {
+      const html = await (
+        await app.request("/signup", form({ name: "Maya" }, { "user-agent": agent }))
+      ).text();
+      // Whatever the order, all three ways to send the text are there.
+      expect(html.match(/<svg/g)).toHaveLength(1);
+      expect(html).toContain("+15550100000</span>");
+      return [html.indexOf("<svg"), html.indexOf('class="button"'), html.indexOf("To: <span")];
+    };
+    const laptop = await order("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15");
+    expect(laptop[0]).toBeLessThan(Number(laptop[1]));
+    expect(laptop[1]).toBeLessThan(Number(laptop[2]));
+    for (const agent of [
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) Mobile/15E148 Safari/604.1",
+      "Mozilla/5.0 (Linux; Android 16; Pixel 10) Chrome/140.0 Mobile Safari/537.36",
+    ]) {
+      const phone = await order(agent);
+      expect(phone[1], agent).toBeLessThan(Number(phone[2]));
+      expect(phone[2], agent).toBeLessThan(Number(phone[0]));
+    }
+  });
+
+  it("draws the same code for the same words, and a longer text still reads back", () => {
+    const content = signUpQrContent("+15550100000", "Hi Metis! My sign-up code is K7QM-2XHD");
+    expect(qrSvg(content)).toBe(qrSvg(content));
+    const accented = String.fromCharCode(233);
+    const long = signUpQrContent("+15550100000", `caf${accented} & <b>"x"</b>: ${"z".repeat(200)}`);
+    expect(readQr(qrSvg(long))).toBe(long);
   });
 
   it("cleans the name, cuts it, and keeps markup out of the page", async () => {
