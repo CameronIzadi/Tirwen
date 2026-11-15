@@ -135,7 +135,8 @@ const US_LAYOUTS_WITH_CODE = new Set([
  *    way US numbers are (415 555 2671, not 2026 415 555).
  *  - A US reading is refused when its digits are joined to an earlier number that began
  *    with a plus sign, unless that earlier number is a complete US one (+1 and ten digits)
- *    that ended at or before the reading.
+ *    that ended at or before the reading, with its plus sign two or more groups back.
+ *  - A US reading is refused straight after a link, which may have held a country code.
  *  - A number of any other country must be written with its plus sign.
  *  - Digits that belong to a time, a date, a path or a link (a ":" or a "/" against them,
  *    or anywhere in a link, which is blanked first) or
