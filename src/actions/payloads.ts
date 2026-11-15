@@ -23,7 +23,16 @@ export const MessagePayload = z.object({
    * holds the offers that were still standing when this text was written. If this text
    * never reaches her, the list she did get stays good.
    */
-  options: z.object({ retires: z.array(z.uuid()).max(500) }).optional(),
+  options: z
+    .object({
+      retires: z.array(z.uuid()).max(500),
+      /**
+       * Set when the list is for moving one of her bookings: the appointment to be moved.
+       * Her pick from this list is then her word for both halves of the move.
+       */
+      moves: z.uuid().optional(),
+    })
+    .optional(),
   /**
    * Set for the text that shows her places a search found. Its places count as shown to
    * her only once this text is recorded as sent, and only then does it retire her older
@@ -42,6 +51,17 @@ export const MessagePayload = z.object({
    * counts as not told, and code sends it again.
    */
   about: z.union([z.uuid(), z.array(z.uuid()).min(1).max(50)]).optional(),
+  /**
+   * Set on a text that reads one of her own entries back to her. The entry in "confirms"
+   * goes on her list, and the entry in "ends" leaves it, only in the step that records this
+   * text as sent. If the text never goes out, her list stays as it was.
+   */
+  entry: z
+    .object({
+      confirms: z.uuid().optional(),
+      ends: z.object({ id: z.uuid(), as: z.enum(["replaced", "removed"]) }).optional(),
+    })
+    .optional(),
 });
 export type MessagePayload = z.infer<typeof MessagePayload>;
 
@@ -92,6 +112,38 @@ export const PaymentPayload = z.object({
 export type PaymentPayload = z.infer<typeof PaymentPayload>;
 
 /**
+ * The words and ids of one booked appointment, copied by code from the stored row. A
+ * cancellation, and the release half of a move, name the appointment with these.
+ */
+const AppointmentCopy = z.object({
+  appointmentId: z.uuid(),
+  connectedBusinessId: z.uuid(),
+  businessName: z.string().min(1),
+  serviceName: z.string().min(1),
+  staffName: z.string().min(1),
+  startsAt: z.iso.datetime(),
+  endsAt: z.iso.datetime(),
+  timezone: z.string().min(1),
+  priceCents: z.number().int().nonnegative().nullable(),
+  cancellationFeeCents: z.number().int().nonnegative(),
+});
+export type AppointmentCopy = z.infer<typeof AppointmentCopy>;
+
+/**
+ * The cancellation of one direct booking. The model names the appointment and nothing else:
+ * every other field is copied by code from the stored appointment, and her approval, when
+ * one is needed, covers exactly these values.
+ */
+export const CancelPayload = AppointmentCopy.extend({
+  /**
+   * Set by code when this cancellation is the release half of a move: the booking action
+   * that took the new time. Such a cancellation is never asked for by the model.
+   */
+  forMove: z.object({ bookingActionId: z.uuid() }).optional(),
+});
+export type CancelPayload = z.infer<typeof CancelPayload>;
+
+/**
  * A booking made straight into a connected business's calendar. Every field is copied by
  * code from one stored offer: the model names the offer and describes nothing. Her approval,
  * when one is needed, covers exactly these values.
@@ -113,5 +165,10 @@ export const BookingPayload = z.object({
   cancellationFeeCents: z.number().int().nonnegative(),
   /** Set by code when an earlier booking at this business could not be confirmed. Shown on the approval page. */
   repeatAfterUnknown: z.boolean().optional(),
+  /**
+   * Set by code when the offer came from a list for moving one of her bookings: the
+   * appointment that is released once this booking is made, as it stood when she picked.
+   */
+  moves: AppointmentCopy.optional(),
 });
 export type BookingPayload = z.infer<typeof BookingPayload>;

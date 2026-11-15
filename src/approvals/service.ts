@@ -1,10 +1,10 @@
 import { and, eq, gt, isNull } from "drizzle-orm";
-import { BookingPayload, CallPayload } from "../actions/payloads.js";
+import { BookingPayload, CallPayload, CancelPayload } from "../actions/payloads.js";
 import type { Clock } from "../core/clock.js";
 import { actionDigest, newToken, sha256Hex } from "../core/ids.js";
 import type { Db, Tx } from "../db/client.js";
 import { endApprovals, listIsTaken, lockCustomer } from "../db/queries.js";
-import { actions, approvals, businesses, offers } from "../db/schema.js";
+import { actions, appointments, approvals, businesses, offers } from "../db/schema.js";
 import { customerScope, systemRun } from "../db/scope.js";
 import { approvePickAtTap } from "../places/store.js";
 import type { Vault } from "../secrets/vault.js";
@@ -42,6 +42,16 @@ class Refused extends Error {
   constructor(readonly reason: "no_longer_waiting" | "changed") {
     super(reason);
   }
+}
+
+/** Whether one of her appointments is still booked with its time ahead. Call inside her scope. */
+async function stillBooked(tx: Tx, appointmentId: string, now: Date): Promise<boolean> {
+  const [row] = await tx
+    .select({ status: appointments.status, startsAt: appointments.startsAt })
+    .from(appointments)
+    .where(eq(appointments.id, appointmentId))
+    .limit(1);
+  return row !== undefined && row.status === "booked" && row.startsAt > now;
 }
 
 /**
@@ -249,6 +259,19 @@ export class Approvals {
           }
           // Nor while another time from the same list is being booked, or may have been.
           if (await listIsTaken(tx, payload.offerId)) {
+            throw new Refused("no_longer_waiting");
+          }
+          // A move's page named the booking to be moved. Once that booking no longer
+          // stands there is nothing to move, and the new time is not booked beside it.
+          if (payload.moves && !(await stillBooked(tx, payload.moves.appointmentId, now))) {
+            throw new Refused("no_longer_waiting");
+          }
+        }
+        if (action.kind === "booking.cancel") {
+          const payload = CancelPayload.parse(action.payload);
+          // The page named one booking. If it was cancelled another way since, or its time
+          // has passed, her tap releases nothing. The outbox checks again when it is sent.
+          if (!(await stillBooked(tx, payload.appointmentId, now))) {
             throw new Refused("no_longer_waiting");
           }
         }

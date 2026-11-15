@@ -57,7 +57,7 @@ $$;
 CREATE TRIGGER places_lifecycle BEFORE INSERT OR UPDATE ON places
   FOR EACH ROW EXECUTE FUNCTION places_lifecycle();
 --> statement-breakpoint
--- Linked rows must belong to the same customer. The plain foreign key in 0005_places.sql
+-- Linked rows must belong to the same customer. The plain foreign key in 0012_places.sql
 -- would accept another customer's action, because a foreign-key check does not go through
 -- row security. The link to connected_businesses is left plain: that table is shared.
 CREATE UNIQUE INDEX places_customer_and_id ON places (customer_id, id);

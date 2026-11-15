@@ -22,6 +22,10 @@ import { FakePlaces } from "./places/fake.js";
 import { GooglePlaces } from "./places/google.js";
 import type { PlaceProvider } from "./places/types.js";
 import { Vault } from "./secrets/vault.js";
+import { TimerHandlers } from "./timers/handlers.js";
+import { timerSettingsFrom } from "./timers/settings.js";
+import { TimerSweep } from "./timers/sweep.js";
+import { watchHandlers } from "./timers/watch-handlers.js";
 import { createWorkflows } from "./workflows/inngest.js";
 import { type EventQueue, InlineQueue } from "./workflows/queue.js";
 
@@ -68,8 +72,17 @@ export interface Metis {
   /**
    * Recovers what a crash left half done: actions stuck mid-send, actions approved but
    * never sent, and events that never finished. Safe to run at any time, and often.
+   * It runs the timer pass first: the timers that are owed are written and the due ones
+   * are handed to the router.
    */
-  housekeeping(): Promise<{ stuck: number; released: number; requeued: number }>;
+  housekeeping(): Promise<{
+    timers: { planned: number; polled: number; raised: number };
+    stuck: number;
+    released: number;
+    requeued: number;
+  }>;
+  /** The timer pass of housekeeping, by itself. For tests. */
+  timerSweep: TimerSweep;
   migrate(): Promise<void>;
   close(): Promise<void>;
 }
@@ -186,6 +199,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     baseUrl: config.PUBLIC_BASE_URL,
     ttlMinutes: config.APPROVAL_TTL_MINUTES,
   });
+  const timerSettings = timerSettingsFrom(config);
   const runner = new Runner({
     db,
     model,
@@ -195,12 +209,28 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     approvals,
     booking,
     places,
+    timers: new TimerHandlers({ outbox, clock, more: watchHandlers({ outbox, clock, booking }) }),
+    timerSettings,
     clock,
   });
 
   // The router is built after the queue, and housekeeping needs the router, hence the late binding.
   let router: Router | undefined;
+  const timerSweep = new TimerSweep({
+    db,
+    clock,
+    settings: timerSettings,
+    booking,
+    ingest: (event) => {
+      if (!router) {
+        throw new Error("the router is not built yet");
+      }
+      return router.ingest(event);
+    },
+  });
   const housekeeping = async () => ({
+    // First, so that a text a timer wrote down in this pass is seen by the sweeps below.
+    timers: await timerSweep.run(),
     stuck: await outbox.sweepStuck(),
     released: await outbox.sweepApproved(),
     requeued: router ? await router.requeueStale() : 0,
@@ -213,7 +243,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
   if (config.QUEUE === "inngest") {
     const workflows = createWorkflows(
       {
-        processEvent: (eventId) => runner.processEvent(eventId),
+        processWaiting: (customerId) => runner.processWaiting(customerId),
         housekeeping,
       },
       {
@@ -227,7 +257,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     inngestHandler = workflows.handler;
   } else {
     inlineQueue = new InlineQueue(overrides.inlineQueueMode ?? "immediate");
-    inlineQueue.setHandler((job) => runner.processEvent(job.eventId));
+    inlineQueue.setHandler((job) => runner.processWaiting(job.customerId));
     queue = inlineQueue;
   }
 
@@ -242,6 +272,9 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
       config.METIS_ENV !== "production" && fakes
         ? { messaging: linq ? undefined : fakes.messaging, voice: fakes.voice }
         : undefined,
+    // Reading every customer's conversations is for the developer's own machine. The
+    // server listens on localhost in development and nowhere else is this registered.
+    devViewer: config.METIS_ENV === "development" ? { db } : undefined,
     linq: linq ? { webhookSecret: linq.webhookSecret, ourNumber: linq.fromNumber } : undefined,
     onDeliveryFailed: (providerRef) => outbox.markUndelivered("linq", providerRef),
     now: () => clock.now(),
@@ -263,6 +296,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     inlineQueue,
     fakes,
     housekeeping,
+    timerSweep,
     migrate: () => database.migrate(),
     close: () => database.close(),
   };

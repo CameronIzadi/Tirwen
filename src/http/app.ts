@@ -7,7 +7,9 @@ import { renderApprovalPage, renderResultPage } from "../approvals/page.js";
 import type { Approvals } from "../approvals/service.js";
 import type { FakeMessaging, FakeVoice } from "../channels/fake.js";
 import { readLinqEvent, verifyLinqSignature } from "../channels/linq.js";
+import type { Db } from "../db/client.js";
 import type { Router } from "../events/router.js";
+import { registerDevViewer } from "./dev-viewer.js";
 
 export interface HttpDeps {
   router: Router;
@@ -18,6 +20,12 @@ export interface HttpDeps {
    * customer here.
    */
   dev?: { messaging?: FakeMessaging | undefined; voice: FakeVoice } | undefined;
+  /**
+   * Present only when METIS_ENV is "development": the pages for reading conversations and
+   * how each reply was reached. Unlike `dev`, it is there with Linq connected too, because
+   * it only reads.
+   */
+  devViewer?: { db: Db } | undefined;
   /** Present only when Linq is connected: what its webhook route checks deliveries against. */
   linq?: { webhookSecret: string; ourNumber: string } | undefined;
   /**
@@ -128,7 +136,9 @@ export function createHttpApp(deps: HttpDeps): Hono {
         });
         if (!verified.ok) {
           // One fixed answer, so a caller cannot learn which check it failed. Nothing from
-          // an unverified body is parsed, logged or stored.
+          // an unverified body is parsed, logged or stored. The reason is our own fixed
+          // words, kept in our log so that a wrong secret can be told from a quiet line.
+          console.warn(`linq: webhook refused: ${verified.reason}`);
           return c.json({ error: "unauthorized" }, 401);
         }
 
@@ -151,7 +161,8 @@ export function createHttpApp(deps: HttpDeps): Hono {
             );
             await deps.onDeliveryFailed?.(read.failed.messageId);
           }
-          // Acknowledged, so that Linq does not send it again.
+          // Acknowledged, so that Linq does not send it again. The reason is fixed words.
+          console.info(`linq: event ignored: ${read.reason}`);
           return c.json({ status: "ignored" });
         }
         if (read.kind === "unreadable") {
@@ -163,6 +174,9 @@ export function createHttpApp(deps: HttpDeps): Hono {
         // If this throws, onError answers 500 and Linq retries. The router's dedupe key
         // drops the repeat if the first try was stored after all.
         const result = await deps.router.ingestExternal(read.event);
+        console.info(
+          `linq: text received, ${result.status}${result.status === "dropped" ? `: ${result.reason}` : ""}`,
+        );
         // Linq is told the outcome and not our ids.
         return c.json(
           result.status === "dropped"
@@ -222,6 +236,10 @@ export function createHttpApp(deps: HttpDeps): Hono {
         calls: dev.voice.calls.map((entry) => ({ callId: entry.brief.callId, brief: entry.brief })),
       }),
     );
+  }
+
+  if (deps.devViewer) {
+    registerDevViewer(app, deps.devViewer.db);
   }
 
   return app;

@@ -1,5 +1,6 @@
 import { whenParts } from "../booking/wording.js";
 import type { ActionKind, Trust } from "../db/schema.js";
+import { type CancellableBooking, readHerCancel } from "../her-bookings/her-words.js";
 
 /**
  * The model proposes and this file decides. Every rule here is plain code with a test.
@@ -1289,6 +1290,172 @@ export function decideBooking(input: {
     };
   }
   return allow("she picked this offer in her own words");
+}
+
+/** What policy needs to know about one booked appointment before it is cancelled or moved. */
+export interface AppointmentFacts {
+  id: string;
+  status: string;
+  startsAt: Date;
+  /** Whether the platform's own reference for the booking is on record. Without it nothing can be cancelled. */
+  hasProviderRef: boolean;
+  cancellationFeeCents: number;
+}
+
+/** What happened before with cancellations of the same appointment. */
+export type EarlierCancel = "none" | "in_flight" | "unknown";
+
+/**
+ * Whether a booking stands: it is booked, its time is still ahead, and the platform's
+ * reference for it is on record. Written so that a value that cannot be read says no.
+ */
+export function bookingStands(appointment: AppointmentFacts | undefined, now: Date): boolean {
+  if (appointment?.status !== "booked" || appointment.hasProviderRef !== true) {
+    return false;
+  }
+  const starts = appointment.startsAt instanceof Date ? appointment.startsAt.getTime() : Number.NaN;
+  const at = now instanceof Date ? now.getTime() : Number.NaN;
+  return starts > at;
+}
+
+const readableFee = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+/** The cancellation of one direct booking, asked for by the model with an appointment id. */
+export function decideCancel(input: {
+  trust: Trust;
+  /** The appointment the model named, if it is one of hers. */
+  appointment: AppointmentFacts | undefined;
+  now: Date;
+  /** Other cancellations of the same appointment. */
+  earlier: EarlierCancel;
+  /** The message that started this run, as stored. Only this message can name the booking. */
+  herMessage: string | undefined;
+  /** The direct bookings on her list that stand. */
+  bookings: readonly CancellableBooking[];
+  /** The names of every other thing on her list, one string each. */
+  others: readonly string[];
+  /** She has sent another message since the one that started this run. */
+  sheWroteLater: boolean;
+}): Decision {
+  if (!mayStartOutsideActions(input.trust)) {
+    return deny("only her own message can start a cancellation");
+  }
+  const appointment = input.appointment;
+  if (!appointment || typeof appointment.id !== "string" || appointment.id === "") {
+    return deny("that booking is not one of hers");
+  }
+  if (appointment.status !== "booked") {
+    if (appointment.status === "cancelled") {
+      return deny("that booking is already cancelled");
+    }
+    if (appointment.status === "cancel_unknown") {
+      return deny(
+        "an earlier cancellation of that booking could not be confirmed. It is not tried again. She has been told to check with the business",
+      );
+    }
+    return deny("that is not a confirmed booking, so there is nothing to cancel");
+  }
+  const starts = appointment.startsAt instanceof Date ? appointment.startsAt.getTime() : Number.NaN;
+  const at = input.now instanceof Date ? input.now.getTime() : Number.NaN;
+  if (!(starts > at)) {
+    return deny("that booking's time has already passed");
+  }
+  if (appointment.hasProviderRef !== true) {
+    return deny(
+      "the business's reference for that booking is not on record, so Metis cannot cancel it. She can cancel it with the business",
+    );
+  }
+  if (input.earlier === "in_flight") {
+    return deny("a cancellation of that booking is already going through");
+  }
+  if (input.earlier === "unknown") {
+    return deny(
+      "an earlier cancellation of that booking could not be confirmed. It is not tried again. She has been told",
+    );
+  }
+  if (input.earlier !== "none") {
+    return deny("what happened before with that booking could not be read, so it is not cancelled");
+  }
+  // A cancellation does not outlive a later message of hers, as a pick does not.
+  if (input.sheWroteLater !== false) {
+    return deny(
+      "she has sent a newer message since this one, so this one can no longer cancel anything. Her newest message decides",
+    );
+  }
+  if (!readableFee(appointment.cancellationFeeCents)) {
+    return deny("what cancelling would cost could not be read, so it is not cancelled");
+  }
+  // Code does not know a business's cut-off for cancelling late, so a fee is always hers to weigh.
+  if (appointment.cancellationFeeCents > 0) {
+    return {
+      decision: "needs_approval",
+      reason: "cancelling may carry a fee, so it needs her approval",
+    };
+  }
+  // Code's own reading of her words and the model's choice must be the same booking.
+  const named = readHerCancel(input.herMessage, input.bookings, input.others);
+  if (named === undefined || named !== appointment.id) {
+    return {
+      decision: "needs_approval",
+      reason: "her own words do not single out this booking, so it needs her approval",
+    };
+  }
+  return allow("she asked in her own words to cancel this booking");
+}
+
+/**
+ * A move: the booking of a new time picked from a list that was written for moving one of
+ * her bookings. Everything asked of a booking is asked of the new time first. On top of
+ * it the old booking must still stand, and a fee on it is hers to approve.
+ */
+export function decideMove(input: {
+  /** What decideBooking said about the new time. */
+  booking: Decision;
+  /** The booking being moved, if it is one of hers. */
+  old: AppointmentFacts | undefined;
+  now: Date;
+  /** Cancellations of the booking being moved. */
+  earlierCancel: EarlierCancel;
+}): Decision {
+  const booking = input.booking;
+  if (booking.decision === "deny") {
+    return booking;
+  }
+  if (!bookingStands(input.old, input.now) || input.old === undefined) {
+    return deny(
+      "the booking that was to be moved no longer stands. Look for open times again, without moving",
+    );
+  }
+  if (input.earlierCancel !== "none") {
+    return deny(
+      "a cancellation of the booking that was to be moved is going through or could not be confirmed, so it is not moved",
+    );
+  }
+  if (!readableFee(input.old.cancellationFeeCents)) {
+    return deny(
+      "what cancelling the present booking would cost could not be read, so it is not moved",
+    );
+  }
+  if (input.old.cancellationFeeCents > 0) {
+    return {
+      decision: "needs_approval",
+      reason: "the booking being moved has a cancellation fee, so the move needs her approval",
+    };
+  }
+  if (booking.decision !== "allow" && booking.decision !== "needs_approval") {
+    return deny("the decision about the new time could not be read, so nothing is moved");
+  }
+  return booking;
+}
+
+/**
+ * The grant for the release half of a move. The move itself was allowed as a booking, by
+ * her words or her tap. The release of the old time follows from it and is never asked for
+ * by the model: code records it in the step that records the new booking.
+ */
+export function allowReleaseForMove(bookingActionId: string): Grant {
+  return grant(`the release half of the move she approved with booking ${bookingActionId}`);
 }
 
 /** How long a list of places can be picked from after she was shown it. */

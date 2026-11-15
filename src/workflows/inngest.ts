@@ -6,7 +6,8 @@ import type { EventQueue, Job } from "./queue.js";
 export const EVENT_RECEIVED = "metis/event.received";
 
 export interface WorkflowDeps {
-  processEvent(eventId: string): Promise<unknown>;
+  /** Runs a customer's unfinished events, oldest first. See Runner.processWaiting. */
+  processWaiting(customerId: string): Promise<unknown>;
   /** Recovers anything a crash left half done. See Metis.housekeeping in app.ts. */
   housekeeping(): Promise<unknown>;
 }
@@ -73,8 +74,9 @@ async function quietly(work: () => Promise<unknown>, said: string): Promise<void
 }
 
 /**
- * The production queue: Inngest holds the events, runs one at a time per customer, and
- * retries a run that crashed. A retried run is safe because every action keeps its key.
+ * The production queue: Inngest holds the jobs, runs one at a time per customer, and
+ * retries a job that failed. A retried run is safe because every action keeps its key.
+ * The order of one customer's events is kept by the runner, not by Inngest (see below).
  *
  * Run against the local Inngest dev server (inngest-cli 1.53.0) on 2026-11-14: both
  * functions registered, events ran once each, one at a time per customer, a failing run
@@ -82,6 +84,9 @@ async function quietly(work: () => Promise<unknown>, said: string): Promise<void
  * handler moved in here, unsigned sync was switched off and errors were given fixed words:
  * registration, one text, a failing run and the cron. It has not been run against
  * Inngest's cloud, where requests are signed, so the path with real keys is still untried.
+ *
+ * Since 2026-11-15 a job runs the customer's oldest unfinished event and not the event
+ * named in it. That change has run in tests only, not on the dev server.
  */
 export function createWorkflows(deps: WorkflowDeps, options: WorkflowOptions) {
   if (!options.isDev) {
@@ -106,19 +111,25 @@ export function createWorkflows(deps: WorkflowDeps, options: WorkflowOptions) {
       id: "process-event",
       triggers: [{ event: EVENT_RECEIVED }],
       // One run at a time for each customer, so two runs never work on her at once.
-      // This does not promise order: on the dev server, events that arrived within the
-      // same instant ran in any order, and a run waiting for its retry lets a later
-      // event go first.
+      // Inngest does not promise order: on the dev server, events that arrived within the
+      // same instant ran in any order, and a run waiting for its retry let a later event
+      // go first. So order is not left to Inngest. A job says only that she has work, and
+      // the runner takes her oldest unfinished event by the number the database gave it
+      // on arrival (Runner.processWaiting). Whichever job runs first handles the oldest.
       concurrency: { key: "event.data.customerId", limit: 1 },
-      // Three attempts in all, the same number the runner allows (MAX_ATTEMPTS). On the
-      // third the runner gives up and tells her, so Inngest has nothing left to retry.
+      // Three attempts in all, the same number the runner allows an event (MAX_ATTEMPTS).
+      // The two counts are separate: a job's attempt can be spent on an older event of
+      // hers, or on finding that event failed too recently to try again (RETRY_TOO_SOON).
+      // When a try is an event's last, the runner gives up on it, tells her and goes on to
+      // her next event, and the job ends normally unless a later event fails. Events left
+      // with no job attempt to run them are found by housekeeping.
       retries: 2,
     },
     async ({ event, step }) => {
-      const eventId = String((event.data as Job).eventId);
+      const { eventId, customerId } = event.data as Job;
       await step.run("run", async () => {
-        await quietly(() => deps.processEvent(eventId), RUN_FAILED);
-        return { eventId };
+        await quietly(() => deps.processWaiting(String(customerId)), RUN_FAILED);
+        return { eventId: String(eventId) };
       });
     },
   );

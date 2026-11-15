@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, lt, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, lt, or, sql } from "drizzle-orm";
 import type { Outbox } from "../actions/outbox.js";
 import type { Approvals } from "../approvals/service.js";
 import type { BookingDesk } from "../booking/desk.js";
@@ -6,12 +6,14 @@ import type { Clock } from "../core/clock.js";
 import { idempotencyKey } from "../core/ids.js";
 import type { Db } from "../db/client.js";
 import { ensureCustomerConversation } from "../db/queries.js";
-import { calls, events, messages, runs, type Trust } from "../db/schema.js";
+import { calls, customers, events, messages, runs, type Trust } from "../db/schema.js";
 import { ClaimLost, customerScope, type Scope, systemRun } from "../db/scope.js";
 import { MAX_ATTEMPTS, STALE_CLAIM_MINUTES } from "../events/router.js";
 import { ApprovalGranted, CallEnded, MessageReceived, TimerFired } from "../events/types.js";
 import type { PlaceDesk } from "../places/desk.js";
 import { safeErrorText } from "../secrets/redact.js";
+import type { TimerHandlers } from "../timers/handlers.js";
+import type { TimerSettings } from "../timers/settings.js";
 import { buildContext } from "./context.js";
 import type { ModelClient, ModelMessage, ReasoningEffort } from "./model.js";
 import { allowMessageToCustomer } from "./policy.js";
@@ -23,6 +25,7 @@ import {
   tellBookingResults,
   toolsFor,
 } from "./tools.js";
+import { Trace } from "./trace.js";
 
 export interface RunnerDeps {
   db: Db;
@@ -37,6 +40,10 @@ export interface RunnerDeps {
   booking: BookingDesk;
   /** Searches for places. Tools reach a place-search provider only through it. */
   places: PlaceDesk;
+  /** What a timer.fired event does: fixed wording from stored rows, with no model run. */
+  timers: TimerHandlers;
+  /** The limits on watches, handed to the tools that make one. */
+  timerSettings?: TimerSettings;
   clock: Clock;
   /** The most model turns one event may take. */
   maxSteps?: number;
@@ -63,12 +70,103 @@ const GIVE_UP_TEXT: Record<string, string> = {
 };
 
 /**
+ * The most events one job runs for a customer before it stops. Every event has a job of
+ * its own, so whatever is left is picked up by the next one.
+ */
+const MAX_EVENTS_PER_JOB = 10;
+
+/**
+ * How long a failed event is left alone before a job may try it again. Without it, three
+ * quick texts during an outage would spend the first text's three tries in one instant,
+ * because each later job finds it at the head of her line.
+ */
+export const RETRY_COOLDOWN_SECONDS = 10;
+
+/** What a job fails with when her oldest event failed too recently to try again. */
+export const RETRY_TOO_SOON =
+  "the customer's oldest event failed a moment ago and is not tried again yet";
+
+/**
  * One short run per event. Nothing stays awake between events: the run loads what it needs
  * from the database, lets the model propose, lets code decide, and ends.
  */
 export class Runner {
   constructor(private readonly deps: RunnerDeps) {}
 
+  /**
+   * What a queue job calls. Runs this customer's unfinished events one after another,
+   * oldest first by the number the database gave each on arrival, and returns how many it
+   * ran. A queue may deliver jobs in any order, so the job does not choose the event.
+   *
+   * An older event that failed and is waiting for another try is run here, by whichever
+   * job comes next, and never stepped over: a later text must not be answered without the
+   * earlier one in view. The count of tries is the event's own (processEvent), so it is
+   * still three and then the fixed give-up text, whichever jobs made them.
+   *
+   * It stops when nothing is waiting, when another run holds her oldest event (that run's
+   * job carries on from there), or when a run throws and the event is left for another
+   * try. The error goes up so the queue can try the job again, and the next job starts
+   * from the same event. A run whose failure was the last, so that the event was given up
+   * on and she was told, does not stop it: that event is settled, and her later events
+   * would otherwise wait for housekeeping.
+   *
+   * An event that failed less than RETRY_COOLDOWN_SECONDS ago is neither run nor stepped
+   * over. The job throws in fixed words instead, so that the queue's own delay before a
+   * retry applies. Ending normally there would use the job up with the work not done.
+   */
+  async processWaiting(customerId: string): Promise<{ ran: number }> {
+    const scope = customerScope(this.deps.db, customerId);
+    let ran = 0;
+    while (ran < MAX_EVENTS_PER_JOB) {
+      const [oldest] = await scope.run((tx) =>
+        tx
+          .select({ id: events.id, status: events.status, claimedAt: events.claimedAt })
+          .from(events)
+          .where(inArray(events.status, ["received", "failed", "processing"]))
+          .orderBy(asc(events.arrival))
+          .limit(1),
+      );
+      if (!oldest) {
+        break;
+      }
+      const deadClaim = new Date(this.deps.clock.now().getTime() - STALE_CLAIM_MINUTES * 60_000);
+      if (oldest.status === "processing" && oldest.claimedAt && oldest.claimedAt >= deadClaim) {
+        // A live run has it. Going on to a later event would overtake it.
+        break;
+      }
+      if (oldest.status === "failed" && oldest.claimedAt) {
+        // The hold is renewed by the write that records a failure, so it tells when the
+        // last try ended.
+        const sinceLastTry = this.deps.clock.now().getTime() - oldest.claimedAt.getTime();
+        if (sinceLastTry < RETRY_COOLDOWN_SECONDS * 1000) {
+          throw new Error(RETRY_TOO_SOON);
+        }
+      }
+      try {
+        const summary = await this.processEvent(oldest.id);
+        if (summary.status === "skipped") {
+          // Another worker claimed it between the look and the claim. It is theirs now.
+          break;
+        }
+      } catch (error) {
+        const [after] = await scope.run((tx) =>
+          tx.select({ status: events.status }).from(events).where(eq(events.id, oldest.id)),
+        );
+        if (after?.status !== "dropped") {
+          throw error;
+        }
+        // Given up on, with the text that tells her written down in the same step. The
+        // reason is on the event's row, and there is nothing left for a retry to do.
+      }
+      ran += 1;
+    }
+    return { ran };
+  }
+
+  /**
+   * Runs one event by id, if it can be claimed. It does not look at her other events:
+   * queue jobs go through processWaiting, which keeps the order.
+   */
   async processEvent(eventId: string): Promise<RunSummary> {
     const now = this.deps.clock.now();
     const deadClaim = new Date(now.getTime() - STALE_CLAIM_MINUTES * 60_000);
@@ -249,23 +347,11 @@ export class Runner {
         });
       }
       case "timer.fired": {
+        // No model here. Code checks the stored rows again and sends fixed wording or
+        // nothing, so the model never decides whether to interrupt her (docs/timers.md).
         const timer = TimerFired.parse(payload);
-        const conversationId = await scope.run((tx) =>
-          ensureCustomerConversation(tx, scope.customerId),
-        );
-        const eventNote = [
-          `[A scheduled check found something: ${timer.kind}. This is not a message from her.]`,
-          JSON.stringify(timer.data),
-        ].join("\n");
-        return this.runModel(scope, {
-          eventId: event.id,
-          trust: event.trust,
-          conversationId,
-          model: this.deps.models.routine,
-          effort: this.deps.efforts?.routine,
-          eventNote,
-          herWords: [],
-        });
+        const outcome = await this.deps.timers.handle(scope, timer);
+        return { status: "done", steps: 0, toolsUsed: [], replied: outcome === "sent" };
       }
       default:
         throw new Error(`no handler for event type ${String(payload.type)}`);
@@ -285,8 +371,8 @@ export class Runner {
     },
   ): Promise<RunSummary> {
     const { clock } = this.deps;
-    const [run] = await scope.run((tx) =>
-      tx
+    const started = await scope.run(async (tx) => {
+      const [row] = await tx
         .insert(runs)
         .values({
           customerId: scope.customerId,
@@ -295,11 +381,21 @@ export class Runner {
           trust: input.trust,
           startedAt: clock.now(),
         })
-        .returning({ id: runs.id }),
-    );
-    if (!run) {
+        .returning({ id: runs.id });
+      const [her] = await tx
+        .select({ improvementOffAt: customers.improvementOffAt })
+        .from(customers)
+        .limit(1);
+      // If her row cannot be read, nothing is kept: the switch is hers and unknown here.
+      return row ? { id: row.id, keepTrace: her !== undefined && !her.improvementOffAt } : row;
+    });
+    if (!started) {
       throw new Error("could not record the run");
     }
+    const run = { id: started.id };
+    // How the run got to its reply, for people to read later. Not kept while she has the
+    // use of her conversations switched off.
+    const trace = new Trace(scope, run.id, clock, started.keepTrace);
 
     const tools = toolsFor(input.trust);
     const toolContext: ToolContext = {
@@ -322,6 +418,7 @@ export class Runner {
       approvalsAsked: 0,
       looksTried: 0,
       toolErrors: [],
+      timerSettings: this.deps.timerSettings,
     };
     // A booking result she was never told goes out first, in its stored words, before the
     // model is asked anything. The context is built after it, so it shows what is true now.
@@ -333,6 +430,10 @@ export class Runner {
       eventNote: input.eventNote,
       resultsSent: toolContext.resultsSent,
     });
+
+    // Exactly what the model is about to be given. Sealed values and approval links are
+    // not in it, so they are not in the trace either.
+    await trace.record("context", { system: context.system, messages: context.messages });
 
     const transcript: ModelMessage[] = [...context.messages];
     const toolsUsed: string[] = [];
@@ -354,6 +455,10 @@ export class Runner {
       });
       usage.inputTokens += response.usage?.inputTokens ?? 0;
       usage.outputTokens += response.usage?.outputTokens ?? 0;
+      await trace.record("model", {
+        text: response.text ?? null,
+        toolCalls: response.toolCalls,
+      });
       if (response.toolCalls.length === 0) {
         finalText = response.text;
         break;
@@ -368,6 +473,7 @@ export class Runner {
           toolsUsed.push(toolCall.name);
         }
         transcript.push({ role: "tool", callId: toolCall.id, content: JSON.stringify(output) });
+        await trace.record("tool_result", { callId: toolCall.id, output }, toolCall.name);
       }
     }
 
@@ -389,6 +495,7 @@ export class Runner {
     const outcome = [
       toolsUsed.join(", ") || "no action",
       ...toolContext.toolErrors.map((error) => `error in ${error}`),
+      ...(trace.failed ? ["a step of the trace could not be stored"] : []),
     ]
       .join(" | ")
       .slice(0, 2000);

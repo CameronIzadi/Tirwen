@@ -16,7 +16,7 @@ import type {
 export type ConnectedBusinessRow = typeof connectedBusinesses.$inferSelect;
 
 const NAME_MAX = 60;
-const MOST_RETURNED = 50;
+export const MOST_RETURNED = 50;
 const MOST_REF = 500;
 // The widest whole number the database's integer columns hold.
 const MOST_CENTS = 2_147_483_647;
@@ -237,6 +237,32 @@ export class BookingDesk {
       throw new Error("the booking platform's answer held no usable booking reference");
     }
     return { providerRef };
+  }
+
+  /**
+   * Sends one cancellation, for a booking named by the platform's own reference. Like
+   * `book` it adds no time limit of its own, and a DefiniteFailure from here means nothing
+   * was sent. A platform's answer to a cancellation holds nothing that is kept.
+   */
+  async cancel(
+    business: ConnectedBusinessRow,
+    providerRef: string,
+    idempotencyKey: string,
+  ): Promise<void> {
+    const adapter = this.deps.adapters[business.platform];
+    if (!adapter) {
+      throw new DefiniteFailure("no booking platform is wired in for this business");
+    }
+    if (business.disconnectedAt !== null) {
+      throw new DefiniteFailure("this business is no longer connected");
+    }
+    let connection: BookingConnection;
+    try {
+      connection = this.connectionFor(business);
+    } catch {
+      throw new DefiniteFailure("the credentials for this business could not be opened");
+    }
+    await adapter.cancel(connection, providerRef, idempotencyKey);
   }
 
   private connectionFor(business: ConnectedBusinessRow): BookingConnection {

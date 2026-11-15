@@ -8,7 +8,7 @@ import { call } from "../src/agent/models/scripted.js";
 import { toolsFor } from "../src/agent/tools.js";
 import { OPENING_LINE } from "../src/channels/voice-brief.js";
 import type { Database } from "../src/db/client.js";
-import { actions, businesses, events, offers, places, runs } from "../src/db/schema.js";
+import { actions, businesses, events, offers, places, runSteps, runs } from "../src/db/schema.js";
 import { type Scope, systemRun } from "../src/db/scope.js";
 import type { IngestResult } from "../src/events/router.js";
 import type { FakePlaces } from "../src/places/fake.js";
@@ -434,6 +434,7 @@ describe("find_places", () => {
     const rows = await storedPlaces(scope);
     expect(rows).toHaveLength(1);
     const row = rows[0];
+    expect(row?.providerRef).toBe("hostile");
     expect(row?.name).not.toMatch(/[{}\n\r]/);
     expect(row?.name).not.toContain("http");
     expect(row?.name.length).toBeLessThanOrEqual(60);
@@ -445,7 +446,15 @@ describe("find_places", () => {
     const texted = h.messaging.bodies(phone).join("\n");
     expect(texted).toContain("No phone number is listed, so I cannot call this one.");
     expect(texted).toContain("I cannot call any of these, because none lists a phone number.");
-    const everywhere = [JSON.stringify(row), texted, everythingTheModelSaw(h.model)];
+    // The trace of her runs records what the model was given and what the tools handed
+    // back. It holds the cleaned name, and nothing of the listing that was never taken:
+    // not the three extra fields, not the provider's id and not the phone field as written.
+    const traced = JSON.stringify(
+      await scope.run((tx) => tx.select({ content: runSteps.content }).from(runSteps)),
+    );
+    expect(traced).toContain(row?.name);
+    expect(traced).not.toContain('"hostile"');
+    const everywhere = [JSON.stringify(row), texted, everythingTheModelSaw(h.model), traced];
     for (const where of everywhere) {
       expect(where).not.toContain("DESCMARKERQ");
       expect(where).not.toContain("REVIEWMARKERQ");

@@ -1263,6 +1263,7 @@ describe("only her own message starts any of this", () => {
     expect(report.status).toBe("accepted");
     refusedBoth();
 
+    const runsBeforeTimer = h.model.requests.length;
     const timer = await h.metis.router.ingest({
       type: "timer.fired",
       source: "schedule",
@@ -1272,7 +1273,8 @@ describe("only her own message starts any of this", () => {
       data: { label: "haircut" },
     });
     expect(timer.status).toBe("accepted");
-    refusedBoth();
+    // A timer starts no model run at all (docs/timers.md), so no tool is offered to it.
+    expect(h.model.requests.length).toBe(runsBeforeTimer);
 
     // Nothing was stored and nothing was sent.
     await expectNothingBooked(h, scope);
@@ -1593,6 +1595,7 @@ describe("one record, one send", () => {
     expect(known.texts_to_her_that_did_not_go_through).toEqual([]);
     expect(known.her_appointments).toEqual([
       {
+        appointment_id: expect.any(String),
         business: "Luna Salon",
         service: "Haircut",
         person: "Dana",
@@ -1964,6 +1967,7 @@ describe("context", () => {
     expect(booked.open_times_she_was_shown).toEqual([]);
     expect(booked.her_appointments).toEqual([
       {
+        appointment_id: expect.any(String),
         business: "Luna Salon",
         service: "Haircut",
         person: "Dana",

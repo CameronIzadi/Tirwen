@@ -107,6 +107,18 @@ export class FakeBooking implements BookingAdapter {
   readonly requests: BookingRequest[] = [];
   /** Runs while the "platform" is still handling the request, before it answers. For tests. */
   whileBooking: ((request: BookingRequest) => Promise<void>) | undefined;
+  /** How `cancel` answers. */
+  cancelMode: FakeMode = "ok";
+  /** Every attempt to cancel, including ones that then timed out or were refused. */
+  cancelAttempts = 0;
+  /** The cancellations that went through. */
+  readonly cancellations: {
+    connection: BookingConnection;
+    providerRef: string;
+    idempotencyKey: string;
+  }[] = [];
+  /** Runs while the "platform" is still handling a cancellation, before it answers. For tests. */
+  whileCancelling: ((providerRef: string) => Promise<void>) | undefined;
 
   private readonly businesses = new Map<string, FakeBusiness>();
 
@@ -130,6 +142,16 @@ export class FakeBooking implements BookingAdapter {
       return false;
     }
     business.slots.splice(at, 1);
+    return true;
+  }
+
+  /** Opens a time, as when someone cancels or the business adds hours. */
+  addSlot(externalRef: string, slot: FakeSlot): boolean {
+    const business = this.businesses.get(externalRef);
+    if (!business) {
+      return false;
+    }
+    business.slots.push({ ...slot, takenBy: undefined });
     return true;
   }
 
@@ -257,8 +279,18 @@ export class FakeBooking implements BookingAdapter {
   async cancel(
     connection: BookingConnection,
     providerRef: string,
-    _idempotencyKey: string,
+    idempotencyKey: string,
   ): Promise<void> {
+    this.cancelAttempts += 1;
+    if (this.whileCancelling) {
+      await this.whileCancelling(providerRef);
+    }
+    if (this.cancelMode === "refuse") {
+      throw new DefiniteFailure("the platform refused the cancellation");
+    }
+    if (this.cancelMode === "unknown") {
+      throw new Error("the request timed out");
+    }
     const slot = this.businesses
       .get(connection.externalRef)
       ?.slots.find((candidate) => candidate.takenBy === providerRef);
@@ -266,5 +298,6 @@ export class FakeBooking implements BookingAdapter {
       throw new DefiniteFailure("the platform has no such booking");
     }
     slot.takenBy = undefined;
+    this.cancellations.push({ connection, providerRef, idempotencyKey });
   }
 }

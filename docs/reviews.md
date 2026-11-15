@@ -374,6 +374,8 @@ What the real Postgres run found: no difference from PGlite that needed a change
 
 What the Inngest run found before any review: the SDK chooses between its dev mode, which checks no signatures, and its cloud mode from the `INNGEST_DEV` environment variable. The mode is now set from `METIS_ENV`. It also found that Inngest does not keep one customer's events in the order they arrived. That is not fixed and is a known limit.
 
+2026-11-15: order within a customer is now kept by the runner. Each event gets a number from the database on arrival (`events.arrival`, migration `0005_arrival_order.sql`), and a queue job runs the customer's oldest unfinished event by that number (`Runner.processWaiting`), on the in-process queue and through Inngest. It has run in tests only, not on Inngest's dev server, and no second model has read it. The README's known limits say what it costs.
+
 ### First round: fail, fourteen findings
 
 **The Linq adapter and the web server: seven errors.**
@@ -458,6 +460,8 @@ What is still open, and stated in the README's known limits:
 1. **The Linq adapter has not met the live service.** Two of its rules may prove too strict against real traffic: a message must say that its thread is not a group and which line it was sent to, and a success must carry a UUID as its message id. Both fail loudly if so.
 2. **A text that Linq accepted and later failed to deliver stays recorded as sent.** The `message.failed` webhook is logged and not acted on.
 3. **Inngest does not keep one customer's events in order.**
+
+   2026-11-15: no longer open in this form. The runner keeps the order, by an arrival number the database gives each event. See the dated line above.
 4. **The check on Inngest's environment variables is made once, at start.**
 5. **A database error's own text is still stored on a failed event by the runner,** values included, when a write fails inside a run. The checks added to the model client stop the ways the reviews found of causing that from outside. The runner and the function that cleans error text are outside this branch.
 6. **The last fixes have not been read by a second model.**
@@ -701,6 +705,8 @@ Each fix in these two rounds was then taken out in turn, 44 removals in all, to 
 | With the application's clock set back between two of her messages, the later one carries the earlier time, and an older pick tried again after it booked | Listed. It needs a clock fault. An order number given to each event as it arrives would close it and needs a migration |
 | An action that an earlier try at the same event had recorded as approved before a crash was still sent after a resend that could not be confirmed        | Listed. It needs a crash and two delivery faults, and housekeeping would send that action in any case                  |
 
+2026-11-15: the order number that the first row asks for now exists (`events.arrival`). The checks behind rule 10 were not changed to use it and still read the time of arrival, so that row's limit stands.
+
 **Telling her a result.** All six reproductions fixed.
 
 | What it found                                                                                                                                            | What was done                                                                                                                                                                                                                                                               |
@@ -723,6 +729,112 @@ It listed six fault-only cases, all already among the README's limits. These two
 
 Fix-removal over these last two steps: eleven removals, each caught by a test.
 
+### The review of the arrival order (2026-11-15)
+
+**GPT-6.1 Sol (xhigh effort, read-only)** read commit `5e1bec4`, which gives each event a number on arrival and has a queue job run the customer's oldest unfinished event. It confirmed that the order holds. It reproduced four things:
+
+| What it found                                                                                                                                                                                                                                  | What was done                                                                                                                                                                                                                                                                                                                                                                                          |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| After the third failure the oldest event was given up on and she was told, but the job still ended there. With three texts in a row and a model that fails at once, the other two were left `received` with no try and waited for housekeeping | Fixed in `Runner.processWaiting`: when a run throws and the event is found `dropped`, the job goes on to her next event. `processEvent` still throws on that try, so no existing test changed. `runner`: "gives up on a text after three tries made by three jobs, tells her once, and goes on to her later texts"                                                                                     |
+| The same three texts spent the first event's three tries in one instant, where each event used to be retried only after the queue's own delay                                                                                                  | Fixed in `Runner.processWaiting`: a `failed` event whose last try was under ten seconds ago (`RETRY_COOLDOWN_SECONDS`, from `claimedAt` on the injected clock) is neither run nor stepped over, and the job throws fixed words (`RETRY_TOO_SOON`). `runner`: "does not let later jobs use up a failed text's tries at once", "never holds back a text that has not been tried, whatever its hold says" |
+| Rows already in `events` when migration `0005` is applied are numbered in the order the database reads the table. After an update to the first row it got second=1, first=2                                                                    | Listed in the README: drain unfinished events before applying it to a database in use. No such database exists                                                                                                                                                                                                                                                                                         |
+| The housekeeping sweep sent an approved action while its approval event was still waiting behind an older failed event                                                                                                                         | Listed in the README and the architecture note: the order is of event runs                                                                                                                                                                                                                                                                                                                             |
+
+The two fixes have run in tests only and have been read by no second model. Nothing here has run on Inngest's dev server.
+
+## Her bookings (15 November 2026)
+
+Her list, the things she booked herself, and cancelling and moving a direct booking were written by Claude: a lead wrote the contract (the second half of `docs/booking.md`) and read each diff, and implementers at medium effort wrote the code. GPT-6.1 Sol reviewed it at `xhigh` effort through the rig, in read mode, in three jobs at once, one per area, and then in one narrow job on the fixes. Each finding was sorted by whether it can happen in ordinary use, needs a fault, or is contrived. The review was stopped after the second round, as decided beforehand.
+
+**First round.** The list and her own entries: fail. Cancelling and the reader of her words: fail. Moving: pass.
+
+| What it found                                                                                                                                                                                                            | What was done                                                                                                                                                                                               |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A corrected entry that records a phone booking lost the words "booked by phone" and "not checked", in the text and in what the next run was shown                                                                        | Fixed. `own-entries`: "keeps the marking of a linked entry when it is corrected or removed, and in what the next run is shown"                                                                              |
+| The place of an entry linked to a phone call was stored and never read back or listed                                                                                                                                    | Fixed. `own-entries`: "reads the place of a linked entry back to her, and shows it on her list"                                                                                                             |
+| She could add 100 entries while her list reads 50, so the 51st was confirmed and then missing, and "And n more" undercounted                                                                                             | Fixed. She can have 50 ahead. `own-entries`: "holds at most fifty entries of hers ahead, so her list shows or counts every one she was allowed to add"                                                      |
+| With a service called "Haircut Appointment" and another thing on her list called "Haircut", "cancel my haircut appointment" read both ways and cancelled the direct booking with no tap                                  | Fixed. A name that holds a word the fixed messages are built from is never used by the reader. `her-words`: "writes nothing out for a name that holds a word of the messages, so no message reads two ways" |
+| Needs a fault: a re-run of the event that added an entry called it "on her list" after she had removed it                                                                                                                | Fixed. `own-entries`: "does not call an entry on her list when the event that added it is run again after she removed it"                                                                                   |
+| Needs a fault: a re-run of the list tool said "this list" was texted, with items read afresh                                                                                                                             | Fixed. `her-list`: "says on a re-run that she was texted her list as it stood then, when it has changed since"                                                                                              |
+| Needs a fault: a cancellation that went through after housekeeping had called it unknown ended with the action sent, "Cancelled." told, and her list still saying not confirmed                                          | Fixed. `cancel-booking`: "ends as cancelled when the cancellation goes through after housekeeping had called it unknown"                                                                                    |
+| Needs a fault and a second action of hers: after a crash between booking the new time and releasing the old, she cancelled the new time, and housekeeping then released the old one and texted "Moved." She held neither | Fixed. The release goes out only while the new appointment is booked. `move-booking`: "does not release the old time once she has cancelled the new one, and tells her the old one still stands"            |
+| Needs a fault and a second action of hers: a move she approved was sent after she had cancelled the old booking, and the notice said her present booking had not been cancelled                                          | Fixed. The sentence is written only while the old booking is booked. `move-booking`: "does not say her present booking stands when it was cancelled before a move she approved was sent"                    |
+| Contrived: a bare numeric address such as "192.0.2.1/pay" gets through `cleanLabel`, and so into a title, a place or a quoted report                                                                                     | Listed. The cleaner is direct booking's own and was not changed                                                                                                                                             |
+
+Sol also walked every way a move can end and found that she is never left with neither booking, or with both untold, when nothing else of hers crosses the move.
+
+**Second round,** on the nine fixes only (commit `2c4e42b`). Eight confirmed as fixed, with nothing broken by them. For the reader, Sol compared 100,000 cases before and after the change to names and found no booking picked that was not picked before.
+
+| What it found                                                                                                                                                                       | What was done                                                                                                                                        |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The limit of 50 entries was checked when adding and not when correcting: a correction that gave a past entry a time ahead made a 51st                                               | Fixed. `own-entries`: "does not let a correction bring a past entry back ahead of her once her list is full". No second model has read this last fix |
+| Needs a fault and a second action of hers: she cancels the new time in the moment after the release has already been sent. She holds neither, and gets a text for each cancellation | Listed. A release that has gone out cannot be called back                                                                                            |
+
+Fix-removal: each of the ten fixes was taken out once, and each time its test failed.
+
+## Reminders and watches (15 November 2026)
+
+The timer mechanism, appointment reminders, upkeep nudges and watches for open times were built on the branch `watches` against the contract in `docs/timers.md`. GPT-6.1 Sol reviewed them at its highest effort, read-only, in two jobs of one area each, and then checked the fixes for each area once. The rule for this work was set before it started: fix what can happen in ordinary use with one small fix and one test, write down what needs a fault or an unusual input, and stop after two rounds whatever the verdict says. All four verdicts were "fail".
+
+### The timer mechanism and the reminders: first round (commit `94fe1ad`, 764 tests)
+
+Five findings, all reproduced.
+
+| What it found                                                                                                                             | What was done                                                                                                                                                                   |
+| ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A timer raised a second before her quiet hours was sent a second after they began, because the hours were checked only when it was raised | Fixed. Nothing is raised, and no watch is polled, in the ten minutes before quiet hours (`mustWait`). `timers`: "raises nothing in the last minutes before her quiet hours"     |
+| Five hundred timers held back by quiet hours filled every pass, and a customer behind them who could be texted was never reached          | Fixed. Who may be texted is decided for each customer first, and only then are timers read. `timers`: "is not kept waiting by any number of timers of a customer who is asleep" |
+| A text written down by a try that died was sent by the next try though the appointment had changed in between                             | Listed. It needs a crash, and housekeeping sends an approved text after two minutes in any case. The second try now sends that text first and records what became of it         |
+| Two workers, one of whose hand-overs failed, raised a fourth timer past the cap of three                                                  | Listed. It needs two workers and a failure at the same moment                                                                                                                   |
+| Deleting an upkeep item deleted its timers, and with them the record the daily cap counts: six nudges went out within minutes             | Fixed. The link is emptied and the timer row stays (`ON DELETE SET NULL` on that one column). `reminders`: "still counts the nudges of deleted items toward her day"            |
+
+It also said that no test exercised the links that pair a timer or a watch with the customer id. One was added: `timers`: "will not link a timer or a watch to another customer's rows, whoever writes it".
+
+### The check of those fixes (commit `d86c5f8`)
+
+The margin before quiet hours: fixed, on eighteen boundary cases. The two findings left as limits: described accurately. Three things were new:
+
+| What it found                                                                                                                         | What was done                                                                                                                                                                                                  |
+| ------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| With 5,000 customers all asleep and all waiting longer, a customer behind them still waits                                            | Listed. A pass looks at 5,000 waiting customers                                                                                                                                                                |
+| A database migrated at the earlier commit would keep the old cascading link, because a migration was edited                           | Not a fault here: the two migrations were on this branch only, and a migration is frozen once it is on `main`                                                                                                  |
+| Timers left behind by deleted items were raised, said nothing, and used up her three places, so three real nudges were held for a day | Fixed. The cap counts only timers that sent a text, may have, or are still waiting for their run. `timers`: "does not count a timer that had nothing to say toward her day". No second model has read this fix |
+
+### The watches: first round (commit `d86c5f8`, 805 tests)
+
+Nine findings, all reproduced.
+
+| What it found                                                                                                                 | What was done                                                                                                                                                                                         |
+| ----------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A watch asked for on another day was answered with the watch she already had, and the other day was never looked at           | Fixed. A watch answers a request only if it covers the whole stretch and every service. `watches`: "makes a second watch for another stretch of time, and reports a time that opens in it"            |
+| With five new times, all five went into the snapshot and three into the text, so the other two were never reported            | Fixed. The ones that did not fit stay out of the snapshot and are reported at the next poll. `watches`: "reports the new times that did not fit in one text at the watch's next poll, and none twice" |
+| Two watches whose services overlapped each texted her the same time                                                           | Fixed. A time already on a list she is holding is left out. `watches`: "tells her once about a time that two of her watches both found"                                                               |
+| A found time waiting in the queue was texted after she had booked at that business                                            | Fixed. The run asks, under her lock, whether she has booked there since, and ends the watch. `watches`: "sends nothing for a found time when she booked there before the run, and ends the watch"     |
+| Twelve calls of the tool in one run made twelve reads of a calendar and one watch                                             | Fixed. Two calls in a run may reach a calendar, and a request that makes no new watch reads no open times. `watches`: "lets one run set up two watches at most"                                       |
+| The two hours of rest are counted from the poll, so with a slow queue the business was asked again 110 minutes after the text | Listed as it is                                                                                                                                                                                       |
+| A time that started while the business was being asked again was still shown                                                  | Fixed. The clock is read after the business has answered. `watches`: "sends nothing when the time passes while the business is asked again"                                                           |
+| Two services with one name gave two lines that read the same, where a look she asked for shows one                            | Fixed. The same test of sameness as in `find_open_times`. `watches`: "shows one line for two times that would read the same in every word"                                                            |
+| A list written down by a try that died was sent by the next try though the watch had been stopped and the time had gone       | Listed. It needs a crash, as for a reminder                                                                                                                                                           |
+
+It also noted that a time that closes and opens again is reported again, which is what comparing with the last snapshot means, and that is now written down.
+
+### The check of those fixes (commit `bcd13f2`, 813 tests)
+
+Fixed: the booking before a queued report, the clock, and the lines that read the same. The two listed findings: described accurately. Four were found partly fixed:
+
+| What it found                                                                                                                                  | What was done                                                                                                                                                             |
+| ---------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Two calls in one run, first for Saturday afternoon and then for all of Saturday, gave one watch, for the afternoon                             | Fixed. The watch an earlier try made must also start no later than what is asked. `watches`: "does not take a wider watch asked for in the same run for the narrower one" |
+| A list the provider reported as not delivered still counted as one she was holding, so a second watch kept quiet about the time                | Fixed. Such a list is not one she holds. `watches`: "tells her a time again when the text that showed it was reported as not delivered"                                   |
+| Asked again for a watch she has, the tool gave the count of open times from when the watch was made as if it were today's                      | Fixed. No count is given when the business was not asked                                                                                                                  |
+| A business that lists one service twice under one name, with more than three such times opening at once, can put one time in two texts running | Listed. It needs an unusual calendar                                                                                                                                      |
+
+### Where reminders and watches stand
+
+- 815 tests pass, with 9 more that run only on a real Postgres server, which was not run for this work.
+- The three fixes of the last table, and the cap fix above, have a test each that fails without the fix, and have not been read by a second model.
+- No review looked at `src/booking/lists.ts` against `find_open_times` line by line beyond the watch job's comparison, which found the numbering, the one-list rule, the retiring and the shown marks to match.
+- Not run: Inngest's dev server, Inngest's cloud, a real or hosted Postgres, and two workers at the same moment.
 ## Finding a place (15 November 2026)
 
 Claude wrote this part as lead, with four pieces handed to implementers on the same model: the desk and the stand-in, the Google adapter, and the tests. `docs/discovery.md` was written first. The rule the lead set for this round: fix what can happen in ordinary use with one small fix and one test each, write down what needs a fault or a built-for-the-purpose listing, and stop after two rounds whatever the verdict says.
@@ -776,3 +888,14 @@ Sol was given the two earlier results and the diff of what had changed, and told
 It called the sixth partly fixed, on one case. Her list held a number of hers for the business, a call to a found place waited for her tap, she then gave the business the very number the place has, and her tap on the older link placed the call. That is left as it is: the call goes to the number the page named, which is also the number she has just given. The check asks only that the number on file is still what it was, or is already the place's.
 
 Review of this part stopped here, after two rounds, as the rule set at the start says. Nothing in it has been read by a second model since commit `a7b7abe`, and that commit's code is what the second round read.
+
+### After the merge with `main` (15 November 2026)
+
+`main` was merged into this branch once the texting work, her bookings, the run trace and the reminders and watches were on it. No review followed the merge. What changed in this part:
+
+- The two migrations became `0012_places.sql` and `0013_places_security.sql`. The first was generated again from the merged schema and is the same statements as before. The second is the same file under its new number.
+- The rule became rule 13 in `AGENTS.md`.
+- `find_places` and `call_place` are labelled "booking" in the development pages.
+- `writeOptionsList` in `src/booking/lists.ts`, which a watch uses to write a list of open times, was given the two things `find_open_times` already had: a list of places counts as a list on its way, and the numbers carry on from her newest list of either kind. These two edits have been read by no second model.
+- The test of a hostile listing now also reads the run trace: it holds the cleaned name, and nothing of the listing that was never taken.
+- `find_places` writes its list with steps of its own, beside the two copies for open times. The three were left as they are.
