@@ -21,6 +21,7 @@ import { Vault } from "./secrets/vault.js";
 import { TimerHandlers } from "./timers/handlers.js";
 import { timerSettingsFrom } from "./timers/settings.js";
 import { TimerSweep } from "./timers/sweep.js";
+import { watchHandlers } from "./timers/watch-handlers.js";
 import { createWorkflows } from "./workflows/inngest.js";
 import { type EventQueue, InlineQueue } from "./workflows/queue.js";
 
@@ -164,6 +165,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     baseUrl: config.PUBLIC_BASE_URL,
     ttlMinutes: config.APPROVAL_TTL_MINUTES,
   });
+  const timerSettings = timerSettingsFrom(config);
   const runner = new Runner({
     db,
     model,
@@ -172,7 +174,8 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     outbox,
     approvals,
     booking,
-    timers: new TimerHandlers({ outbox, clock }),
+    timers: new TimerHandlers({ outbox, clock, more: watchHandlers({ outbox, clock, booking }) }),
+    timerSettings,
     clock,
   });
 
@@ -181,7 +184,8 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
   const timerSweep = new TimerSweep({
     db,
     clock,
-    settings: timerSettingsFrom(config),
+    settings: timerSettings,
+    booking,
     ingest: (event) => {
       if (!router) {
         throw new Error("the router is not built yet");

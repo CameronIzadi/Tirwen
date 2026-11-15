@@ -12,6 +12,7 @@ import { MAX_ATTEMPTS, STALE_CLAIM_MINUTES } from "../events/router.js";
 import { ApprovalGranted, CallEnded, MessageReceived, TimerFired } from "../events/types.js";
 import { safeErrorText } from "../secrets/redact.js";
 import type { TimerHandlers } from "../timers/handlers.js";
+import type { TimerSettings } from "../timers/settings.js";
 import { buildContext } from "./context.js";
 import type { ModelClient, ModelMessage, ReasoningEffort } from "./model.js";
 import { allowMessageToCustomer } from "./policy.js";
@@ -37,6 +38,8 @@ export interface RunnerDeps {
   booking: BookingDesk;
   /** What a timer.fired event does: fixed wording from stored rows, with no model run. */
   timers: TimerHandlers;
+  /** The limits on watches, handed to the tools that make one. */
+  timerSettings?: TimerSettings;
   clock: Clock;
   /** The most model turns one event may take. */
   maxSteps?: number;
@@ -308,6 +311,7 @@ export class Runner {
       approvalsAsked: 0,
       looksTried: 0,
       toolErrors: [],
+      timerSettings: this.deps.timerSettings,
     };
     // A booking result she was never told goes out first, in its stored words, before the
     // model is asked anything. The context is built after it, so it shows what is true now.

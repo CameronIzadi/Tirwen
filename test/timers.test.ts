@@ -11,6 +11,7 @@ import { ManualClock } from "../src/core/clock.js";
 import type { Database } from "../src/db/client.js";
 import { appointments, customerIdentities, customers, events, timers } from "../src/db/schema.js";
 import { customerScope, systemRun } from "../src/db/scope.js";
+import { TimerHandlers } from "../src/timers/handlers.js";
 import { DEFAULT_TIMER_SETTINGS, isQuiet } from "../src/timers/settings.js";
 import { EVENT_RECEIVED } from "../src/workflows/inngest.js";
 import { freshDatabase, harness, newPhone, refusal } from "./helpers.js";
@@ -417,7 +418,18 @@ describe("a timer starts no model run", () => {
         })
         .returning(),
     );
-    expect(await h.metis.timerSweep.raise()).toBe(1);
+    // The application registers a handler for every kind, so this one is built without
+    // the two a watch adds.
+    const bare = new TimerHandlers({ outbox: h.metis.outbox, clock: h.clock });
+    const outcome = await bare.handle(scope, {
+      type: "timer.fired",
+      source: "schedule",
+      externalId: timer?.id ?? "",
+      customerId: scope.customerId,
+      kind: "watch_ended",
+      data: { timerId: timer?.id },
+    });
+    expect(outcome).toBe("skipped: nothing handles this kind yet");
     expect((await allTimers(h))[0]).toMatchObject({
       id: timer?.id,
       outcome: "skipped: nothing handles this kind yet",

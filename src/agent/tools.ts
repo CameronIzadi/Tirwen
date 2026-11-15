@@ -52,6 +52,7 @@ import { ClaimLost, type Scope } from "../db/scope.js";
 import { MessageReceived } from "../events/types.js";
 import { safeErrorText } from "../secrets/redact.js";
 import { secretPlaceholder } from "../secrets/vault.js";
+import type { TimerSettings } from "../timers/settings.js";
 import { TIMER_TOOLS } from "../timers/tools.js";
 import type { ToolSpec } from "./model.js";
 import {
@@ -116,6 +117,8 @@ export interface ToolContext {
   rewriteOwed?: boolean;
   /** Tool failures, kept for the run's record. The model is told only that the tool failed. */
   toolErrors: string[];
+  /** The limits on watches, for the tools that make one. Left out, the defaults apply. */
+  timerSettings?: TimerSettings | undefined;
 }
 
 /** The most replies one run may try to send the customer. Interrupt rarely. */

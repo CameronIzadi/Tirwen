@@ -133,6 +133,16 @@ export class FakeBooking implements BookingAdapter {
     return true;
   }
 
+  /** Opens a time, as when someone cancels or the business adds hours. */
+  addSlot(externalRef: string, slot: FakeSlot): boolean {
+    const business = this.businesses.get(externalRef);
+    if (!business) {
+      return false;
+    }
+    business.slots.push({ ...slot, takenBy: undefined });
+    return true;
+  }
+
   /**
    * Two made-up salons for the demo and the tests. `saturday` is any instant on the wanted
    * day in New York, and the times are New York clock times on that day.

@@ -23,3 +23,26 @@ export function reminderText(a: ReminderWords): string {
 export function upkeepText(label: string): string {
   return `It is about time for your next ${label}. Want me to look for a time? Tell me when suits you.`;
 }
+
+/**
+ * The text that tells her a watch found something. Returns the function that builds it
+ * from the numbered lines, in the shape writeOptionsList wants. The lines are written by
+ * code from the stored offers, as in every options text.
+ */
+export function watchFoundText(
+  businessName: string,
+): (lines: readonly string[], anyBookable: boolean) => string {
+  return (lines) =>
+    [
+      lines.length > 1
+        ? `Times have opened at ${businessName}:`
+        : `A time has opened at ${businessName}:`,
+      ...lines,
+      "Reply with a number to book one.",
+    ].join("\n");
+}
+
+/** What she is told when a watch ends because the business is no longer connected. */
+export function watchEndedText(businessName: string): string {
+  return `I can no longer check ${businessName}'s calendar, so I have stopped watching it for you.`;
+}

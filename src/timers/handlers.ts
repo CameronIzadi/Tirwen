@@ -104,16 +104,25 @@ export async function sendTimerText(
   if ("skip" in recorded) {
     return `skipped: ${recorded.skip}`;
   }
-  const result = await deps.outbox.dispatch(scope, recorded.actionId);
+  return dispatchTimerText(deps, scope, recorded.actionId);
+}
+
+/**
+ * Sends a text that a timer's run wrote down, and says what became of it. Exported so
+ * that a handler whose text is recorded another way, such as a watch's list of times,
+ * ends the same way.
+ */
+export async function dispatchTimerText(
+  deps: { outbox: Outbox },
+  scope: Scope,
+  actionId: string,
+): Promise<string> {
+  const result = await deps.outbox.dispatch(scope, actionId);
   let status: string = result.status;
   if (result.status === "skipped") {
     // An earlier try already dealt with this text. What became of it is on its record.
     const [action] = await scope.run((tx) =>
-      tx
-        .select({ status: actions.status })
-        .from(actions)
-        .where(eq(actions.id, recorded.actionId))
-        .limit(1),
+      tx.select({ status: actions.status }).from(actions).where(eq(actions.id, actionId)).limit(1),
     );
     status = action?.status ?? "unknown";
   }

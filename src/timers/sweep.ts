@@ -4,13 +4,23 @@
 // docs/timers.md.
 
 import { and, asc, eq, gt, inArray, isNotNull, isNull, lte, sql } from "drizzle-orm";
+import type { BookingDesk } from "../booking/desk.js";
 import type { Clock } from "../core/clock.js";
 import type { Db, Tx } from "../db/client.js";
-import { appointments, customers, type TimerKind, timers, upkeepItems } from "../db/schema.js";
+import {
+  appointments,
+  connectedBusinesses,
+  customers,
+  type TimerKind,
+  timers,
+  upkeepItems,
+  watches,
+} from "../db/schema.js";
 import { systemRun } from "../db/scope.js";
 import type { IngestResult } from "../events/router.js";
 import type { InboundEvent } from "../events/types.js";
 import { isQuiet, TIMER_LIMITS, type TimerSettings } from "./settings.js";
+import { bookable, FULL_ANSWER, newKeys, slotKey } from "./watch.js";
 
 const DAY_MS = 86_400_000;
 
@@ -20,8 +30,8 @@ export interface TimerSweepDeps {
   settings: TimerSettings;
   /** The router's ingest. A raised timer reaches the queue through it, like any event. */
   ingest: (event: InboundEvent) => Promise<IngestResult>;
-  /** The watch poll, run between planning and raising. Left out, no watch is polled. */
-  pollWatches?: () => Promise<number>;
+  /** Asks a watched business what is open. The poll reaches booking platforms only through it. */
+  booking: BookingDesk;
 }
 
 /** One timer that planning owes: a reminder for something with a start time. */
@@ -94,7 +104,7 @@ export class TimerSweep {
   /** The whole timer pass, in the order docs/timers.md gives. */
   async run(): Promise<{ planned: number; polled: number; raised: number }> {
     const planned = await this.plan();
-    const polled = this.deps.pollWatches ? await this.deps.pollWatches() : 0;
+    const polled = await this.pollWatches();
     const raised = await this.raise();
     return { planned, polled, raised };
   }
@@ -173,12 +183,238 @@ export class TimerSweep {
   }
 
   /**
+   * How many timers were raised for each of these customers in the last 24 hours: the
+   * count the daily cap is checked against, when raising and when deciding whether to poll.
+   */
+  private async raisedLately(
+    tx: Tx,
+    customerIds: readonly string[],
+    now: Date,
+  ): Promise<Map<string, number>> {
+    const who = [...new Set(customerIds)];
+    if (who.length === 0) {
+      return new Map();
+    }
+    const recent = await tx
+      .select({ customerId: timers.customerId, count: sql<number>`count(*)::int` })
+      .from(timers)
+      .where(
+        and(inArray(timers.customerId, who), gt(timers.raisedAt, new Date(now.getTime() - DAY_MS))),
+      )
+      .groupBy(timers.customerId);
+    return new Map(recent.map((row) => [row.customerId, row.count]));
+  }
+
+  /** Ends a watch that has not ended yet. Says whether this call ended it. */
+  private async endWatch(
+    tx: Tx,
+    watchId: string,
+    reason: "expired" | "booked" | "disconnected",
+    now: Date,
+  ): Promise<boolean> {
+    const ended = await tx
+      .update(watches)
+      .set({ endedAt: now, endReason: reason })
+      .where(and(eq(watches.id, watchId), isNull(watches.endedAt)))
+      .returning({ id: watches.id });
+    return ended.length > 0;
+  }
+
+  /**
+   * Polls the watches that are due: asks each business what is open, compares the answer
+   * with the last snapshot in code, and writes one timer only when a time is new. A watch
+   * whose answer did not change writes nothing, so no event, run or text follows from it.
+   * Returns how many businesses were asked.
+   */
+  async pollWatches(): Promise<number> {
+    const now = this.deps.clock.now();
+    const pollMs = this.deps.settings.watchPollMinutes * 60_000;
+    const nextPoll = new Date(now.getTime() + pollMs);
+    // Read in one short transaction that is closed before any business is asked: a slow
+    // calendar must never hold a transaction open.
+    const { due, counts } = await systemRun(this.deps.db, async (tx) => {
+      const rows = await tx
+        .select({
+          watch: watches,
+          business: connectedBusinesses,
+          timezone: customers.timezone,
+        })
+        .from(watches)
+        .innerJoin(connectedBusinesses, eq(watches.connectedBusinessId, connectedBusinesses.id))
+        .innerJoin(customers, eq(watches.customerId, customers.id))
+        .where(and(isNull(watches.endedAt), lte(watches.nextPollAt, now)))
+        .orderBy(asc(watches.nextPollAt), asc(watches.id))
+        .limit(TIMER_LIMITS.watchPollsPerPass);
+      const who = rows.map((row) => row.watch.customerId);
+      return { due: rows, counts: await this.raisedLately(tx, who, now) };
+    });
+
+    let asked = 0;
+    for (const { watch, business, timezone } of due) {
+      // The end of its stretch of time. Nobody is told.
+      if (now.getTime() >= watch.windowTo.getTime()) {
+        await systemRun(this.deps.db, (tx) => this.endWatch(tx, watch.id, "expired", now));
+        continue;
+      }
+      // The one ending she is told about: she would otherwise go on waiting.
+      if (business.disconnectedAt !== null) {
+        await systemRun(this.deps.db, async (tx) => {
+          if (!(await this.endWatch(tx, watch.id, "disconnected", now))) {
+            return;
+          }
+          await tx
+            .insert(timers)
+            .values({
+              customerId: watch.customerId,
+              kind: "watch_ended",
+              dueAt: now,
+              dedupeKey: `watch:${watch.id}:ended`,
+              watchId: watch.id,
+              createdAt: now,
+            })
+            .onConflictDoNothing({ target: timers.dedupeKey });
+        });
+        continue;
+      }
+      // She booked there, for one of these services, after she asked. She has what she
+      // was waiting for.
+      const booked = await systemRun(this.deps.db, async (tx) => {
+        const [hers] = await tx
+          .select({ id: appointments.id })
+          .from(appointments)
+          .where(
+            and(
+              eq(appointments.customerId, watch.customerId),
+              eq(appointments.connectedBusinessId, watch.connectedBusinessId),
+              eq(appointments.status, "booked"),
+              inArray(appointments.serviceId, watch.serviceIds),
+              gt(appointments.createdAt, watch.createdAt),
+            ),
+          )
+          .limit(1);
+        if (!hers) {
+          return false;
+        }
+        await this.endWatch(tx, watch.id, "booked", now);
+        return true;
+      });
+      if (booked) {
+        continue;
+      }
+      // In her quiet hours or at her cap there would be nobody to tell, so the business
+      // is not asked. The watch comes round again at its next turn.
+      if (
+        isQuiet(now, timezone, this.deps.settings) ||
+        (counts.get(watch.customerId) ?? 0) >= this.deps.settings.unaskedPerDay
+      ) {
+        await systemRun(this.deps.db, (tx) =>
+          tx
+            .update(watches)
+            .set({ nextPollAt: nextPoll })
+            .where(
+              and(
+                eq(watches.id, watch.id),
+                eq(watches.pollCount, watch.pollCount),
+                isNull(watches.endedAt),
+              ),
+            ),
+        );
+        continue;
+      }
+      // The poll is claimed before the business is asked, by moving the counter on from
+      // the value that was read. A second worker finds no row and leaves the watch alone.
+      const claimed = watch.pollCount + 1;
+      const mine = await systemRun(this.deps.db, (tx) =>
+        tx
+          .update(watches)
+          .set({ pollCount: claimed, nextPollAt: nextPoll })
+          .where(
+            and(
+              eq(watches.id, watch.id),
+              eq(watches.pollCount, watch.pollCount),
+              isNull(watches.endedAt),
+            ),
+          )
+          .returning({ id: watches.id }),
+      );
+      if (mine.length === 0) {
+        continue;
+      }
+      asked += 1;
+      const from = new Date(Math.max(watch.windowFrom.getTime(), now.getTime()));
+      const current: string[] = [];
+      let comparable = true;
+      try {
+        for (const serviceId of watch.serviceIds) {
+          const slots = await this.deps.booking.openTimes(business, {
+            serviceId,
+            from,
+            to: watch.windowTo,
+          });
+          // As many as the desk ever returns: more may be open than it shows, so a time
+          // that seems to be missing may not be, and one that seems new may not be.
+          if (slots.length >= FULL_ANSWER) {
+            comparable = false;
+            break;
+          }
+          current.push(...slots.filter(bookable).map(slotKey));
+        }
+      } catch {
+        // A poll that fails changes nothing. The snapshot stays, and the next turn asks again.
+        comparable = false;
+      }
+      if (!comparable) {
+        continue;
+      }
+      const fresh = newKeys(current, watch.snapshot);
+      // One step: the new snapshot and, when something is new, the one timer that tells her.
+      await systemRun(this.deps.db, async (tx) => {
+        const saved = await tx
+          .update(watches)
+          .set({
+            snapshot: current,
+            lastPolledAt: now,
+            ...(fresh.length > 0
+              ? {
+                  lastFoundAt: now,
+                  // After a report the watch is left alone for a while.
+                  nextPollAt: new Date(
+                    now.getTime() + TIMER_LIMITS.watchRestAfterReportMinutes * 60_000,
+                  ),
+                }
+              : {}),
+          })
+          .where(
+            and(eq(watches.id, watch.id), eq(watches.pollCount, claimed), isNull(watches.endedAt)),
+          )
+          .returning({ id: watches.id });
+        if (saved.length === 0 || fresh.length === 0) {
+          return;
+        }
+        await tx
+          .insert(timers)
+          .values({
+            // Copied from the watch's own row, never from anything a platform said.
+            customerId: watch.customerId,
+            kind: "watch_found",
+            dueAt: now,
+            dedupeKey: `watch:${watch.id}:found:${claimed}`,
+            watchId: watch.id,
+            data: { keys: fresh.slice(0, TIMER_LIMITS.watchTimesPerText) },
+            createdAt: now,
+          })
+          .onConflictDoNothing({ target: timers.dedupeKey });
+      });
+    }
+    return asked;
+  }
+
+  /**
    * Hands each due timer to the router as one event, inside the limits on texting her, and
    * marks it as raised. Returns how many were handed over.
    */
   async raise(): Promise<number> {
     const now = this.deps.clock.now();
-    const dayAgo = new Date(now.getTime() - DAY_MS);
     // Read in one short transaction that is closed before anything is handed over: with
     // the in-process queue the run happens inside ingest, and it needs the connection.
     const { due, counts } = await systemRun(this.deps.db, async (tx) => {
@@ -196,16 +432,8 @@ export class TimerSweep {
         // More are read than are raised, so that timers held back by quiet hours or the
         // cap do not fill the pass and keep the ones behind them waiting.
         .limit(TIMER_LIMITS.timersRaisedPerPass * 10);
-      const who = [...new Set(rows.map((row) => row.customerId))];
-      const recent =
-        who.length === 0
-          ? []
-          : await tx
-              .select({ customerId: timers.customerId, count: sql<number>`count(*)::int` })
-              .from(timers)
-              .where(and(inArray(timers.customerId, who), gt(timers.raisedAt, dayAgo)))
-              .groupBy(timers.customerId);
-      return { due: rows, counts: new Map(recent.map((row) => [row.customerId, row.count])) };
+      const who = rows.map((row) => row.customerId);
+      return { due: rows, counts: await this.raisedLately(tx, who, now) };
     });
 
     let raised = 0;

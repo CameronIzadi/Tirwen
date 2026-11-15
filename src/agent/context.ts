@@ -18,6 +18,7 @@ import {
 } from "../db/schema.js";
 import type { Scope } from "../db/scope.js";
 import { redactInbound } from "../secrets/redact.js";
+import { liveWatches } from "../timers/context.js";
 import type { ModelMessage } from "./model.js";
 
 // A run's context stays small. These are the most rows of each kind it is shown.
@@ -44,6 +45,7 @@ How you work:
 - If "booking_results_she_has_not_been_told" lists anything, she does not know it yet. Tell her each one in your reply, keeping its facts as they are.
 - If a tool says something is waiting for her approval, do not ask again. She has been sent a link.
 - If a tool says an action failed or could not be confirmed, do not try it again. She has been told.
+- When she asks to be told if a time opens at a place, use watch_open_times. Code texts her the numbered times when one opens. To stop a watch listed under "her_watches", use stop_watch.
 - Reminders before an appointment and nudges for upkeep are sent by code on a timer. Never promise a reminder at a particular time. To stop an upkeep nudge, use stop_upkeep.`;
 
 const TRUST_NOTE: Record<Trust, string> = {
@@ -160,7 +162,9 @@ export async function buildContext(
       .where(eq(messages.conversationId, input.conversationId))
       .orderBy(desc(messages.seq))
       .limit(RECENT_MESSAGES);
+    const watching = await liveWatches(tx, now);
     return {
+      watching,
       customer,
       card,
       people,
@@ -209,6 +213,7 @@ export async function buildContext(
       // "not_confirmed" is a booking whose outcome is unknown: it may or may not exist.
       status: appointment.status === "booked" ? "booked" : "not_confirmed",
     })),
+    her_watches: state.watching,
     waiting_for_her_approval: state.waiting.map((row) => row.summary.title),
     // A list of open times that did not reach her is left out. The model must not say
     // those times again in its own words: they can be booked only from a list code sent.

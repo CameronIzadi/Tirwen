@@ -1102,7 +1102,9 @@ describe("tools offered by kind of run", () => {
       "reply_to_customer",
       "set_upkeep",
       "stop_upkeep",
+      "stop_watch",
       "update_card",
+      "watch_open_times",
     ]);
     expect(names("third_party")).toEqual([
       "create_task",
