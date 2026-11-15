@@ -1093,12 +1093,17 @@ describe("tools offered by kind of run", () => {
         .sort();
     expect(names("customer")).toEqual([
       "add_business",
+      "add_own_entry",
       "book_by_phone",
       "book_offer",
+      "cancel_booking",
+      "change_own_entry",
       "create_task",
       "find_open_times",
+      "her_bookings",
       "propose_payment",
       "remember_observation",
+      "remove_own_entry",
       "reply_to_customer",
       "set_upkeep",
       "stop_upkeep",
@@ -1106,8 +1111,10 @@ describe("tools offered by kind of run", () => {
       "update_card",
       "watch_open_times",
     ]);
+    // Reading her list and telling her are allowed to a run started from outside.
     expect(names("third_party")).toEqual([
       "create_task",
+      "her_bookings",
       "remember_observation",
       "reply_to_customer",
     ]);

@@ -5,6 +5,7 @@
 // (drizzle/*_row_security.sql), not here.
 
 import {
+  type AnyPgColumn,
   bigint,
   index,
   integer,
@@ -23,7 +24,12 @@ const ts = (name: string) => timestamp(name, { withTimezone: true });
 export type Trust = "customer" | "third_party" | "system";
 export type Channel = "imessage" | "sms";
 export type BusinessKind = "salon" | "medical" | "retail" | "other";
-export type ActionKind = "message.send" | "call.place" | "payment.make" | "booking.make";
+export type ActionKind =
+  | "message.send"
+  | "call.place"
+  | "payment.make"
+  | "booking.make"
+  | "booking.cancel";
 export type ActionStatus =
   | "awaiting_approval"
   | "approved"
@@ -39,6 +45,11 @@ export type BasisRef = { type: "message" | "action" | "event" | "call"; id: stri
 export const customers = pgTable("customers", {
   id: id(),
   timezone: text("timezone").notNull().default("America/New_York"),
+  /**
+   * When she switched off the use of her conversations to improve Metis. Null means it
+   * is on. While it is set, no run_steps rows are written for her runs.
+   */
+  improvementOffAt: ts("improvement_off_at"),
   createdAt: createdAt(),
 });
 
@@ -186,9 +197,18 @@ export const events = pgTable(
     claimedAt: ts("claimed_at"),
     error: text("error"),
     receivedAt: ts("received_at").notNull().defaultNow(),
+    /**
+     * The order events were stored in, given by the database and never by code. Two
+     * events can share a time of arrival, and the clock can be set back. This cannot tie
+     * and only grows, so it is what "her oldest unfinished event" is read from.
+     */
+    arrival: bigint("arrival", { mode: "number" }).notNull().generatedAlwaysAsIdentity(),
     processedAt: ts("processed_at"),
   },
-  (t) => [uniqueIndex("events_dedupe_key").on(t.dedupeKey)],
+  (t) => [
+    uniqueIndex("events_dedupe_key").on(t.dedupeKey),
+    index("events_customer_arrival").on(t.customerId, t.arrival),
+  ],
 );
 
 /** One short model run for one event. */
@@ -211,6 +231,38 @@ export const runs = pgTable(
     finishedAt: ts("finished_at"),
   },
   (t) => [index("runs_customer").on(t.customerId)],
+);
+
+export type RunStepKind = "context" | "model" | "tool_result";
+
+/**
+ * How a run got to its reply: what the model was given, each answer it gave and what code
+ * handed back for each tool call, in order. Only what the model saw and said: sealed
+ * values and approval links never reach the model, so they are never here. Rows are added
+ * and never changed. None is written while she has the use of her conversations off.
+ */
+export const runSteps = pgTable(
+  "run_steps",
+  {
+    id: id(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    runId: uuid("run_id")
+      .notNull()
+      .references(() => runs.id),
+    /** The step's place within its run, from 1. */
+    step: integer("step").notNull(),
+    kind: text("kind").$type<RunStepKind>().notNull(),
+    /** The tool a result belongs to. Null for the context and for the model's answers. */
+    toolName: text("tool_name"),
+    content: jsonb("content").$type<Record<string, unknown>>().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("run_steps_run_step").on(t.runId, t.step),
+    index("run_steps_customer").on(t.customerId),
+  ],
 );
 
 /** What businesses, emails and web pages say. Kept apart from her card until she confirms it. */
@@ -371,7 +423,13 @@ export const calls = pgTable(
   ],
 );
 
-export type AppointmentStatus = "requested" | "booked" | "failed" | "unknown";
+export type AppointmentStatus =
+  | "requested"
+  | "booked"
+  | "failed"
+  | "unknown"
+  | "cancelled"
+  | "cancel_unknown";
 
 /**
  * The directory of businesses that approved Metis on their booking platform. Not customer
@@ -482,6 +540,40 @@ export const appointments = pgTable(
     uniqueIndex("appointments_action").on(t.actionId),
     index("appointments_customer_starts").on(t.customerId, t.startsAt),
   ],
+);
+
+export type OwnEntryStatus = "pending" | "confirmed" | "replaced" | "removed";
+
+/**
+ * Something she booked herself and told Metis about. What it says never changes once it is
+ * written: a correction is a new row that names the one it replaces. It counts as on her
+ * list only from the moment the text that read it back to her is recorded as sent.
+ */
+export const ownEntries = pgTable(
+  "own_entries",
+  {
+    id: id(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    title: text("title").notNull(),
+    place: text("place"),
+    startsAt: ts("starts_at").notNull(),
+    /** Her own timezone when the entry was written, so every text about it reads the same clock. */
+    timezone: text("timezone").notNull(),
+    /** A phone call this entry records. The time is then the business's report, not a fact. */
+    callId: uuid("call_id").references(() => calls.id),
+    /** The entry this one corrects. */
+    replacesId: uuid("replaces_id").references((): AnyPgColumn => ownEntries.id),
+    status: text("status").$type<OwnEntryStatus>().notNull().default("pending"),
+    /** Where the text that read it back sits in the stored order of messages. */
+    readBackSeq: bigint("read_back_seq", { mode: "number" }),
+    confirmedAt: ts("confirmed_at"),
+    /** When it was replaced or removed. */
+    endedAt: ts("ended_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [index("own_entries_customer_starts").on(t.customerId, t.startsAt)],
 );
 
 export type TimerKind = "appointment_reminder" | "upkeep_due" | "watch_found" | "watch_ended";

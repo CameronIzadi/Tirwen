@@ -320,7 +320,7 @@ describe("upkeep", () => {
     expect((await upkeepOf(other.scope))[0]?.nextDueAt?.getTime()).toBe(START.getTime());
   });
 
-  it("sends no nudge when she stops the item after its timer was raised", async () => {
+  it("sends no nudge when she stops the item after its timer was written and before it is raised", async () => {
     const h = harness(database, { script: stopFirst, queueMode: "manual" });
     const { phone, scope } = await newCustomer(h);
     await addUpkeep(scope, { label: "manicure", nextDueAt: START });
@@ -329,11 +329,11 @@ describe("upkeep", () => {
       throw new Error("this test needs the in-process queue");
     }
 
-    expect((await h.metis.housekeeping()).timers).toEqual({ planned: 1, polled: 0, raised: 1 });
+    // The timer is written and waits, as it does through her quiet hours or at her cap.
+    expect(await h.metis.timerSweep.plan()).toBe(1);
     await h.text(phone, STOP);
-    // Her message runs first, as it may under any queue.
-    queue.pending.reverse();
-    expect(queue.pending).toHaveLength(2);
+    await queue.drain();
+    expect(await h.metis.timerSweep.raise()).toBe(1);
     await queue.drain();
 
     expect(queue.failures).toEqual([]);
@@ -394,5 +394,59 @@ describe("upkeep", () => {
       "sent",
       "skipped: the item has no usable label",
     ]);
+  });
+});
+
+describe("reminders after her bookings can be cancelled and moved", () => {
+  it("follows a move: the old booking, cancelled, gets none and the new booking gets its own", async () => {
+    const h = harness(database);
+    const { phone, scope } = await newCustomer(h);
+    const old = await addAppointment(h, scope, { startsAt: MONDAY_11 });
+    await h.metis.housekeeping();
+    // A move books the new time as a booking of its own and then cancels the old one. The
+    // old row keeps its start time, and only its status changes.
+    const TUESDAY_13 = new Date(MONDAY_11.getTime() + DAY + 2 * HOUR);
+    const fresh = await addAppointment(h, scope, { startsAt: TUESDAY_13, staffName: "Priya" });
+    await change(h, old, { status: "cancelled" });
+
+    advanceTo(h, REMINDER_DUE);
+    expect((await h.metis.housekeeping()).timers).toEqual({ planned: 1, polled: 0, raised: 1 });
+    expect(h.messaging.bodies(phone)).toEqual([]);
+    const timers = await allTimers(h);
+    expect(timers.find((timer) => timer.appointmentId === old)).toMatchObject({
+      outcome: "skipped: the appointment is not booked",
+    });
+
+    advanceTo(h, new Date(TUESDAY_13.getTime() - DAY));
+    expect((await h.metis.housekeeping()).timers.raised).toBe(1);
+    expect(h.messaging.bodies(phone)).toEqual([
+      "Reminder: Haircut with Priya at Luna Salon, Tue, Nov 17 at 1:00 PM.",
+    ]);
+    expect((await allTimers(h)).find((timer) => timer.appointmentId === fresh)).toMatchObject({
+      outcome: "sent",
+    });
+  });
+
+  it("sends no reminder for a booking whose cancellation could not be confirmed", async () => {
+    const h = harness(database);
+    const { phone, scope } = await newCustomer(h);
+    const id = await addAppointment(h, scope, { startsAt: MONDAY_11 });
+    await h.metis.housekeeping();
+    // She asked to cancel and the business's answer never came: it may or may not stand.
+    await change(h, id, { status: "cancel_unknown" });
+
+    advanceTo(h, REMINDER_DUE);
+    expect((await h.metis.housekeeping()).timers.raised).toBe(1);
+    expect(h.messaging.bodies(phone)).toEqual([]);
+    expect((await allTimers(h))[0]).toMatchObject({
+      outcome: "skipped: the appointment is not booked",
+    });
+    // And none is planned for a booking that is cancelled before any pass has seen it.
+    const later = await addAppointment(h, scope, {
+      startsAt: new Date(MONDAY_11.getTime() + 3 * DAY),
+      status: "cancelled",
+    });
+    expect((await h.metis.housekeeping()).timers.planned).toBe(0);
+    expect((await allTimers(h)).some((timer) => timer.appointmentId === later)).toBe(false);
   });
 });

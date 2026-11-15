@@ -1,3 +1,4 @@
+import { mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { PGlite } from "@electric-sql/pglite";
 import type { ExtractTablesWithRelations } from "drizzle-orm";
@@ -50,6 +51,11 @@ export function createDatabase(options: DatabaseOptions = {}): Database {
       migrate: () => migratePostgres(db, { migrationsFolder: MIGRATIONS_FOLDER }),
       close: () => client.end({ timeout: 5 }),
     };
+  }
+  if (options.pgliteDataDir && !options.pgliteDataDir.includes("://")) {
+    // PGlite makes the last folder of the path and not the ones above it, and then fails
+    // at the first query with ENOENT. An address with a scheme (memory://) names no folder.
+    mkdirSync(options.pgliteDataDir, { recursive: true });
   }
   const client = options.pgliteDataDir ? new PGlite(options.pgliteDataDir) : new PGlite();
   const db = drizzlePglite(client, { schema });

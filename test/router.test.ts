@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { call } from "../src/agent/models/scripted.js";
 import type { Database } from "../src/db/client.js";
@@ -11,6 +11,7 @@ import {
   harness,
   knownBusinessId,
   newPhone,
+  refusal,
   replyOnce,
   toolOutputs,
 } from "./helpers.js";
@@ -225,5 +226,27 @@ describe("event router", () => {
       "second request",
     ]);
     expect(everythingTheModelSaw(h.model)).toContain("second request");
+  });
+
+  it("numbers events in the order they were stored, and lets no run change the number", async () => {
+    const h = harness(database, { script: replyOnce("ok") });
+    const phone = newPhone();
+    const first = await h.text(phone, "one");
+    const second = await h.text(phone, "two");
+    if (first.status !== "accepted" || second.status !== "accepted") {
+      throw new Error("both texts should be accepted");
+    }
+    const one = await storedEvent(h, first.eventId);
+    const two = await storedEvent(h, second.eventId);
+    // The clock did not move between them, so the time of arrival cannot tell them apart.
+    expect(two?.receivedAt).toEqual(one?.receivedAt);
+    expect(two?.arrival).toBeGreaterThan(one?.arrival ?? Number.NaN);
+
+    const scope = await h.scopeFor(phone);
+    const said = await refusal(
+      scope.run((tx) => tx.execute(sql`update events set arrival = default`)),
+    );
+    expect(said).toMatch(/permission denied/);
+    expect((await storedEvent(h, first.eventId))?.arrival).toBe(one?.arrival);
   });
 });

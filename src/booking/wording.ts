@@ -122,11 +122,13 @@ export function whenText(startsAt: Date | string, timezone: string): string {
   return when.utc ? `${text} UTC` : text;
 }
 
-function priceText(priceCents: number | null): string {
+/** "$65", or the words for a price the business did not list. */
+export function priceText(priceCents: number | null): string {
   return priceCents === null ? "price not listed" : money(priceCents);
 }
 
-function feeText(cents: number): string {
+/** The sentence about a cancellation fee, as every text about a booking writes it. */
+export function feeText(cents: number): string {
   return `${money(cents)} fee if you cancel late or do not come.`;
 }
 

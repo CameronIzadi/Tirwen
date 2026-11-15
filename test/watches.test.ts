@@ -940,17 +940,14 @@ describe("how a watch ends", () => {
     fake.addSlot("luna-salon", PRIYA);
     h.clock.advanceMinutes(15);
     expect(await h.metis.timerSweep.pollWatches()).toBe(1);
-    expect(await h.metis.timerSweep.raise()).toBe(1);
 
-    // Her text is handled first: the timer's job is held back until it has been.
-    const held = h.metis.inlineQueue?.pending.splice(0) ?? [];
-    expect(held).toHaveLength(1);
+    // The timer is written and not yet raised when her text is handled.
     const stopped = await use(phone, "Never mind, stop watching", () => ({
       name: "stop_watch",
       args: { watch_id: watch?.id },
     }));
     expect(stopped).toEqual({ ok: true });
-    h.metis.inlineQueue?.pending.push(...held);
+    expect(await h.metis.timerSweep.raise()).toBe(1);
     await h.metis.inlineQueue?.drain();
     expect(h.messaging.bodies(phone)).toEqual([]);
     expect(await offersOf(scope)).toEqual([]);
@@ -1386,15 +1383,12 @@ describe("what a second model's review of watches found", () => {
     fake.addSlot("luna-salon", PRIYA);
     h.clock.advanceMinutes(15);
     expect(await h.metis.timerSweep.pollWatches()).toBe(1);
-    expect(await h.metis.timerSweep.raise()).toBe(1);
 
-    // Her answer is handled first: the timer's job is held back until it has been.
-    const held = h.metis.inlineQueue?.pending.splice(0) ?? [];
-    expect(held).toHaveLength(1);
+    // The timer is written and not yet raised when her answer is handled.
     expect(await use(phone, "1", pick(1))).toMatchObject({ ok: true });
     expect(fake.bookings.map((booking) => booking.request.staffId)).toEqual(["dana"]);
     const texts = h.messaging.bodies(phone).length;
-    h.metis.inlineQueue?.pending.push(...held);
+    expect(await h.metis.timerSweep.raise()).toBe(1);
     await h.metis.inlineQueue?.drain();
 
     expect(h.messaging.bodies(phone)).toHaveLength(texts);

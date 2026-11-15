@@ -208,7 +208,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
   if (config.QUEUE === "inngest") {
     const workflows = createWorkflows(
       {
-        processEvent: (eventId) => runner.processEvent(eventId),
+        processWaiting: (customerId) => runner.processWaiting(customerId),
         housekeeping,
       },
       {
@@ -222,7 +222,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     inngestHandler = workflows.handler;
   } else {
     inlineQueue = new InlineQueue(overrides.inlineQueueMode ?? "immediate");
-    inlineQueue.setHandler((job) => runner.processEvent(job.eventId));
+    inlineQueue.setHandler((job) => runner.processWaiting(job.customerId));
     queue = inlineQueue;
   }
 
@@ -237,6 +237,9 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
       config.METIS_ENV !== "production" && fakes
         ? { messaging: linq ? undefined : fakes.messaging, voice: fakes.voice }
         : undefined,
+    // Reading every customer's conversations is for the developer's own machine. The
+    // server listens on localhost in development and nowhere else is this registered.
+    devViewer: config.METIS_ENV === "development" ? { db } : undefined,
     linq: linq ? { webhookSecret: linq.webhookSecret, ourNumber: linq.fromNumber } : undefined,
     onDeliveryFailed: (providerRef) => outbox.markUndelivered("linq", providerRef),
     now: () => clock.now(),

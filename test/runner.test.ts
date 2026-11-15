@@ -1,12 +1,14 @@
-import { eq } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { call } from "../src/agent/models/scripted.js";
+import { call, type Script } from "../src/agent/models/scripted.js";
+import { RETRY_TOO_SOON } from "../src/agent/runner.js";
 import type { Database } from "../src/db/client.js";
 import { customerCards, events, messages, observations, runs, tasks } from "../src/db/schema.js";
 import { systemRun } from "../src/db/scope.js";
 import {
   everythingTheModelSaw,
   freshDatabase,
+  type Harness,
   harness,
   newPhone,
   replyOnce,
@@ -387,5 +389,256 @@ describe("one run per event", () => {
     expect(done.status).toBe("done");
     // Twenty minutes passed on the clock, twice what a silent run is allowed.
     expect(secondWorker).toEqual(["skipped", "skipped", "skipped", "skipped", "skipped"]);
+  });
+});
+
+/** Her own texts in the order runs stored them, which is the order they were handled in. */
+async function handledOrder(h: Harness, phone: string): Promise<string[]> {
+  const scope = await h.scopeFor(phone);
+  const kept = await scope.run((tx) =>
+    tx.select().from(messages).where(eq(messages.direction, "in")).orderBy(asc(messages.seq)),
+  );
+  return kept.map((row) => row.body);
+}
+
+/** Each of her events, oldest first: its state and how many runs were started for it. */
+async function herEvents(h: Harness, phone: string) {
+  const scope = await h.scopeFor(phone);
+  const rows = await scope.run((tx) => tx.select().from(events).orderBy(asc(events.arrival)));
+  return rows.map((row) => [row.status, row.attempts]);
+}
+
+function accepted(result: Awaited<ReturnType<Harness["text"]>>) {
+  if (result.status !== "accepted") {
+    throw new Error("expected the text to be accepted");
+  }
+  return result;
+}
+
+/** In minutes, for the test clock: just past the wait before a failed event is tried again. */
+const ELEVEN_SECONDS = 11 / 60;
+
+/** A model that fails every request until the test brings it back, then replies "ok". */
+function modelThatCanBeDown() {
+  const state = { down: true };
+  const reply = replyOnce("ok");
+  const script: Script = (request, turn) => {
+    if (state.down || typeof reply !== "function") {
+      throw new Error("the model is down");
+    }
+    return reply(request, turn);
+  };
+  return { state, script };
+}
+
+describe("one customer's events in the order they arrived", () => {
+  it("runs three texts stored in the same instant in arrival order, whatever order the jobs come in", async () => {
+    const h = harness(database, { queueMode: "manual", script: replyOnce("ok") });
+    const phone = newPhone();
+    // The clock does not move, so all three carry the same time of arrival.
+    await h.text(phone, "can you book me a haircut");
+    await h.text(phone, "saturday");
+    await h.text(phone, "after 2 if possible");
+    // The queue hands the jobs over backwards, as Inngest's dev server did.
+    h.metis.inlineQueue?.pending.reverse();
+    await h.metis.inlineQueue?.drain();
+
+    expect(h.metis.inlineQueue?.failures).toEqual([]);
+    expect(await handledOrder(h, phone)).toEqual([
+      "can you book me a haircut",
+      "saturday",
+      "after 2 if possible",
+    ]);
+    // One run each: the two jobs that found nothing left did nothing.
+    expect(await herEvents(h, phone)).toEqual([
+      ["done", 1],
+      ["done", 1],
+      ["done", 1],
+    ]);
+    expect(h.messaging.bodies(phone)).toEqual(["ok", "ok", "ok"]);
+  });
+
+  it("does nothing for a job that finds nothing waiting", async () => {
+    const h = harness(database, { script: replyOnce("ok") });
+    const phone = newPhone();
+    const first = accepted(await h.text(phone, "hello"));
+    const asked = h.model.requests.length;
+
+    expect(await h.metis.runner.processWaiting(first.customerId)).toEqual({ ran: 0 });
+    expect(h.model.requests).toHaveLength(asked);
+    expect(h.messaging.bodies(phone)).toEqual(["ok"]);
+    expect(await herEvents(h, phone)).toEqual([["done", 1]]);
+  });
+
+  it("runs an earlier text that is waiting for another try before a later one", async () => {
+    const { state, script } = modelThatCanBeDown();
+    const h = harness(database, { script });
+    const phone = newPhone();
+    const first = accepted(await h.text(phone, "book me a haircut"));
+    expect(await h.eventStatus(first.eventId)).toBe("failed");
+
+    state.down = false;
+    h.clock.advanceMinutes(ELEVEN_SECONDS);
+    await h.text(phone, "saturday");
+    // The later text's job ran the earlier text first, then its own.
+    expect(await handledOrder(h, phone)).toEqual(["book me a haircut", "saturday"]);
+    expect(await herEvents(h, phone)).toEqual([
+      ["done", 2],
+      ["done", 1],
+    ]);
+  });
+
+  it("does not let later jobs use up a failed text's tries at once", async () => {
+    const { script } = modelThatCanBeDown();
+    const h = harness(database, { script });
+    const phone = newPhone();
+    const first = accepted(await h.text(phone, "one"));
+    await h.text(phone, "two");
+    await h.text(phone, "three");
+    // The clock stood still: the two later jobs neither ran the first text again nor
+    // stepped over it.
+    expect(await herEvents(h, phone)).toEqual([
+      ["failed", 1],
+      ["received", 0],
+      ["received", 0],
+    ]);
+    // They failed in fixed words, so the queue brings them back after its own delay.
+    const said = h.metis.inlineQueue?.failures.map((failure) => (failure.error as Error).message);
+    expect(said).toEqual(["the model is down", RETRY_TOO_SOON, RETRY_TOO_SOON]);
+
+    // Just inside the wait it is still held back.
+    h.clock.advanceMinutes(9 / 60);
+    await expect(h.metis.runner.processWaiting(first.customerId)).rejects.toThrow(RETRY_TOO_SOON);
+    expect(await herEvents(h, phone)).toEqual([
+      ["failed", 1],
+      ["received", 0],
+      ["received", 0],
+    ]);
+
+    // Past it, the next job runs it. The wait is then counted from that try.
+    h.clock.advanceMinutes(2 / 60);
+    await expect(h.metis.runner.processWaiting(first.customerId)).rejects.toThrow(
+      "the model is down",
+    );
+    await expect(h.metis.runner.processWaiting(first.customerId)).rejects.toThrow(RETRY_TOO_SOON);
+    expect(await herEvents(h, phone)).toEqual([
+      ["failed", 2],
+      ["received", 0],
+      ["received", 0],
+    ]);
+  });
+
+  it("never holds back a text that has not been tried, whatever its hold says", async () => {
+    const h = harness(database, { queueMode: "manual", script: replyOnce("ok") });
+    const phone = newPhone();
+    const first = accepted(await h.text(phone, "hello"));
+    h.metis.inlineQueue?.pending.splice(0);
+    // A hold written this instant, on an event no run has failed.
+    await systemRun(h.metis.db, (tx) =>
+      tx.update(events).set({ claimedAt: h.clock.now() }).where(eq(events.id, first.eventId)),
+    );
+    expect(await h.metis.runner.processWaiting(first.customerId)).toEqual({ ran: 1 });
+    expect(await herEvents(h, phone)).toEqual([["done", 1]]);
+  });
+
+  it("gives up on a text after three tries made by three jobs, tells her once, and goes on to her later texts", async () => {
+    // The model fails three times and then answers.
+    let failuresLeft = 3;
+    const reply = replyOnce("ok");
+    const h = harness(database, {
+      script: (request, turn) => {
+        if (failuresLeft > 0 || typeof reply !== "function") {
+          failuresLeft -= 1;
+          throw new Error("the model is down");
+        }
+        return reply(request, turn);
+      },
+    });
+    const phone = newPhone();
+    await h.text(phone, "one");
+    h.clock.advanceMinutes(ELEVEN_SECONDS);
+    await h.text(phone, "two");
+    // Two jobs, two tries, both spent on the oldest. The later text has not been started.
+    expect(await herEvents(h, phone)).toEqual([
+      ["failed", 2],
+      ["received", 0],
+    ]);
+
+    h.clock.advanceMinutes(ELEVEN_SECONDS);
+    await h.text(phone, "three");
+    // The third try was the last: the oldest is given up on and she is told, once. The
+    // same job then carries on with the texts that waited behind it, in order.
+    expect(await herEvents(h, phone)).toEqual([
+      ["dropped", 3],
+      ["done", 1],
+      ["done", 1],
+    ]);
+    expect(h.messaging.bodies(phone)).toEqual([
+      "Sorry, I hit a problem with your last message. Could you send it again?",
+      "ok",
+      "ok",
+    ]);
+    // The first text was stored before its run failed, so it is on record too.
+    expect(await handledOrder(h, phone)).toEqual(["one", "two", "three"]);
+    // The job that gave up did all its work, so it is not reported as failed.
+    expect(h.metis.inlineQueue?.failures).toHaveLength(2);
+  });
+
+  it("does not start a later text while another run holds an earlier one, and handles another customer meanwhile", async () => {
+    const h = harness(database, { queueMode: "manual", script: replyOnce("ok") });
+    const held = newPhone();
+    const other = newPhone();
+    const first = accepted(await h.text(held, "first"));
+    h.metis.inlineQueue?.pending.splice(0);
+    // Pretend a run on another worker is in the middle of her first text.
+    await systemRun(h.metis.db, (tx) =>
+      tx
+        .update(events)
+        .set({ status: "processing", claimedAt: h.clock.now(), attempts: 1 })
+        .where(eq(events.id, first.eventId)),
+    );
+    await h.text(held, "second");
+    await h.text(other, "hello from someone else");
+    await h.metis.inlineQueue?.drain();
+
+    expect(await herEvents(h, held)).toEqual([
+      ["processing", 1],
+      ["received", 0],
+    ]);
+    expect(await herEvents(h, other)).toEqual([["done", 1]]);
+    expect(h.messaging.bodies(other)).toEqual(["ok"]);
+    expect(h.messaging.bodies(held)).toEqual([]);
+
+    // That run died. Housekeeping has the first text taken over, and the second follows it.
+    h.clock.advanceMinutes(11);
+    await h.metis.housekeeping();
+    await h.metis.inlineQueue?.drain();
+    expect(await herEvents(h, held)).toEqual([
+      ["done", 2],
+      ["done", 1],
+    ]);
+    expect(await handledOrder(h, held)).toEqual(["first", "second"]);
+  });
+
+  it("runs each event once when two workers take the same customer's jobs together", async () => {
+    const h = harness(database, { queueMode: "manual", script: replyOnce("ok") });
+    const phone = newPhone();
+    const first = accepted(await h.text(phone, "one"));
+    await h.text(phone, "two");
+    await h.text(phone, "three");
+    h.metis.inlineQueue?.pending.splice(0);
+
+    const outcomes = await Promise.all([
+      h.metis.runner.processWaiting(first.customerId),
+      h.metis.runner.processWaiting(first.customerId),
+    ]);
+    expect(outcomes.reduce((sum, outcome) => sum + outcome.ran, 0)).toBe(3);
+    expect(await herEvents(h, phone)).toEqual([
+      ["done", 1],
+      ["done", 1],
+      ["done", 1],
+    ]);
+    expect(await handledOrder(h, phone)).toEqual(["one", "two", "three"]);
+    expect(h.messaging.bodies(phone)).toEqual(["ok", "ok", "ok"]);
   });
 });

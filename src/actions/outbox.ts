@@ -1,8 +1,14 @@
 import { and, eq, gt, gte, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
-import { allowMessageToCustomer, type Grant, OFFER_LIFE_MS } from "../agent/policy.js";
+import {
+  allowMessageToCustomer,
+  allowReleaseForMove,
+  bookingStands,
+  type Grant,
+  OFFER_LIFE_MS,
+} from "../agent/policy.js";
 import { cleanClientName } from "../booking/clean.js";
 import type { BookingDesk } from "../booking/desk.js";
-import { bookedText, bookingNoticeText, type SlotWords } from "../booking/wording.js";
+import { bookedText, bookingNoticeText } from "../booking/wording.js";
 import { type Adapters, DefiniteFailure } from "../channels/types.js";
 import { buildCallBrief, OPENING_LINE_VERSION } from "../channels/voice-brief.js";
 import type { Clock } from "../core/clock.js";
@@ -32,9 +38,23 @@ import {
   sensitiveDetails,
 } from "../db/schema.js";
 import { customerScope, type Scope, systemRun } from "../db/scope.js";
+import { applyEntryReadBack } from "../her-bookings/entries.js";
+import {
+  cancellationsOf,
+  cancelState,
+  factsOf,
+  loadAppointment,
+} from "../her-bookings/standing.js";
+import {
+  cancelledText,
+  cancelNoticeText,
+  movedText,
+  moveHalfDoneText,
+  oldTimeKeptSentence,
+} from "../her-bookings/wording.js";
 import { safeErrorText } from "../secrets/redact.js";
 import { insertSecrets, type Vault } from "../secrets/vault.js";
-import { BookingPayload, CallPayload, MessagePayload } from "./payloads.js";
+import { BookingPayload, CallPayload, CancelPayload, MessagePayload } from "./payloads.js";
 
 export type ActionRow = typeof actions.$inferSelect;
 
@@ -132,7 +152,7 @@ const STALE_REASON = "it waited too long to be sent";
 const PROVIDER_TIMEOUT_MS = 60_000;
 
 /** The words about one booking, read from its stored payload. Undefined if it cannot be read. */
-function bookingWords(action: ActionRow): SlotWords | undefined {
+function bookingWords(action: ActionRow): BookingPayload | undefined {
   const payload = BookingPayload.safeParse(action.payload);
   return payload.success ? payload.data : undefined;
 }
@@ -293,10 +313,19 @@ export class Outbox {
     });
     // If this send does not happen now, housekeeping sends the recorded text later.
     const told = followUp ? await this.dispatch(scope, followUp.id) : undefined;
+    // What became of the one text about this action. A follow-up that is a text is that
+    // text. A follow-up that is another action, the release half of a move, wrote the
+    // text itself when it settled, so its own notice is the answer.
+    const notice =
+      followUp?.kind === "message.send"
+        ? told?.status
+        : told && told.status !== "skipped"
+          ? told.notice
+          : undefined;
     return {
       status: "sent",
       providerRef: sent.providerRef,
-      ...(told ? { notice: told.status } : {}),
+      ...(notice ? { notice } : {}),
     };
   }
 
@@ -464,6 +493,19 @@ export class Outbox {
           .where(and(eq(offers.id, payload.data.offerId), isNull(offers.retiredAt)));
       }
     }
+    if (outcome === "unknown" && action.kind === "booking.cancel") {
+      // Nobody knows whether the booking still exists. It is shown to her as not
+      // confirmed and is never cancelled again. A clear failure leaves it booked.
+      const payload = CancelPayload.safeParse(action.payload);
+      if (payload.success) {
+        await tx
+          .update(appointments)
+          .set({ status: "cancel_unknown" })
+          .where(
+            and(eq(appointments.id, payload.data.appointmentId), eq(appointments.status, "booked")),
+          );
+      }
+    }
     if (outcome === "failed" && action.kind === "message.send") {
       const carried = MessagePayload.safeParse(action.payload);
       const link = carried.success ? carried.data.approval : undefined;
@@ -553,6 +595,8 @@ export class Outbox {
         throw new DefiniteFailure("payments are not connected yet");
       case "booking.make":
         return this.makeBooking(scope, action);
+      case "booking.cancel":
+        return this.cancelBooking(scope, action);
     }
   }
 
@@ -620,6 +664,9 @@ export class Outbox {
             createdAt: now,
           })
           .returning({ seq: messages.seq });
+        if (payload.entry && stored) {
+          await applyEntryReadBack(tx, payload.entry, stored.seq, now);
+        }
         if (payload.options && stored) {
           // Only now have these times been shown to her. Each offer is marked with where
           // this text sits among her messages, so her answer can be told from what she
@@ -719,6 +766,17 @@ export class Outbox {
         if (await listIsTaken(tx, payload.offerId)) {
           throw new DefiniteFailure("another time from the same list is being booked");
         }
+        // A move books the new time only while the old one can still be released after it.
+        if (payload.moves) {
+          const old = await loadAppointment(tx, payload.moves.appointmentId);
+          if (
+            !old ||
+            !bookingStands(factsOf(old), this.deps.clock.now()) ||
+            cancelState(await cancellationsOf(tx, old.id)) !== "none"
+          ) {
+            throw new DefiniteFailure("the booking that was to be moved no longer stands");
+          }
+        }
         const [business] = await tx
           .select()
           .from(connectedBusinesses)
@@ -811,6 +869,22 @@ export class Outbox {
             .set({ retiredAt: now })
             .where(and(eq(offers.textActionId, offer.textActionId), isNull(offers.retiredAt)));
         }
+        if (payload.moves) {
+          // A move is told to her in one text, written when the release of the old time
+          // settles. So no confirmation is written here. The release is recorded in its
+          // place, in the same step that records the new booking, and is sent straight
+          // after, or by housekeeping if a crash comes in between.
+          const { action: release } = await this.record(tx, {
+            customerId: action.customerId,
+            runId: action.runId ?? undefined,
+            kind: "booking.cancel",
+            idempotencyKey: idempotencyKey("release", action.id),
+            payload: { ...payload.moves, forMove: { bookingActionId: action.id } },
+            status: "approved",
+            grant: allowReleaseForMove(action.id),
+          });
+          return release;
+        }
         // The confirmation is written in the same step that records the booking, so a
         // crash cannot leave her booked and never told.
         const { action: text } = await this.record(tx, {
@@ -826,6 +900,147 @@ export class Outbox {
           },
           status: "approved",
           grant: allowMessageToCustomer(`the confirmation of booking ${action.id}`),
+        });
+        return text;
+      },
+    };
+  }
+
+  /**
+   * The words for the new time of a move, read from the stored booking action that a
+   * release names. Undefined if that action cannot be read as the move of this booking.
+   */
+  private async movedTo(tx: Tx, payload: CancelPayload): Promise<BookingPayload | undefined> {
+    if (!payload.forMove) {
+      return undefined;
+    }
+    const [booking] = await tx
+      .select({ kind: actions.kind, payload: actions.payload })
+      .from(actions)
+      .where(eq(actions.id, payload.forMove.bookingActionId))
+      .limit(1);
+    const read =
+      booking?.kind === "booking.make" ? BookingPayload.safeParse(booking.payload) : undefined;
+    if (!read?.success || read.data.moves?.appointmentId !== payload.appointmentId) {
+      return undefined;
+    }
+    // The booking action stays "sent" after she cancels the new appointment. Only while
+    // that appointment still stands is this the release of a move: otherwise releasing the
+    // old time would leave her with neither.
+    const [held] = await tx
+      .select({ status: appointments.status })
+      .from(appointments)
+      .where(eq(appointments.actionId, payload.forMove.bookingActionId))
+      .limit(1);
+    return held?.status === "booked" ? read.data : undefined;
+  }
+
+  /**
+   * Cancels one direct booking at the business. Everything sent is read from the stored
+   * action and the stored appointment: the platform is given its own reference for the
+   * booking and nothing about her.
+   */
+  private async cancelBooking(scope: Scope, action: ActionRow): Promise<Sent> {
+    const payload = await beforeSending(async () => CancelPayload.parse(action.payload));
+    const prepared = await beforeSending(() =>
+      scope.run(async (tx) => {
+        await lockCustomer(tx, action.customerId);
+        // Checked again here, at send time, whatever policy said when the action was recorded.
+        const appointment = await loadAppointment(tx, payload.appointmentId);
+        if (appointment?.status !== "booked") {
+          throw new DefiniteFailure("that booking no longer stands");
+        }
+        if (appointment.startsAt <= this.deps.clock.now()) {
+          throw new DefiniteFailure("the time of that booking has already passed");
+        }
+        if (!appointment.providerRef) {
+          throw new DefiniteFailure(
+            "the reference the business gave for that booking is not on record",
+          );
+        }
+        if (payload.forMove) {
+          // A release goes out only for a move whose new time is on record as booked.
+          const [booking] = await tx
+            .select({ status: actions.status })
+            .from(actions)
+            .where(eq(actions.id, payload.forMove.bookingActionId))
+            .limit(1);
+          if (booking?.status !== "sent" || !(await this.movedTo(tx, payload))) {
+            throw new DefiniteFailure(
+              "the move this release belongs to is not on record as booked",
+            );
+          }
+        } else {
+          // A cancellation approved by her words, and not by her tap, is not sent once she
+          // has written again: the message it rests on is no longer her last word.
+          const [tapped] = await tx
+            .select({ id: approvals.id })
+            .from(approvals)
+            .where(and(eq(approvals.actionId, action.id), isNotNull(approvals.usedAt)))
+            .limit(1);
+          if (!tapped && action.runId) {
+            const [run] = await tx
+              .select({ eventId: runs.eventId })
+              .from(runs)
+              .where(eq(runs.id, action.runId))
+              .limit(1);
+            if (run && (await sheWroteAfter(tx, run.eventId))) {
+              throw new DefiniteFailure("she wrote again before this could be sent");
+            }
+          }
+        }
+        const [business] = await tx
+          .select()
+          .from(connectedBusinesses)
+          .where(eq(connectedBusinesses.id, appointment.connectedBusinessId))
+          .limit(1);
+        if (!business || business.disconnectedAt || !this.deps.booking.canBook(business)) {
+          throw new DefiniteFailure("the business is not connected for bookings");
+        }
+        return {
+          business,
+          providerRef: appointment.providerRef,
+          secrets: this.deps.booking.secretsFor(business),
+        };
+      }),
+    );
+
+    await atProvider(prepared.secrets, () =>
+      this.deps.booking.cancel(prepared.business, prepared.providerRef, action.idempotencyKey),
+    );
+    return {
+      providerRef: prepared.providerRef,
+      finalize: async (tx) => {
+        await lockCustomer(tx, action.customerId);
+        // Housekeeping may have called a slow cancellation unknown in the meantime. It has
+        // gone through, so the booking ends as cancelled from that mark too.
+        await tx
+          .update(appointments)
+          .set({ status: "cancelled" })
+          .where(
+            and(
+              eq(appointments.id, payload.appointmentId),
+              inArray(appointments.status, ["booked", "cancel_unknown"]),
+            ),
+          );
+        // The result is written in the same step that records the cancellation. For the
+        // release half of a move it is the one text about the whole move, and it counts
+        // as the result of the booking that took the new time.
+        const fresh = await this.movedTo(tx, payload);
+        const about = fresh && payload.forMove ? payload.forMove.bookingActionId : action.id;
+        const { action: text } = await this.record(tx, {
+          customerId: action.customerId,
+          runId: action.runId ?? undefined,
+          kind: "message.send",
+          idempotencyKey: idempotencyKey("cancelled", action.id),
+          payload: {
+            conversationId: await ensureCustomerConversation(tx, action.customerId),
+            body: fresh ? movedText(fresh, payload) : cancelledText(payload),
+            notice: true,
+            about,
+          },
+          status: "approved",
+          grant: allowMessageToCustomer(`the result of cancellation ${action.id}`),
         });
         return text;
       },
@@ -952,10 +1167,34 @@ export class Outbox {
       return undefined;
     }
     let body: string;
+    // The booking this notice counts as the result of, when it is about a booking.
+    let about: string | undefined;
     if (action.kind === "booking.make") {
       // A booking names a connected business, not one in her own list. Its words come
       // from the stored action.
-      body = bookingNoticeText(outcome, refused, bookingWords(action));
+      const words = bookingWords(action);
+      body = bookingNoticeText(outcome, refused, words);
+      if (words?.moves) {
+        // The new half of a move did not go through, so the old time was left alone. That
+        // is said only while the old booking does stand: it may have gone another way.
+        const old = await loadAppointment(tx, words.moves.appointmentId);
+        if (old?.status === "booked") {
+          body += oldTimeKeptSentence(words.moves);
+        }
+      }
+      about = action.id;
+    } else if (action.kind === "booking.cancel") {
+      const payload = CancelPayload.safeParse(action.payload);
+      const fresh = payload.success ? await this.movedTo(tx, payload.data) : undefined;
+      if (payload.success && fresh && payload.data.forMove) {
+        // The release half of a move: the new time is booked, and the old one still
+        // stands or may. This is the one text about the whole move.
+        body = moveHalfDoneText(outcome, fresh, payload.data);
+        about = payload.data.forMove.bookingActionId;
+      } else {
+        body = cancelNoticeText(outcome, refused, payload.success ? payload.data : undefined);
+        about = action.id;
+      }
     } else {
       const [business] = action.businessId
         ? await tx
@@ -976,7 +1215,7 @@ export class Outbox {
         conversationId,
         body,
         notice: true,
-        ...(action.kind === "booking.make" ? { about: action.id } : {}),
+        ...(about ? { about } : {}),
       },
       status: "approved",
       grant: allowMessageToCustomer(`a notice about action ${action.id}`),

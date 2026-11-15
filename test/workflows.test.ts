@@ -37,7 +37,7 @@ function noNetwork() {
 
 function served(options: Parameters<typeof createWorkflows>[1]) {
   const deps = {
-    processEvent: vi.fn(async () => undefined),
+    processWaiting: vi.fn(async () => undefined),
     housekeeping: vi.fn(async () => undefined),
   };
   const workflows = createWorkflows(deps, options);
@@ -105,7 +105,7 @@ describe("the Inngest endpoint", () => {
 
     expect((await app.request(RUN_URL, unsignedRun)).status).toBe(401);
     expect((await app.request("/api/inngest")).status).toBe(401);
-    expect(deps.processEvent).not.toHaveBeenCalled();
+    expect(deps.processWaiting).not.toHaveBeenCalled();
     expect(deps.housekeeping).not.toHaveBeenCalled();
     expect(fetchStub).not.toHaveBeenCalled();
   });
@@ -125,7 +125,7 @@ describe("the Inngest endpoint", () => {
       },
     });
     expect(response.status).toBe(401);
-    expect(deps.processEvent).not.toHaveBeenCalled();
+    expect(deps.processWaiting).not.toHaveBeenCalled();
   });
 
   it("refuses an unsigned sync in production and calls nobody, whatever the environment says", async () => {
@@ -170,14 +170,15 @@ describe("the Inngest endpoint", () => {
       });
     }
     const { app, deps } = served({ isDev: true, fetch: noNetwork() });
-    deps.processEvent.mockRejectedValue(
+    deps.processWaiting.mockRejectedValue(
       new Error("Headers.append: Bearer SECRET-123 is an invalid header value"),
     );
 
     const response = await app.request(RUN_URL, unsignedRun);
     const body = await response.text();
 
-    expect(deps.processEvent).toHaveBeenCalledWith("e1");
+    // The job is run for the customer, not for the event it names.
+    expect(deps.processWaiting).toHaveBeenCalledWith("c1");
     // The step is reported as failed, which is what makes Inngest try it again.
     expect(body).toContain("StepError");
     expect(body).toContain(RUN_FAILED);

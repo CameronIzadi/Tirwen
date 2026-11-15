@@ -40,7 +40,7 @@ CREATE TRIGGER watches_lifecycle BEFORE UPDATE ON watches
   FOR EACH ROW EXECUTE FUNCTION watches_lifecycle();
 --> statement-breakpoint
 -- Linked rows must belong to the same customer. The plain foreign keys in
--- 0005_timer_tables.sql would accept another customer's row id, because a foreign-key
+-- 0010_timer_tables.sql would accept another customer's row id, because a foreign-key
 -- check does not go through row security. These pair every link with the customer id.
 -- The link from a watch to connected_businesses is left plain: that table is shared.
 CREATE UNIQUE INDEX appointments_customer_and_id ON appointments (customer_id, id);

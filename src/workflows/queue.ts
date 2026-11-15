@@ -1,10 +1,15 @@
-/** One event waiting for its run. */
+/**
+ * Word that a customer has work waiting. A job does not name the event to run: whoever
+ * takes it runs her oldest unfinished event first, so her events are handled in the order
+ * they arrived whatever order the jobs come in.
+ */
 export interface Job {
+  /** The event whose arrival made this job. Kept for the record, not used to pick the work. */
   eventId: string;
   customerId: string;
 }
 
-/** Hands an accepted event to whatever runs it: Inngest in production, a plain loop locally. */
+/** Tells whatever runs events that a customer has one waiting: Inngest in production, a plain loop locally. */
 export interface EventQueue {
   enqueue(job: Job): Promise<void>;
 }
