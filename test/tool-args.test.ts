@@ -9,6 +9,7 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { CONTACT_CARD_LINE } from "../src/actions/outbox.js";
 import {
   declareForStrictMode,
   flatShape,
@@ -17,7 +18,7 @@ import {
 } from "../src/agent/arguments.js";
 import { OpenAIModel } from "../src/agent/models/openai.js";
 import { call, type Script } from "../src/agent/models/scripted.js";
-import { NOTHING_SAID_TEXT } from "../src/agent/runner.js";
+import { DONE_TEXT, NOTHING_SAID_TEXT } from "../src/agent/runner.js";
 import { executeTool, type ToolContext, toolActs, toolsFor } from "../src/agent/tools.js";
 import type { Database } from "../src/db/client.js";
 import { actions, events, ownEntries, places, runs, type Trust, tasks } from "../src/db/schema.js";
@@ -579,7 +580,7 @@ describe("a run her own text started never ends with nothing said to her", () =>
     expect(text).toMatchObject({ status: "sent" });
     expect(text?.payload).toMatchObject({ body: NOTHING_SAID_TEXT, notice: true });
     const [run] = await scope.run((tx) => tx.select().from(runs));
-    expect(run?.outcome).toContain("nothing was said to her, so the fixed line was sent");
+    expect(run?.outcome).toContain("nothing was said to her, so a fixed line was sent");
     expect(text?.runId).toBe(run?.id);
   });
 
@@ -588,6 +589,79 @@ describe("a run her own text started never ends with nothing said to her", () =>
     const phone = newPhone();
     await h.text(phone, "hello?");
     expect(h.messaging.bodies(phone)).toEqual([NOTHING_SAID_TEXT]);
+  });
+
+  it("says it is done, and not that it could not, when every tool the run called worked", async () => {
+    const TELL = "hi its maya";
+    const h = silent(database, {
+      script: byHerText({
+        [TELL]: inTurn(() => call("update_card", { field: "name", value: "Maya" })),
+      }),
+    });
+    const phone = newPhone();
+    await h.text(phone, TELL);
+    expect(lastOutputs(h)).toEqual([{ ok: true }]);
+    expect(DONE_TEXT).toBe("Got it, that is done.");
+    expect(h.messaging.bodies(phone)).toEqual([DONE_TEXT]);
+    const scope = await h.scopeFor(phone);
+    const [text] = await scope.run((tx) =>
+      tx.select().from(actions).where(eq(actions.kind, "message.send")),
+    );
+    expect(text?.payload).toMatchObject({ body: DONE_TEXT, notice: true });
+  });
+
+  it("says it could not when one tool worked and another failed", async () => {
+    const TELL = "im maya, and i had dinner w jen last thursday at 7, add it";
+    const h = silent(database, {
+      script: byHerText({
+        [TELL]: inTurn(
+          () => call("update_card", { field: "name", value: "Maya" }),
+          () =>
+            call("add_own_entry", {
+              title: "Dinner with Jen",
+              // Before the test clock's start, so the tool refuses it.
+              starts_at: "2026-11-05T19:00:00-05:00",
+              place: null,
+              call_id: null,
+            }),
+        ),
+      }),
+    });
+    const phone = newPhone();
+    await h.text(phone, TELL);
+    expect(lastOutputs(h).map((output) => output.ok)).toEqual([true, false]);
+    expect(h.messaging.bodies(phone)).toEqual([NOTHING_SAID_TEXT]);
+  });
+
+  it("does not share the contact card in a run that needed a fixed line, and shares it on her next text", async () => {
+    const CHAT = "3f2b8c1e-5d47-4a9b-8e6f-1c2d3e4f5a6b";
+    const TELL = "hi its maya";
+    const h = harness(database, {
+      nothingSaidLine: true,
+      contactCard: true,
+      script: byHerText(
+        { [TELL]: inTurn(() => call("update_card", { field: "name", value: "Maya" })) },
+        inTurn(() => call("reply_to_customer", { text: "Hi Maya!" })),
+      ),
+    });
+    const phone = newPhone();
+    await h.text(phone, TELL, { chatId: CHAT });
+    // One text, and no card: a card and its line on top of this would be two texts from
+    // code about nothing she asked.
+    expect(h.messaging.bodies(phone)).toEqual([DONE_TEXT]);
+    expect(h.messaging.cardAttempts).toBe(0);
+    const scope = await h.scopeFor(phone);
+    const shares = () =>
+      scope.run((tx) => tx.select().from(actions).where(eq(actions.kind, "contact.share")));
+    // Nothing is on record for it, so it is still owed.
+    expect(await shares()).toEqual([]);
+    await h.metis.housekeeping();
+    expect(h.messaging.cardAttempts).toBe(0);
+
+    await h.text(phone, "thanks", { chatId: CHAT });
+    expect(h.messaging.cardsShared).toEqual([CHAT]);
+    expect(h.messaging.bodies(phone)).toEqual([DONE_TEXT, "Hi Maya!", CONTACT_CARD_LINE]);
+    expect(await shares()).toHaveLength(1);
   });
 
   it("sends nothing more when the model answered, with the tool or in plain text", async () => {
@@ -680,12 +754,12 @@ describe("a run her own text started never ends with nothing said to her", () =>
     h.clock.advanceMinutes(11);
     const second = await h.metis.runner.processEvent(result.eventId);
     expect(second.status).toBe("done");
-    // The run that took over said nothing, so it sent the line. One line.
-    expect(h.messaging.bodies(phone)).toEqual([NOTHING_SAID_TEXT]);
+    // The run that took over kept the task and said nothing, so it sent a line. One line.
+    expect(h.messaging.bodies(phone)).toEqual([DONE_TEXT]);
 
     release();
     expect((await stuck).status).toBe("skipped");
-    expect(h.messaging.bodies(phone)).toEqual([NOTHING_SAID_TEXT]);
+    expect(h.messaging.bodies(phone)).toEqual([DONE_TEXT]);
     const scope = await h.scopeFor(phone);
     expect(await scope.run((tx) => tx.select().from(tasks))).toHaveLength(1);
   });
@@ -820,7 +894,15 @@ describe("reading arguments and moving between two models", () => {
     const h = harness(database, {
       settings: TWO_MODELS,
       nothingSaidLine: true,
-      script: firstThen([call("book_offer", { offer_id: ZERO })], () => []),
+      // The answer that is set aside also asks for a tool that would have worked. It was
+      // never called, so the run called no tool and is not told "done".
+      script: firstThen(
+        [
+          call("update_card", { field: "name", value: "Maya" }),
+          call("book_offer", { offer_id: ZERO }),
+        ],
+        () => [],
+      ),
     });
     const phone = newPhone();
     await h.text(phone, "2");

@@ -40,9 +40,11 @@ const KNOWN_STATUSES = ["completed", "failed", "in_progress", "cancelled", "queu
  * out of `required`, and every optional id came back as the all-zeros id. See
  * `src/agent/arguments.ts`.
  *
- * NOT run against the live API: the declaration that this file sends since then (every
- * argument required, an optional one allowed to be null). It follows OpenAI's
- * function-calling guide as read on 2026-11-15, and no request has carried it yet.
+ * The declaration that this file sends since then (every argument required, an optional
+ * one allowed to be null) follows OpenAI's function-calling guide as read on 2026-11-15.
+ * The project lead reports one conversation on the live API with it, later that day: the
+ * model sent null for the three optional ids of `find_open_times`, and a haircut was
+ * booked. Nothing wider than that one conversation has been run with it.
  *
  * On 2026-11-14, as the file stood at commit b76da22: five calls,
  * `gpt-6.1-terra` at effort `low` and `gpt-6.1-sol` at effort `medium`, each with
