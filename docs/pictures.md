@@ -67,7 +67,7 @@ What must hold, each with tests.
 - **For how long.** Seven days from arrival (`PICTURE_KEEP_DAYS`). Then the bytes are deleted and the row stays, marked as deleted. A made picture is kept as long, from when it was made.
 - **Who can read it.** A run in her own scope, through the blob store, for the two uses below. The development pages for reading conversations show a picture's id and never the picture. No page serves a picture.
 - **A picture that was not kept** is counted on the message (`{ notKept }`), so the model can tell her that an attachment could not be read. No text of code's own is sent for it.
-- **A text from someone who is not a customer.** The picture is fetched before the router has said whose text it is. When the router does not take the event (a repeat, or a sender it turns away), the bytes are deleted in the same request. An incoming picture that no run claims within an hour is swept.
+- **A text from someone who is not a customer.** The picture is fetched before the router has said whose text it is. When the router does not take the event (a repeat, or a sender it turns away), the bytes are deleted in the same request. When the router fails, they are left where they are, because it may have stored the event first and the provider will deliver again. An incoming picture that no run claims within an hour is swept.
 - **Linq keeps its own copy** of every attachment until it is deleted. Once a picture is kept, code asks Linq to delete its copy (`LINQ_FORGET_MEDIA`, on by default). A failure of that request changes nothing else and is logged in fixed words.
 
 ### What is sent to which provider, and when
@@ -93,6 +93,7 @@ Her photos are of her body and her face. After health details they are the most 
 - **The model describes and names; code supplies.** For each picture the model gives a label of at most 40 characters, a description of at most 600, and one to four ids of her stored pictures. The label is cleaned as a name is. The maker is given the description inside fixed wording that code adds: keep the person in the first picture as she is, change nothing about her face, body, skin or hair, dress her fully, and make nothing sexual.
 - **Each generation is recorded once before it is asked for** (rule 4). The request is one action of kind `picture.make`, recorded with one key and a grant from policy, with one row in `picture_makes` for each picture, written in the same step. Each row is marked `asking` before the maker is reached, and the database lets no row leave `asking` except for its outcome. So no picture is asked for twice.
 - **An unknown outcome is never retried.** A timeout or a broken connection leaves the row `unknown`. Code does not ask again, she is told, and the picture counts against her limits as if it had been made. She can ask again in a new message, which is a new request.
+- **Who makes them is a setting.** `PICTURE_MAKER` is `stand-in`, `openai` or `off`. Only the word `openai` makes a paid request. Left unset it is the stand-in outside production and `off` in production, so a server that holds an OpenAI key for the language model makes no paid picture.
 - **The limits**, each a setting, checked under her lock when the request is recorded:
   - at most 7 pictures in one request (`PICTURES_PER_REQUEST_MAX`);
   - at most 14 in any 24 hours (`PICTURES_PER_DAY_MAX`);
@@ -100,14 +101,14 @@ Her photos are of her body and her face. After health details they are the most 
   - one request at a time: a new one is refused while an earlier one has not settled.
     A picture counts from the moment it is planned. One that failed before the maker was reached does not count.
 - **The cost of each is recorded,** in millionths of a dollar on its row, from the token counts the maker returned and the price table in the adapter.
-- **It runs in the background.** A picture can take two minutes. The run that asked ends at once, and her later texts are answered while the pictures are made. The work is started by the process that recorded it, and housekeeping starts it within two minutes if that process died.
+- **It runs in the background.** A picture can take two minutes. The run that asked ends at once, and her later texts are answered while the pictures are made. The work is started by the process that recorded it, and housekeeping starts it once it has waited two minutes if that process died. A whole request has eight minutes: a picture not yet asked for by then fails without being asked for.
 - **Code sends the pictures.** In the step that settles the request, code writes down one text in fixed wording: the labels in order, the pictures attached, and a closing line that says they were made by AI. Housekeeping sends it if that step's own send did not happen.
 - **What she is told when it fails,** always in fixed wording and never the maker's own words:
   - some made and some not: the pictures that were made, and how many could not be;
   - none made: that the pictures could not be made and that nothing was tried again;
   - the maker refused under its rules: that the image service would not make them;
   - an outcome that could not be confirmed: that it is not known whether they were made, that nothing was tried again, and that she can ask again.
-- **A made picture is kept as the maker returned it,** checked to be a JPEG of sane size, so the provenance marks the maker puts in its files stay in the one she receives.
+- **A made picture is kept as the maker returned it,** checked to be a JPEG or a PNG of sane size, so the provenance marks the maker puts in its files stay in the one she receives.
 
 ### What Metis must refuse
 
@@ -182,6 +183,10 @@ Read by research helpers on 15 November 2026. Nothing was tried: no account was 
 - **Linq's copy of an incoming picture is deleted** once Metis has kept the picture.
 - **Blobs are sealed with the vault's key.** With no `METIS_VAULT_KEY` set, the key lasts until the server stops, and pictures kept before a restart cannot be opened after it.
 - **`delete_my_pictures` deletes all of them at once** and needs no tap.
+- **Three pictures of a request are asked for at the same moment** (`PICTURES_AT_ONCE`), each with three minutes (`PICTURE_MAKE_TIMEOUT_SECONDS`), and the whole request with eight.
+- **The lines of the text that carries her pictures have no numbers,** so that her next "2" cannot be read against them. Each line is a dash and the label.
+- **A picture the maker refused counts against her limits,** as one of unknown outcome does. Only one that was never asked for does not.
+- **A made picture that is deleted or runs out before its text is written** is counted among those that could not be made.
 
 ## Not built
 

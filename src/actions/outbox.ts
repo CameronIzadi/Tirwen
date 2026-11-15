@@ -811,28 +811,57 @@ export class Outbox {
       ? row.uses.filter((id): id is string => typeof id === "string")
       : [];
 
+    // Why this picture cannot be asked for now, if there is a reason: the request has run
+    // out of time, or a photo it was to be made from is no longer one she sent and still
+    // keeps. Checked whatever stood when she asked: she may have deleted a photo since,
+    // and a deleted photo is handed to nobody.
+    const whyNot = async (tx: Tx, now: Date): Promise<string | undefined> => {
+      if (now.getTime() >= deadline) {
+        return MAKE_ERRORS.tooLate;
+      }
+      if (uses.length > maker.maxReferences || !(await this.referencesStand(tx, uses, now))) {
+        return MAKE_ERRORS.referenceGone;
+      }
+      return undefined;
+    };
+    // A picture that fails here was never asked for, so it does not count against her limits.
+    const notAsked = (error: string) => settle("planned", { status: "failed", error });
+
+    const early = await scope.run((tx) => whyNot(tx, this.deps.clock.now()));
+    if (early) {
+      await notAsked(early);
+      return;
+    }
+    // Her photos, read outside any transaction: a slow store must not hold one open. They
+    // are read before the row is marked as asked, so that a photo the store no longer
+    // holds fails the picture without it counting as asked.
+    const references: { bytes: Uint8Array; mediaType: string }[] = [];
+    for (const id of uses) {
+      let bytes: Uint8Array | undefined;
+      try {
+        bytes = await blobs.get("kept", id);
+      } catch {
+        bytes = undefined;
+      }
+      if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
+        await notAsked(MAKE_ERRORS.referenceGone);
+        return;
+      }
+      // Every kept picture of hers was re-encoded by code as a JPEG before it was kept.
+      references.push({ bytes, mediaType: "image/jpeg" });
+    }
+
     // Recorded as asked BEFORE the maker is reached. From here the row can only go on to
     // its outcome, so nothing can ask for this picture a second time.
-    const step = await scope.run(async (tx) => {
-      // Her transactions take turns from here, so the look at her photos and the mark on
-      // the row are one decision.
+    const left = await scope.run(async (tx) => {
+      // Her transactions take turns from here, so the last look at her photos and the
+      // mark on the row are one decision.
       await lockCustomer(tx, action.customerId);
       const now = this.deps.clock.now();
-      if (now.getTime() >= deadline) {
-        await this.settleMake(tx, action, row.id, "planned", {
-          status: "failed",
-          error: MAKE_ERRORS.tooLate,
-        });
-        return "not_asked" as const;
-      }
-      // Checked again now, whatever stood when she asked: she may have deleted a photo
-      // since, and a deleted photo is handed to nobody. Such a row was never asked for.
-      if (uses.length > maker.maxReferences || !(await this.referencesStand(tx, uses, now))) {
-        await this.settleMake(tx, action, row.id, "planned", {
-          status: "failed",
-          error: MAKE_ERRORS.referenceGone,
-        });
-        return "not_asked" as const;
+      const late = await whyNot(tx, now);
+      if (late) {
+        await this.settleMake(tx, action, row.id, "planned", { status: "failed", error: late });
+        return 0;
       }
       const [asking] = await tx
         .update(pictureMakes)
@@ -843,34 +872,12 @@ export class Outbox {
         .update(actions)
         .set({ updatedAt: now })
         .where(and(eq(actions.id, action.id), eq(actions.status, "sending")));
-      return asking ? ("asking" as const) : ("not_asked" as const);
+      // How long the maker gets: its own limit, or what is left of the whole request's.
+      return asking
+        ? Math.min(this.deps.pictureMakeTimeoutMs ?? 180_000, deadline - now.getTime())
+        : 0;
     });
-    if (step !== "asking") {
-      return;
-    }
-
-    // Her photos, read outside any transaction: a slow store must not hold one open.
-    const references: { bytes: Uint8Array; mediaType: string }[] = [];
-    for (const id of uses) {
-      let bytes: Uint8Array | undefined;
-      try {
-        bytes = await blobs.get("kept", id);
-      } catch {
-        bytes = undefined;
-      }
-      if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
-        await settle("asking", { status: "failed", error: MAKE_ERRORS.referenceGone });
-        return;
-      }
-      // Every kept picture of hers was re-encoded by code as a JPEG before it was kept.
-      references.push({ bytes, mediaType: "image/jpeg" });
-    }
-    const left = Math.min(
-      this.deps.pictureMakeTimeoutMs ?? 180_000,
-      deadline - this.deps.clock.now().getTime(),
-    );
     if (!(left > 0)) {
-      await settle("asking", { status: "failed", error: MAKE_ERRORS.tooLate });
       return;
     }
 

@@ -831,6 +831,23 @@ describe("which pictures may be worked from", () => {
     expect(lastText(s).body).toBe(PICTURES_FAILED_TEXT);
   });
 
+  it("asks for no picture when the store no longer holds a photo, and does not count it as asked", async () => {
+    const s = await start({ manual: true });
+    s.asks[DRESS] = () => week(s, ["Monday", "Tuesday"]);
+    await sheAsks(s);
+    // The rows of her photos stand, and the bytes of her own photo are gone from the store.
+    await s.h.metis.blobs?.delete("kept", s.her);
+    await s.h.metis.pictureWork.drain();
+    expect(s.maker.attempts).toBe(0);
+    expect((await latestMakes(s.scope)).map((row) => [row.status, row.error, row.askedAt])).toEqual(
+      [
+        ["failed", MAKE_ERRORS.referenceGone, null],
+        ["failed", MAKE_ERRORS.referenceGone, null],
+      ],
+    );
+    expect(lastText(s).body).toBe(PICTURES_FAILED_TEXT);
+  });
+
   it("cleans a label, and names a picture whose label cleans to nothing", async () => {
     const s = await start();
     s.asks[DRESS] = () => [
