@@ -249,10 +249,14 @@ describe("the trace of a run", () => {
     await h.text(phone, "z".repeat(9_000));
     await h.text(phone, "w".repeat(9_000));
     const steps = await stepsOf(await h.scopeFor(phone));
-    const last = steps.filter((step) => step.kind === "context").at(-1);
-    expect(last?.content.omitted).toBeUndefined();
-    expect(JSON.stringify(last?.content).length).toBeGreaterThan(MAX_STEP_CHARS);
-    expect(JSON.stringify(last?.content)).toContain("www");
+    // The three runs share one instant on the test clock, so pick the third run's context
+    // by what it holds and not by its place in the list.
+    const third = steps
+      .filter((step) => step.kind === "context")
+      .find((step) => JSON.stringify(step.content).includes("www"));
+    expect(third).toBeDefined();
+    expect(third?.content.omitted).toBeUndefined();
+    expect(JSON.stringify(third?.content).length).toBeGreaterThan(MAX_STEP_CHARS);
   });
 
   it("lets a failed write pass without stopping the run, and writes nothing more", async () => {

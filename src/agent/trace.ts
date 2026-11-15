@@ -95,10 +95,7 @@ export class Trace {
     }
     this.step += 1;
     try {
-      const fitted = fitToStore(
-        content,
-        kind === "context" ? MAX_CONTEXT_CHARS : MAX_STEP_CHARS,
-      );
+      const fitted = fitToStore(content, kind === "context" ? MAX_CONTEXT_CHARS : MAX_STEP_CHARS);
       await this.scope.run((tx) =>
         tx.insert(runSteps).values({
           customerId: this.scope.customerId,
