@@ -533,6 +533,7 @@ function business(overrides: Partial<ConnectedBusinessRow> = {}): ConnectedBusin
     alsoCalled: "Luna",
     kind: "salon",
     timezone: "America/New_York",
+    phone: null,
     sealedCredentials: null,
     disconnectedAt: null,
     createdAt: new Date("2026-11-01T00:00:00Z"),

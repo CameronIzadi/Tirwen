@@ -6,6 +6,7 @@ import type { Db, Tx } from "../db/client.js";
 import { endApprovals, listIsTaken, lockCustomer } from "../db/queries.js";
 import { actions, approvals, businesses, offers } from "../db/schema.js";
 import { customerScope, systemRun } from "../db/scope.js";
+import { approvePickAtTap } from "../places/store.js";
 import type { Vault } from "../secrets/vault.js";
 
 type ActionRow = typeof actions.$inferSelect;
@@ -187,6 +188,23 @@ export class Approvals {
         }
         if (action.kind === "call.place") {
           const payload = CallPayload.parse(action.payload);
+          // A call to a place a search found: her tap is her pick of that place. It is
+          // still exactly the place the page named, or nothing is approved. Only now is
+          // the place's number written to her list.
+          if (
+            payload.placeId !== undefined &&
+            !(await approvePickAtTap(
+              tx,
+              {
+                placeId: payload.placeId,
+                toNumber: payload.toNumber,
+                businessId: payload.businessId,
+              },
+              now,
+            ))
+          ) {
+            throw new Refused("no_longer_waiting");
+          }
           // The page named one number. If the business's number has changed since, her tap
           // does not cover the new one, and nothing is approved.
           const [business] = await tx

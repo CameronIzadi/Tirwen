@@ -1290,3 +1290,200 @@ export function decideBooking(input: {
   }
   return allow("she picked this offer in her own words");
 }
+
+/** How long a list of places can be picked from after she was shown it. */
+export const PLACE_LIFE_MS = 24 * 60 * 60_000;
+
+/** What the reader of her words needs to know about one place she was shown. */
+export interface PlaceWords {
+  id: string;
+  optionNumber: number;
+  /** The place's name as the list showed it. A provider's word, cleaned before it was stored. */
+  name: string;
+}
+
+/**
+ * Which place this one message of hers picks, if it plainly picks one. `places` are all the
+ * places the list showed.
+ *
+ * It is the reader of her pick of an open time, asked about places: each place stands as a
+ * business of its own with no person, no service and no time. So a place is picked by its
+ * option number alone, by a plain yes when the list held one place, or by its name with
+ * nothing round it but the reader's few joining words, when one place on the list has that
+ * name. Nothing of a time, an address or a phone number is read: a time that cannot be
+ * read has no words in that reader, and a place is given such a time on purpose.
+ */
+export function readHerPlacePick(
+  herAnswer: string,
+  places: readonly PlaceWords[],
+): string | undefined {
+  const noTime = new Date(Number.NaN);
+  return readHerPick(
+    herAnswer,
+    places.map((place) => ({
+      id: place.id,
+      optionNumber: place.optionNumber,
+      connectedBusinessId: place.id,
+      businessName: place.name,
+      businessAlsoCalled: null,
+      staffName: "",
+      serviceName: "",
+      startsAt: noTime,
+      timezone: "UTC",
+    })),
+  );
+}
+
+export interface PlaceFacts extends PlaceWords {
+  address: string;
+  /** In the form +12015550199. Null when the listing held no usable number. */
+  phone: string | null;
+  expiresAt: Date;
+  retiredAt: Date | null;
+  /** Where the list's text sits in the stored order of messages. Null until it is recorded as sent. */
+  shownSeq: number | null;
+  /** When the list's text was recorded as sent. */
+  shownAt: Date | null;
+}
+
+/** A call to a business that a search found, from a place she was shown. */
+export function decidePlaceCall(input: {
+  trust: Trust;
+  /** The place the model named, if it is one of hers. */
+  place: PlaceFacts | undefined;
+  /** Every place the same list showed, the named one included. */
+  shownWith: readonly PlaceFacts[];
+  /** What became of the list's text. */
+  textStatus: import("../db/schema.js").ActionStatus | undefined;
+  /** The provider took the list's text and later reported that it did not reach her. */
+  textUndelivered: boolean;
+  /** Another list, of places or of open times, was written after this one. */
+  newerList: boolean;
+  /** Where the message that started this run sits in the stored order of messages. */
+  herMessageSeq: number | undefined;
+  /** When that message arrived, which can be well before the run that handles it. */
+  herMessageAt: Date | undefined;
+  /** The message that started this run, as stored, when it came after the list. Only this message can pick a place. */
+  herAnswer: string | undefined;
+  herPhone: string | undefined;
+  now: Date;
+  earlierCall: Earlier;
+  /** She has sent another message since the one that started this run. */
+  sheWroteLater: boolean;
+}): Decision {
+  if (!mayStartOutsideActions(input.trust)) {
+    return deny("only her own message can start a call");
+  }
+  const place = input.place;
+  if (!place || typeof place.id !== "string" || place.id === "") {
+    return deny("that place is not one of hers. Search again");
+  }
+  // As in decideBooking: a value that cannot be read refuses the call. A comparison with
+  // such a value is false, and "false" must never mean "go ahead".
+  const position = (value: unknown): value is number =>
+    typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+  const instant = (value: unknown): number =>
+    value instanceof Date ? value.getTime() : Number.NaN;
+  if (place.retiredAt) {
+    return deny(
+      "that place was picked already or a newer list replaced it. Search again if she wants it",
+    );
+  }
+  // She can only have picked from a text that reached her.
+  if (input.textStatus !== "sent" || !position(place.shownSeq)) {
+    return deny(
+      "the text that showed her these places is not recorded as sent, so she may not have seen them. Search again",
+    );
+  }
+  // The stored end of its life is not taken on trust: a place never outlasts the day
+  // after it was shown.
+  const ends = Math.min(instant(place.expiresAt), instant(place.shownAt) + PLACE_LIFE_MS);
+  if (!(instant(input.now) < ends)) {
+    return deny("that list of places has run out. Search again");
+  }
+  // One US number in one form, and never her own.
+  if (typeof place.phone !== "string" || !/^\+1[2-9]\d{9}$/.test(place.phone)) {
+    return deny("no phone number is on file for that place, so it cannot be called");
+  }
+  if (place.phone === input.herPhone) {
+    return deny("that is her own number, so it is not called");
+  }
+  // A message from before the list cannot be an answer to it. Both orders are checked,
+  // for the reason given in decideBooking.
+  if (
+    !position(input.herMessageSeq) ||
+    !(input.herMessageSeq > place.shownSeq) ||
+    !(instant(input.herMessageAt) > instant(place.shownAt)) ||
+    !(instant(input.herMessageAt) <= instant(input.now))
+  ) {
+    return deny("she has not answered since these places were shown. Wait for her reply");
+  }
+  // A pick does not outlive a later message of hers.
+  if (input.sheWroteLater !== false) {
+    return deny(
+      "she has sent a newer message since this one, so this one can no longer pick a place. Her newest message decides",
+    );
+  }
+  if (input.earlierCall === "in_flight") {
+    return deny("a call to this place is already under way");
+  }
+  if (input.earlierCall === "unknown_this_event") {
+    return deny(
+      "an earlier call to this place could not be confirmed. It is not tried again. She has been told",
+    );
+  }
+  if (input.earlierCall === "unknown_recently") {
+    return {
+      decision: "needs_approval",
+      reason:
+        "an earlier call to this place could not be confirmed, so calling again needs her approval",
+    };
+  }
+  if (input.earlierCall !== "none") {
+    return deny("what happened before at this place could not be read, so nothing is called");
+  }
+  // A text the provider says it could not deliver may never have shown her these places.
+  if (input.textUndelivered !== false) {
+    return {
+      decision: "needs_approval",
+      reason:
+        "the text that showed her these places was reported as not delivered, so calling one needs her approval",
+    };
+  }
+  // With a newer list written since, her words may be about that list and not this one.
+  if (input.newerList !== false) {
+    return {
+      decision: "needs_approval",
+      reason: "a newer list was written after this one, so calling this place needs her approval",
+    };
+  }
+  // The place must be on the list her answer is read against, once, and as the same place
+  // with the same number. An id alone could match some other record.
+  const listed = input.shownWith.filter((candidate) => candidate.id === place.id);
+  const [same] = listed;
+  if (
+    listed.length !== 1 ||
+    same === undefined ||
+    same.optionNumber !== place.optionNumber ||
+    same.name !== place.name ||
+    same.address !== place.address ||
+    same.phone !== place.phone
+  ) {
+    return {
+      decision: "needs_approval",
+      reason: "this place is not on the list she was answering, so it needs her approval",
+    };
+  }
+  // Code's own reading of her words and the model's choice must be the same place.
+  const pick =
+    typeof input.herAnswer === "string"
+      ? readHerPlacePick(input.herAnswer, input.shownWith)
+      : undefined;
+  if (pick === undefined || pick !== place.id) {
+    return {
+      decision: "needs_approval",
+      reason: "her own words do not single out this place, so it needs her approval",
+    };
+  }
+  return allow("she picked this place from a list code showed her");
+}

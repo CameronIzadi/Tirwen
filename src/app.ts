@@ -17,6 +17,9 @@ import { type Clock, systemClock } from "./core/clock.js";
 import { createDatabase, type Database, type Db } from "./db/client.js";
 import { Router } from "./events/router.js";
 import { createHttpApp } from "./http/app.js";
+import { PlaceDesk } from "./places/desk.js";
+import { FakePlaces } from "./places/fake.js";
+import type { PlaceProvider } from "./places/types.js";
 import { Vault } from "./secrets/vault.js";
 import { createWorkflows } from "./workflows/inngest.js";
 import { type EventQueue, InlineQueue } from "./workflows/queue.js";
@@ -30,6 +33,10 @@ export interface Overrides {
   bookingAdapters?: BookingAdapters;
   /** How long a booking platform may take to say what is open. For tests. */
   bookingReadTimeoutMs?: number;
+  /** The place-search providers that are wired in, in place of the one stand-in. */
+  placeProviders?: readonly PlaceProvider[];
+  /** How long a place search may take. For tests. */
+  placeReadTimeoutMs?: number;
   clock?: Clock;
   vault?: Vault;
   /** "manual" holds events until the test calls queue.drain(). */
@@ -51,6 +58,8 @@ export interface Metis {
   directory: Directory;
   /** The stand-in booking platform, when no real one is wired in. Never in production. */
   fakeBooking: FakeBooking | undefined;
+  /** The stand-in place search, when no real one is wired in. Never in production. */
+  fakePlaces: FakePlaces | undefined;
   /** The in-process queue, when one is in use. */
   inlineQueue: InlineQueue | undefined;
   /** The stand-in providers, when no real ones are connected. */
@@ -144,6 +153,18 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
   });
   const directory = new Directory({ db, vault, clock });
 
+  // No place-search provider is connected yet. Outside production a stand-in answers with
+  // whatever places it was given, so the flow can be seen working. Production gets no
+  // stand-in: with nothing wired in, a search says that place search is not connected.
+  const fakePlaces =
+    overrides.placeProviders || config.METIS_ENV === "production" ? undefined : new FakePlaces();
+  const places = new PlaceDesk({
+    providers: overrides.placeProviders ?? (fakePlaces ? [fakePlaces] : []),
+    ...(overrides.placeReadTimeoutMs === undefined
+      ? {}
+      : { readTimeoutMs: overrides.placeReadTimeoutMs }),
+  });
+
   const outbox = new Outbox({ db, adapters, booking, vault, clock });
   const approvals = new Approvals({
     db,
@@ -160,6 +181,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     outbox,
     approvals,
     booking,
+    places,
     clock,
   });
 
@@ -224,6 +246,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     vault,
     directory,
     fakeBooking,
+    fakePlaces,
     inlineQueue,
     fakes,
     housekeeping,

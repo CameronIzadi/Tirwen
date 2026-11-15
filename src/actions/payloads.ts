@@ -25,6 +25,18 @@ export const MessagePayload = z.object({
    */
   options: z.object({ retires: z.array(z.uuid()).max(500) }).optional(),
   /**
+   * Set for the text that shows her places a search found. Its places count as shown to
+   * her only once this text is recorded as sent, and only then does it retire her older
+   * lists: "retires" holds the places, and "retiresOffers" the open times, that were still
+   * standing when this text was written.
+   */
+  places: z
+    .object({
+      retires: z.array(z.uuid()).max(500),
+      retiresOffers: z.array(z.uuid()).max(500),
+    })
+    .optional(),
+  /**
    * Set on a text that tells her how a booking went: the booking's action, or several when
    * one text carries several results. Until one such text is recorded as sent, the result
    * counts as not told, and code sends it again.
@@ -48,6 +60,13 @@ export const CallPayload = z.object({
   shareHealth: z.boolean(),
   /** Set by code when an earlier call to this business could not be confirmed. Shown on the approval page. */
   repeatAfterUnknown: z.boolean().optional(),
+  /**
+   * Set by code when the call is to a place a search found and she was shown. The number
+   * above was copied from that stored place, and her pick of it covers this one call.
+   */
+  placeId: z.uuid().optional(),
+  /** That place's address, as the list showed it. Shown on the approval page. */
+  placeAddress: z.string().min(1).optional(),
 });
 export type CallPayload = z.infer<typeof CallPayload>;
 

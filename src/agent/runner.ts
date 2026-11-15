@@ -10,6 +10,7 @@ import { calls, events, messages, runs, type Trust } from "../db/schema.js";
 import { ClaimLost, customerScope, type Scope, systemRun } from "../db/scope.js";
 import { MAX_ATTEMPTS, STALE_CLAIM_MINUTES } from "../events/router.js";
 import { ApprovalGranted, CallEnded, MessageReceived, TimerFired } from "../events/types.js";
+import type { PlaceDesk } from "../places/desk.js";
 import { safeErrorText } from "../secrets/redact.js";
 import { buildContext } from "./context.js";
 import type { ModelClient, ModelMessage, ReasoningEffort } from "./model.js";
@@ -34,6 +35,8 @@ export interface RunnerDeps {
   approvals: Approvals;
   /** Asks connected businesses what is open. Tools reach booking platforms only through it. */
   booking: BookingDesk;
+  /** Searches for places. Tools reach a place-search provider only through it. */
+  places: PlaceDesk;
   clock: Clock;
   /** The most model turns one event may take. */
   maxSteps?: number;
@@ -309,6 +312,8 @@ export class Runner {
       outbox: this.deps.outbox,
       approvals: this.deps.approvals,
       booking: this.deps.booking,
+      places: this.deps.places,
+      searchesTried: 0,
       herWords: input.herWords,
       nextKey: keyMaker(input.eventId),
       replied: false,

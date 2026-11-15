@@ -393,6 +393,11 @@ export const connectedBusinesses = pgTable(
     timezone: text("timezone").notNull().default("America/New_York"),
     /** Platform credentials, sealed by the vault. Null when the platform needs none. */
     sealedCredentials: text("sealed_credentials"),
+    /**
+     * The business's own phone number, in the form +12015550199, when it gave one. A place
+     * that a search finds is this business only when the two numbers are the same.
+     */
+    phone: text("phone"),
     disconnectedAt: ts("disconnected_at"),
     createdAt: createdAt(),
   },
@@ -481,5 +486,49 @@ export const appointments = pgTable(
   (t) => [
     uniqueIndex("appointments_action").on(t.actionId),
     index("appointments_customer_starts").on(t.customerId, t.startsAt),
+  ],
+);
+
+/**
+ * One business that a search found and code showed her. A call to a business she did not
+ * name is made only from one of these, to the number stored here, so what she saw and what
+ * is called cannot differ. Every word in it came from a provider and was cleaned first.
+ */
+export const places = pgTable(
+  "places",
+  {
+    id: id(),
+    customerId: uuid("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    /** The text that showed it. */
+    textActionId: uuid("text_action_id")
+      .notNull()
+      .references(() => actions.id),
+    optionNumber: integer("option_number").notNull(),
+    /** Which provider found it, such as "fake" or "google". */
+    provider: text("provider").notNull(),
+    /** The provider's own id for the place. */
+    providerRef: text("provider_ref").notNull(),
+    /** Set when the directory holds a connected business with this place's phone number. */
+    connectedBusinessId: uuid("connected_business_id").references(() => connectedBusinesses.id),
+    name: text("name").notNull(),
+    address: text("address").notNull(),
+    /** In the form +12015550199. Null when the listing held no usable number. */
+    phone: text("phone"),
+    /** The numbered line that showed it, exactly as sent. */
+    line: text("line").notNull(),
+    expiresAt: ts("expires_at").notNull(),
+    /** Set by code when the list's text is recorded as sent. */
+    shownAt: ts("shown_at"),
+    /** Where that text sits in the stored order of messages. */
+    shownSeq: bigint("shown_seq", { mode: "number" }),
+    /** Set when she has picked it, or when a newer list replaced it. */
+    retiredAt: ts("retired_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("places_text_option").on(t.textActionId, t.optionNumber),
+    index("places_customer_retired").on(t.customerId, t.retiredAt),
   ],
 );

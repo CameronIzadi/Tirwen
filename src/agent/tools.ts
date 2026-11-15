@@ -40,6 +40,8 @@ import {
   connectedBusinesses,
   customerCards,
   events,
+  // Under another name: find_open_times has a local called `places`.
+  places as foundPlaces,
   messages,
   observations,
   offers,
@@ -50,6 +52,8 @@ import {
 } from "../db/schema.js";
 import { ClaimLost, type Scope } from "../db/scope.js";
 import { MessageReceived } from "../events/types.js";
+import type { PlaceDesk } from "../places/desk.js";
+import { placeTools } from "../places/tools.js";
 import { safeErrorText } from "../secrets/redact.js";
 import { secretPlaceholder } from "../secrets/vault.js";
 import type { ToolSpec } from "./model.js";
@@ -94,6 +98,10 @@ export interface ToolContext {
   approvalsAsked: number;
   /** How many times this run has asked businesses what is open. Capped, so their calendars are not hammered. */
   looksTried: number;
+  /** Searches for places. The only way a tool reaches a place-search provider. */
+  places: PlaceDesk;
+  /** How many times this run has searched for places. Capped: each search costs money. */
+  searchesTried?: number;
   /**
    * The booking results code has sent her in this run, or may have: the booking's action
    * and the stored words. Kept apart from "no more texts": the run may still answer her,
@@ -142,7 +150,7 @@ export type ToolOutput = Record<string, unknown>;
 type BusinessRow = typeof businesses.$inferSelect;
 type OfferRow = typeof offers.$inferSelect;
 
-interface ToolDef<Args> {
+export interface ToolDef<Args> {
   name: string;
   description: string;
   args: z.ZodType<Args>;
@@ -162,7 +170,7 @@ const shortText = (max: number) => z.string().trim().min(1).max(max);
 
 const SENSITIVE_FIELD = /birth|dob|insur|card|cvv|ssn|social|passw|passcode|pin\b/i;
 
-type TextStatus = "sent" | "already_sent" | "in_progress" | "failed" | "unknown";
+export type TextStatus = "sent" | "already_sent" | "in_progress" | "failed" | "unknown";
 
 /** What became of a text that an earlier run of this event already recorded. */
 function settled(status: ActionStatus): TextStatus {
@@ -189,6 +197,7 @@ function recordText(
     sealed?: Record<string, string>;
     approval?: { id: string; actionId: string; ttlMinutes: number };
     options?: { retires: string[] };
+    places?: { retires: string[]; retiresOffers: string[] };
     about?: string[];
   } = {},
 ) {
@@ -302,7 +311,7 @@ async function loadBusiness(tx: Tx, businessId: string): Promise<BusinessRow | u
   return row;
 }
 
-interface EarlierActions {
+export interface EarlierActions {
   state: Earlier;
   /** Requests of this kind to this business that are still waiting for her tap. */
   waiting: ActionRow[];
@@ -461,6 +470,10 @@ function summaryFor(action: ActionRow, business: BusinessRow | undefined): Appro
       `Metis will phone ${name} at ${payload.toNumber} to book ${payload.service}.`,
       `Asking for: ${payload.when}.`,
     ];
+    if (payload.placeAddress) {
+      // A place a search found: the address is how she tells it from another of that name.
+      lines.splice(1, 0, `Address: ${payload.placeAddress}.`);
+    }
     if (payload.notes) {
       lines.push(`Notes for the call: ${payload.notes}`);
     }
@@ -605,13 +618,13 @@ const NOT_SENT: ToolOutput = {
   note: "The text with her approval link could not be sent, so nothing is waiting. Do not try again in this run.",
 };
 
-type Proposal = { kind: "denied"; reason: string } | { kind: "action"; action: ActionRow };
+export type Proposal = { kind: "denied"; reason: string } | { kind: "action"; action: ActionRow };
 
 /**
  * What one proposal is about, loaded inside the deciding transaction: what happened before
  * at the same place, how policy decides, and what would be written down.
  */
-interface Subject {
+export interface Subject {
   /** The business in her own list that a call or payment is for. A booking has none. */
   businessId?: string | undefined;
   before: EarlierActions;
@@ -1161,6 +1174,8 @@ const findOpenTimes = tool({
     from: z.iso.datetime({ offset: true }),
     to: z.iso.datetime({ offset: true }),
     business_id: z.uuid().optional(),
+    /** A place from a list of places she was shown, when its line said it books directly. */
+    place_id: z.uuid().optional(),
   }),
   trust: HER_WORDS_ONLY,
   async run(ctx, args) {
@@ -1202,6 +1217,20 @@ const findOpenTimes = tool({
         .where(isNull(connectedBusinesses.disconnectedAt))
         .orderBy(asc(connectedBusinesses.name), asc(connectedBusinesses.id))
         .limit(500);
+      if (args.place_id) {
+        // A place she was shown that the directory matched by its phone number. This only
+        // narrows where code looks: nothing is booked without her picking a time.
+        const [place] = await tx
+          .select({ connectedBusinessId: foundPlaces.connectedBusinessId })
+          .from(foundPlaces)
+          .where(eq(foundPlaces.id, args.place_id))
+          .limit(1);
+        if (!place) {
+          return "not_hers" as const;
+        }
+        const same = listed.filter((entry) => entry.id === place.connectedBusinessId);
+        return same.length === 1 ? same : ("not_connected" as const);
+      }
       if (!args.business_id) {
         return listed.slice(0, MAX_PLACES);
       }
@@ -1217,7 +1246,12 @@ const findOpenTimes = tool({
       return name.length >= 3 && same.length === 1 ? same : ("not_connected" as const);
     });
     if (places === "not_hers") {
-      return { ok: false, error: "that business is not in her list" };
+      return {
+        ok: false,
+        error: args.place_id
+          ? "that place is not one she was shown"
+          : "that business is not in her list",
+      };
     }
     if (places === "not_connected") {
       return {
@@ -1384,7 +1418,9 @@ const findOpenTimes = tool({
         .where(
           and(eq(actions.kind, "message.send"), inArray(actions.status, ["approved", "sending"])),
         );
-      if (unsent.some((row) => row.payload.options !== undefined)) {
+      if (
+        unsent.some((row) => row.payload.options !== undefined || row.payload.places !== undefined)
+      ) {
         return { action: undefined };
       }
       // The numbers carry on from her last list instead of starting at 1 again. Two lists
@@ -1393,12 +1429,23 @@ const findOpenTimes = tool({
       // "Her last list" is the newest one, not the highest number: after the numbers
       // have started again at 1, the highest number of two days is 99 for good.
       const [last] = await tx
-        .select({ optionNumber: offers.optionNumber })
+        .select({ optionNumber: offers.optionNumber, createdAt: offers.createdAt })
         .from(offers)
         .where(gt(offers.createdAt, new Date(now.getTime() - 2 * OFFER_LIFE_MS)))
         .orderBy(desc(offers.createdAt), desc(offers.optionNumber))
         .limit(1);
-      const highest = last?.optionNumber ?? 0;
+      // A list of places is numbered in the same run of numbers, so the newest list of
+      // either kind is the one to carry on from.
+      const [lastPlace] = await tx
+        .select({ optionNumber: foundPlaces.optionNumber, createdAt: foundPlaces.createdAt })
+        .from(foundPlaces)
+        .where(gt(foundPlaces.createdAt, new Date(now.getTime() - 2 * OFFER_LIFE_MS)))
+        .orderBy(desc(foundPlaces.createdAt), desc(foundPlaces.optionNumber))
+        .limit(1);
+      const highest =
+        lastPlace && (!last || lastPlace.createdAt.getTime() >= last.createdAt.getTime())
+          ? lastPlace.optionNumber
+          : (last?.optionNumber ?? 0);
       const rows = numbered(highest + chosen.length > MAX_OPTION_NUMBER ? 1 : highest + 1);
       // Code writes the text from the rows it is about to store, one numbered line each.
       // The model's words are not in it, so what she sees and what is stored cannot differ.
@@ -1792,6 +1839,17 @@ const ALL_TOOLS: ToolDef<any>[] = [
   rememberObservation,
   createTask,
   setUpkeep,
+  // Finding a place lives in src/places/ and is built from the same parts as the tools
+  // above: policy decides in `propose`, and the outbox records and sends in `carryOut`.
+  ...placeTools({
+    propose,
+    carryOut,
+    recordText,
+    dispatchText,
+    mayText,
+    earlierActions,
+    startingMessage,
+  }),
 ];
 
 /** The tools a run of this kind is offered. A run never sees a tool it may not use. */
