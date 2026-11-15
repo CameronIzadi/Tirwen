@@ -6,7 +6,7 @@ import type { Clock } from "../core/clock.js";
 import { idempotencyKey } from "../core/ids.js";
 import type { Db } from "../db/client.js";
 import { ensureCustomerConversation } from "../db/queries.js";
-import { calls, events, messages, runs, type Trust } from "../db/schema.js";
+import { calls, customers, events, messages, runs, type Trust } from "../db/schema.js";
 import { ClaimLost, customerScope, type Scope, systemRun } from "../db/scope.js";
 import { MAX_ATTEMPTS, STALE_CLAIM_MINUTES } from "../events/router.js";
 import { ApprovalGranted, CallEnded, MessageReceived, TimerFired } from "../events/types.js";
@@ -22,6 +22,7 @@ import {
   tellBookingResults,
   toolsFor,
 } from "./tools.js";
+import { Trace } from "./trace.js";
 
 export interface RunnerDeps {
   db: Db;
@@ -373,8 +374,8 @@ export class Runner {
     },
   ): Promise<RunSummary> {
     const { clock } = this.deps;
-    const [run] = await scope.run((tx) =>
-      tx
+    const started = await scope.run(async (tx) => {
+      const [row] = await tx
         .insert(runs)
         .values({
           customerId: scope.customerId,
@@ -383,11 +384,21 @@ export class Runner {
           trust: input.trust,
           startedAt: clock.now(),
         })
-        .returning({ id: runs.id }),
-    );
-    if (!run) {
+        .returning({ id: runs.id });
+      const [her] = await tx
+        .select({ improvementOffAt: customers.improvementOffAt })
+        .from(customers)
+        .limit(1);
+      // If her row cannot be read, nothing is kept: the switch is hers and unknown here.
+      return row ? { id: row.id, keepTrace: her !== undefined && !her.improvementOffAt } : row;
+    });
+    if (!started) {
       throw new Error("could not record the run");
     }
+    const run = { id: started.id };
+    // How the run got to its reply, for people to read later. Not kept while she has the
+    // use of her conversations switched off.
+    const trace = new Trace(scope, run.id, clock, started.keepTrace);
 
     const tools = toolsFor(input.trust);
     const toolContext: ToolContext = {
@@ -420,6 +431,10 @@ export class Runner {
       resultsSent: toolContext.resultsSent,
     });
 
+    // Exactly what the model is about to be given. Sealed values and approval links are
+    // not in it, so they are not in the trace either.
+    await trace.record("context", { system: context.system, messages: context.messages });
+
     const transcript: ModelMessage[] = [...context.messages];
     const toolsUsed: string[] = [];
     const usage = { inputTokens: 0, outputTokens: 0 };
@@ -440,6 +455,10 @@ export class Runner {
       });
       usage.inputTokens += response.usage?.inputTokens ?? 0;
       usage.outputTokens += response.usage?.outputTokens ?? 0;
+      await trace.record("model", {
+        text: response.text ?? null,
+        toolCalls: response.toolCalls,
+      });
       if (response.toolCalls.length === 0) {
         finalText = response.text;
         break;
@@ -454,6 +473,7 @@ export class Runner {
           toolsUsed.push(toolCall.name);
         }
         transcript.push({ role: "tool", callId: toolCall.id, content: JSON.stringify(output) });
+        await trace.record("tool_result", { callId: toolCall.id, output }, toolCall.name);
       }
     }
 
@@ -475,6 +495,7 @@ export class Runner {
     const outcome = [
       toolsUsed.join(", ") || "no action",
       ...toolContext.toolErrors.map((error) => `error in ${error}`),
+      ...(trace.failed ? ["a step of the trace could not be stored"] : []),
     ]
       .join(" | ")
       .slice(0, 2000);
