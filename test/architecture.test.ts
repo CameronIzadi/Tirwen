@@ -32,6 +32,113 @@ const files = sourceFiles(join(root, "src")).map((path) => ({
   text: readFileSync(path, "utf8"),
 }));
 
+// The run role was called metis_app until the product was renamed, and migrations are
+// never edited, so the SQL from before the rename still names it that way.
+const RENAME_MIGRATION = "0021_rename_run_role.sql";
+const OLD_RUN_ROLE = "metis_app";
+const RUN_ROLE = "tirwen_app";
+
+/**
+ * Every migration's SQL as one text, with the run role spelled the one way it is spelled
+ * today. A migration from before the rename may name only the old role, and one after it
+ * only the new: this fails on anything else, so the respelling below can never hide a
+ * statement, and no later migration can grant to a name the role no longer has. Nothing
+ * but the role's name is touched, so a check that looks for any grant at all on a table
+ * still sees every grant, to either name.
+ */
+function migrationsAsOneText(): string {
+  const names = readdirSync(join(root, "drizzle"))
+    .filter((name) => name.endsWith(".sql"))
+    .sort();
+  expect(names).toContain(RENAME_MIGRATION);
+  return names
+    .map((name) => {
+      const text = readFileSync(join(root, "drizzle", name), "utf8");
+      if (name === RENAME_MIGRATION) {
+        // The one migration that names both. Its grants are built when it runs, so what
+        // it leaves is asked of a migrated database in test/role-rename.test.ts.
+        expect(text, name).toContain(`ALTER ROLE ${OLD_RUN_ROLE} RENAME TO ${RUN_ROLE};`);
+        return text;
+      }
+      if (name < RENAME_MIGRATION) {
+        expect(text, name).not.toContain(RUN_ROLE);
+        return text.replaceAll(OLD_RUN_ROLE, RUN_ROLE);
+      }
+      expect(text.toLowerCase(), name).not.toContain("metis");
+      return text;
+    })
+    .join("\n");
+}
+
+/** Every file of the repository that is text and is ours, by its path from the root. */
+function repositoryFiles(): { name: string; text: string }[] {
+  const walk = (dir: string): string[] =>
+    readdirSync(dir).flatMap((name) => {
+      const path = join(dir, name);
+      return statSync(path).isDirectory() ? walk(path) : [path];
+    });
+  const atRoot = readdirSync(root).filter((name) => {
+    // A developer's own settings file holds keys and is not part of the repository.
+    if (name.startsWith(".env") && name !== ".env.example") {
+      return false;
+    }
+    // In a worktree .git is a file, and it names the folder the repository is kept in.
+    return (
+      statSync(join(root, name)).isFile() &&
+      name !== ".git" &&
+      // The output of a check, kept in a file while it is read.
+      !/[.](log|txt)$/.test(name)
+    );
+  });
+  const inFolders = ["src", "test", "scripts", "docs", "drizzle", ".github"].flatMap((folder) =>
+    walk(join(root, folder)),
+  );
+  return [...atRoot.map((name) => join(root, name)), ...inFolders].map((path) => ({
+    name: relative(root, path).replaceAll("\\", "/"),
+    text: readFileSync(path, "utf8"),
+  }));
+}
+
+describe("the product's earlier name", () => {
+  it("is written nowhere but in the few places that must keep it", () => {
+    // The product was renamed on 2026-11-15. Each place below keeps the old name for a
+    // reason, and this fails when it comes back anywhere else, in any spelling.
+    const wholeFiles = [
+      // What the rename migration renames, and the tests that ask a database about it.
+      `drizzle/${RENAME_MIGRATION}`,
+      "test/role-rename.test.ts",
+      // This file, which names the old role to read the migrations from before the rename.
+      "test/architecture.test.ts",
+    ];
+    // Words that may stand in one file each, and nothing else of the old name with them.
+    const words: Record<string, RegExp> = {
+      // The two retired settings, kept so that an old settings file is refused by name.
+      "src/config.ts": /\bMETIS_(ENV|VAULT_KEY)\b/g,
+      "test/config.test.ts": /\bMETIS_(ENV|VAULT_KEY)\b/g,
+      // The known limits say what migrations 0001 and 0021 do to the role.
+      "README.md": /\bmetis_app\b/g,
+    };
+    const found: string[] = [];
+    for (const file of repositoryFiles()) {
+      // A committed migration is history and is never edited.
+      const history =
+        /^drizzle\/\d{4}_\w+\.sql$/.test(file.name) && file.name < `drizzle/${RENAME_MIGRATION}`;
+      if (history || wholeFiles.includes(file.name)) {
+        continue;
+      }
+      const allowed = words[file.name];
+      const rest = allowed ? file.text.replace(allowed, "") : file.text;
+      if (/metis/i.test(rest) || /metis/i.test(file.name)) {
+        found.push(file.name);
+      }
+    }
+    expect(found).toEqual([]);
+    // The list is not a way in for more: the README names the old role a few times only.
+    const readme = readFileSync(join(root, "README.md"), "utf8");
+    expect(readme.match(/metis/gi)?.length ?? 0).toBeLessThanOrEqual(6);
+  });
+});
+
 describe("boundaries in the code", () => {
   it("uses the cross-customer scope only where the customer cannot be known yet", () => {
     // Any mention counts, an import included, so a new use cannot slip past this list.
@@ -73,11 +180,7 @@ describe("boundaries in the code", () => {
 
   it("has a row-security policy for every table that holds a customer's data", () => {
     // Every migration is read, so a table added by a later one is held to the same rule.
-    const migrations = readdirSync(join(root, "drizzle"))
-      .filter((name) => name.endsWith(".sql"))
-      .sort()
-      .map((name) => readFileSync(join(root, "drizzle", name), "utf8"))
-      .join("\n");
+    const migrations = migrationsAsOneText();
     // The one table that is not a customer's: the directory of businesses that approved
     // Tirwen. It is the same for every customer, read by runs and written only by the owner
     // role. So it has no customer_id, and its rule is "read, never write" instead.
@@ -119,9 +222,9 @@ describe("boundaries in the code", () => {
         expect(body, table).not.toContain('"customer_id"');
         expect(migrations, table).toContain(`ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY;`);
         expect(migrations, table).toContain(
-          `CREATE POLICY shared_read ON ${table} FOR SELECT TO metis_app`,
+          `CREATE POLICY shared_read ON ${table} FOR SELECT TO tirwen_app`,
         );
-        expect(migrations, table).toContain(`GRANT SELECT ON ${table} TO metis_app;`);
+        expect(migrations, table).toContain(`GRANT SELECT ON ${table} TO tirwen_app;`);
         expect(migrations, table).not.toMatch(
           new RegExp(`GRANT[^;]*(INSERT|UPDATE|DELETE|ALL)[^;]* ON ${table}(?!\\w)`),
         );
@@ -136,17 +239,14 @@ describe("boundaries in the code", () => {
       }
       expect(migrations, table).toContain(`ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY;`);
       expect(migrations, table).toContain(
-        `CREATE POLICY customer_scope ON ${table} FOR ALL TO metis_app`,
+        `CREATE POLICY customer_scope ON ${table} FOR ALL TO tirwen_app`,
       );
     }
   });
 
   it("lets the run role add messages and never change or delete them", () => {
-    const security = readdirSync(join(root, "drizzle"))
-      .filter((name) => name.endsWith(".sql"))
-      .map((name) => readFileSync(join(root, "drizzle", name), "utf8"))
-      .join("\n");
-    expect(security).toContain("GRANT SELECT, INSERT ON messages TO metis_app;");
+    const security = migrationsAsOneText();
+    expect(security).toContain("GRANT SELECT, INSERT ON messages TO tirwen_app;");
     expect(security).not.toMatch(/GRANT[^;]*(UPDATE|DELETE)[^;]* ON messages/);
   });
 

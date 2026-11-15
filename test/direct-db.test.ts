@@ -168,7 +168,7 @@ async function ask(query: SQL): Promise<Record<string, unknown>[]> {
 /** Whether the run role holds a right on a table, as the database itself answers. */
 async function runRoleMay(table: string, right: string): Promise<boolean> {
   const [row] = await ask(
-    sql`select has_table_privilege('metis_app', ${`public.${table}`}, ${right}) as held`,
+    sql`select has_table_privilege('tirwen_app', ${`public.${table}`}, ${right}) as held`,
   );
   return row?.held === true;
 }
@@ -177,7 +177,7 @@ async function runRoleMay(table: string, right: string): Promise<boolean> {
 async function updatableByRunRole(table: string): Promise<string[]> {
   const rows = await ask(sql`
     select column_name::text as name,
-           has_column_privilege('metis_app', ${`public.${table}`}, column_name::text, 'UPDATE') as held
+           has_column_privilege('tirwen_app', ${`public.${table}`}, column_name::text, 'UPDATE') as held
     from information_schema.columns
     where table_schema = 'public' and table_name = ${table}
   `);
@@ -640,7 +640,7 @@ describe("offers and appointments, one customer's each", () => {
     const offerId = await addOffer(a, salonId);
     await addAppointment(a, salonId, offerId);
     const seen = await database.db.transaction(async (tx) => {
-      await tx.execute(sql`set local role metis_app`);
+      await tx.execute(sql`set local role tirwen_app`);
       return {
         offers: await tx.select().from(offers),
         appointments: await tx.select().from(appointments),
@@ -833,11 +833,11 @@ describe("the rights in force in a migrated database", () => {
       select column_name::text as name
       from information_schema.columns
       where table_schema = 'public' and table_name = 'connected_businesses'
-        and has_column_privilege('metis_app', 'public.connected_businesses', column_name::text, 'INSERT')
+        and has_column_privilege('tirwen_app', 'public.connected_businesses', column_name::text, 'INSERT')
     `);
     expect(insertable).toEqual([]);
     expect(await policiesOn("connected_businesses")).toEqual([
-      { name: "shared_read", cmd: "SELECT", roles: "{metis_app}", permissive: "PERMISSIVE" },
+      { name: "shared_read", cmd: "SELECT", roles: "{tirwen_app}", permissive: "PERMISSIVE" },
     ]);
   });
 
@@ -855,7 +855,7 @@ describe("the rights in force in a migrated database", () => {
       "shown_seq",
     ]);
     expect(await policiesOn("offers")).toEqual([
-      { name: "customer_scope", cmd: "ALL", roles: "{metis_app}", permissive: "PERMISSIVE" },
+      { name: "customer_scope", cmd: "ALL", roles: "{tirwen_app}", permissive: "PERMISSIVE" },
     ]);
   });
 
@@ -868,7 +868,7 @@ describe("the rights in force in a migrated database", () => {
     }
     expect(await updatableByRunRole("appointments")).toEqual(["provider_ref", "status"]);
     expect(await policiesOn("appointments")).toEqual([
-      { name: "customer_scope", cmd: "ALL", roles: "{metis_app}", permissive: "PERMISSIVE" },
+      { name: "customer_scope", cmd: "ALL", roles: "{tirwen_app}", permissive: "PERMISSIVE" },
     ]);
   });
 

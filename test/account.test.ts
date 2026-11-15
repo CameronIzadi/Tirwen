@@ -496,18 +496,18 @@ describe("signing up (rules 13, 14, 16 and 18)", () => {
       tx.select({ addressHash: signups.addressHash }).from(signups),
     );
     const kept = rows.map((row) => row.addressHash);
-    expect(kept).toContain(h.tirwen.vault.keyedHash("metis sign-up address", address));
+    expect(kept).toContain(h.tirwen.vault.keyedHash("tirwen sign-up address", address));
     // Trying every address against a plain hash finds nothing, and neither does a hash
     // keyed with the vault key itself or made under another key.
     for (const guess of [
       sha256Hex(address),
-      sha256Hex(`metis sign-up address\u001f${address}`),
-      Vault.ephemeral().keyedHash("metis sign-up address", address),
+      sha256Hex(`tirwen sign-up address\u001f${address}`),
+      Vault.ephemeral().keyedHash("tirwen sign-up address", address),
     ]) {
       expect(kept).not.toContain(guess);
     }
     expect(h.tirwen.vault.keyedHash("another purpose", address)).not.toBe(
-      h.tirwen.vault.keyedHash("metis sign-up address", address),
+      h.tirwen.vault.keyedHash("tirwen sign-up address", address),
     );
     expect(JSON.stringify(rows)).not.toContain(address);
   });
@@ -1212,7 +1212,7 @@ describe("the tables behind the website (rule 10)", () => {
       ]) {
         const [row] = await ask(
           h,
-          sql`select has_table_privilege('metis_app', ${`public.${table}`}, ${right}) as held`,
+          sql`select has_table_privilege('tirwen_app', ${`public.${table}`}, ${right}) as held`,
         );
         expect(row?.held, `${right} on ${table}`).toBe(false);
       }
@@ -1223,10 +1223,10 @@ describe("the tables behind the website (rule 10)", () => {
           select column_name::text as name
           from information_schema.columns
           where table_schema = 'public' and table_name = ${table}
-            and (has_column_privilege('metis_app', ${`public.${table}`}, column_name::text, 'SELECT')
-              or has_column_privilege('metis_app', ${`public.${table}`}, column_name::text, 'INSERT')
-              or has_column_privilege('metis_app', ${`public.${table}`}, column_name::text, 'UPDATE')
-              or has_column_privilege('metis_app', ${`public.${table}`}, column_name::text, 'REFERENCES'))
+            and (has_column_privilege('tirwen_app', ${`public.${table}`}, column_name::text, 'SELECT')
+              or has_column_privilege('tirwen_app', ${`public.${table}`}, column_name::text, 'INSERT')
+              or has_column_privilege('tirwen_app', ${`public.${table}`}, column_name::text, 'UPDATE')
+              or has_column_privilege('tirwen_app', ${`public.${table}`}, column_name::text, 'REFERENCES'))
         `,
       );
       expect(columns, table).toEqual([]);
@@ -1246,8 +1246,8 @@ describe("the tables behind the website (rule 10)", () => {
       `,
     );
     expect(policies).toEqual([
-      { table: "signin_links", name: "customer_scope", cmd: "ALL", roles: "{metis_app}" },
-      { table: "web_sessions", name: "customer_scope", cmd: "ALL", roles: "{metis_app}" },
+      { table: "signin_links", name: "customer_scope", cmd: "ALL", roles: "{tirwen_app}" },
+      { table: "web_sessions", name: "customer_scope", cmd: "ALL", roles: "{tirwen_app}" },
     ]);
   });
 

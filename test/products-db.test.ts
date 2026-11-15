@@ -196,10 +196,10 @@ describe("products in the database", () => {
     const rights = await systemRun(h.tirwen.db, (tx) =>
       tx.execute(sql`
         select privilege_type as right, null as col from information_schema.role_table_grants
-          where grantee = 'metis_app' and table_name = 'products'
+          where grantee = 'tirwen_app' and table_name = 'products'
         union all
         select privilege_type, column_name from information_schema.role_column_grants
-          where grantee = 'metis_app' and table_name = 'products' and privilege_type = 'UPDATE'
+          where grantee = 'tirwen_app' and table_name = 'products' and privilege_type = 'UPDATE'
       `),
     );
     const rows = (Array.isArray(rights) ? rights : (rights as { rows: unknown[] }).rows) as {

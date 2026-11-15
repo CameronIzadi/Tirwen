@@ -47,7 +47,7 @@ export function cleanSignUpName(value: unknown): string {
 }
 
 function hashOf(code: string): string {
-  return sha256Hex(`metis sign-up code\u001f${code}`);
+  return sha256Hex(`tirwen sign-up code\u001f${code}`);
 }
 
 /** Stores a sign-up and returns its code, which is kept nowhere. Owner role only. */

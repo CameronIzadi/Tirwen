@@ -1190,7 +1190,7 @@ export class Outbox {
           customerId: scope.customerId,
           conversationId: payload.conversationId,
           direction: "out",
-          senderKind: "metis",
+          senderKind: "tirwen",
           body: payload.body,
           externalId: `${this.deps.adapters.messaging.name}:${providerRef}`,
           createdAt: this.deps.clock.now(),
@@ -1286,7 +1286,7 @@ export class Outbox {
             customerId: scope.customerId,
             conversationId: payload.conversationId,
             direction: "out",
-            senderKind: "metis",
+            senderKind: "tirwen",
             body: payload.body,
             // A made picture is named by the id of its row. Never bytes, never an address.
             ...(outgoing.madePictures.length > 0

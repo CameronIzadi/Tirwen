@@ -174,7 +174,7 @@ export const messages = pgTable(
       .notNull()
       .references(() => conversations.id),
     direction: text("direction").$type<"in" | "out">().notNull(),
-    senderKind: text("sender_kind").$type<"customer" | "metis">().notNull(),
+    senderKind: text("sender_kind").$type<"customer" | "tirwen">().notNull(),
     /** For outgoing messages this is the text with secrets left as placeholders. */
     body: text("body").notNull(),
     /**

@@ -138,7 +138,7 @@ async function ask(query: SQL): Promise<Record<string, unknown>[]> {
 /** Whether the run role holds a right on a table, as the database itself answers. */
 async function runRoleMay(table: string, right: string): Promise<boolean> {
   const [row] = await ask(
-    sql`select has_table_privilege('metis_app', ${`public.${table}`}, ${right}) as held`,
+    sql`select has_table_privilege('tirwen_app', ${`public.${table}`}, ${right}) as held`,
   );
   return row?.held === true;
 }
@@ -147,7 +147,7 @@ async function runRoleMay(table: string, right: string): Promise<boolean> {
 async function columnsRunRoleMay(table: string, right: string): Promise<string[]> {
   const rows = await ask(sql`
     select column_name::text as name,
-           has_column_privilege('metis_app', ${`public.${table}`}, column_name::text, ${right}) as held
+           has_column_privilege('tirwen_app', ${`public.${table}`}, column_name::text, ${right}) as held
     from information_schema.columns
     where table_schema = 'public' and table_name = ${table}
   `);
@@ -205,7 +205,7 @@ describe("places, one customer's each", () => {
     const { a } = await twoCustomers();
     await addPlace(a);
     const seen = await database.db.transaction(async (tx) => {
-      await tx.execute(sql`set local role metis_app`);
+      await tx.execute(sql`set local role tirwen_app`);
       return tx.select().from(places);
     });
     expect(seen).toEqual([]);
@@ -665,7 +665,7 @@ describe("the rights in force on places in a migrated database", () => {
     expect(policies[0]).toMatchObject({
       name: "customer_scope",
       cmd: "ALL",
-      roles: "{metis_app}",
+      roles: "{tirwen_app}",
       permissive: "PERMISSIVE",
     });
     for (const side of [policies[0]?.reading, policies[0]?.writing]) {

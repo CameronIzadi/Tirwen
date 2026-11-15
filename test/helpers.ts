@@ -101,7 +101,7 @@ async function freshServerDatabase(serverUrl: string): Promise<Database> {
     created = true;
     database = createDatabase({ url });
     // Roles belong to the whole server, and test files run side by side. Two migrations
-    // that create and grant metis_app at the same moment can fail, so they take turns.
+    // that create and grant tirwen_app at the same moment can fail, so they take turns.
     await admin`select pg_advisory_lock(${MIGRATE_LOCK})`;
     try {
       await database.migrate();

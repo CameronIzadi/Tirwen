@@ -193,7 +193,7 @@ describe("per-customer isolation, enforced by the database", () => {
   it("sees nothing when the run role is set and no customer is", async () => {
     await twoCustomers();
     const seen = await database.db.transaction(async (tx) => {
-      await tx.execute(sql`set local role metis_app`);
+      await tx.execute(sql`set local role tirwen_app`);
       return tx.select().from(businesses);
     });
     expect(seen).toEqual([]);

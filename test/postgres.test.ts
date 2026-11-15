@@ -239,7 +239,7 @@ describe.skipIf(!onServer)("on a real Postgres server", () => {
         Promise.all(Array.from({ length: 30 }, asOwner)),
       ]);
       for (const result of scoped) {
-        expect(result.who).toEqual({ name: "metis_app", customer: result.expected });
+        expect(result.who).toEqual({ name: "tirwen_app", customer: result.expected });
         expect(result.seen).toEqual([result.expected]);
       }
       for (const result of owned) {

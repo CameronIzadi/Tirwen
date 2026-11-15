@@ -83,7 +83,7 @@ export type SignUpResult = { ok: true; code: string } | { ok: false; reason: "na
 
 /** The token a signed-in form carries. Worked out from the session's secret, so nothing is stored. */
 function formTokenFor(secret: string): string {
-  return sha256Hex(`metis form token\u001f${secret}`);
+  return sha256Hex(`tirwen form token\u001f${secret}`);
 }
 
 export class Account {
@@ -105,9 +105,9 @@ export class Account {
     const addressHash =
       address === undefined
         ? undefined
-        : this.deps.vault.keyedHash("metis sign-up address", address);
+        : this.deps.vault.keyedHash("tirwen sign-up address", address);
     return systemRun(this.deps.db, async (tx): Promise<SignUpResult> => {
-      await lockKey(tx, "metis sign-ups");
+      await lockKey(tx, "tirwen sign-ups");
       await sweepSignUps(tx, now);
       const since = new Date(now.getTime() - DAY_MS);
       const [all] = await tx

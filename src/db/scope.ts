@@ -7,7 +7,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /**
  * Access to one customer's data and nothing else.
  *
- * Each call to run() opens a short transaction as the role metis_app with app.customer_id
+ * Each call to run() opens a short transaction as the role tirwen_app with app.customer_id
  * set. Row security in the database then limits every query to that customer, whatever the
  * query says. Code decides which customer a scope is for. The model never does.
  */
@@ -40,7 +40,7 @@ export function customerScope(db: Db, customerId: string, claim?: Claim): Scope 
     customerId,
     run: (fn) =>
       db.transaction(async (tx) => {
-        await tx.execute(sql`set local role metis_app`);
+        await tx.execute(sql`set local role tirwen_app`);
         await tx.execute(sql`select set_config('app.customer_id', ${customerId}, true)`);
         if (claim) {
           // A run that went quiet for too long may have been replaced. Then a second run

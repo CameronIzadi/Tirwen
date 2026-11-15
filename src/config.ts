@@ -52,7 +52,7 @@ const RETIRED_MODEL_SETTINGS: Readonly<Record<string, string>> = {
 };
 
 /**
- * The names two settings had before 2026-11-15, when the product was called Tirwen. These
+ * The names two settings had before 2026-11-15, when the product was renamed. These
  * two old names are fixed values kept so that they can be refused: a server started with
  * an old settings file would otherwise ignore both in silence, run as "development" and
  * seal everything with a fresh vault key that is gone at the next restart.
