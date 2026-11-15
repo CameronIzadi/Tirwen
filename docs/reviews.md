@@ -931,3 +931,36 @@ Fable wrote the pages, and then the texting side: the sign-up code in her first 
 | On the owner's connection, arbitrary SQL can leave the run role and read `signups`                                                                      | Needs arbitrary SQL, older than this work | Already listed: the role guards against coding mistakes                                                                                                |
 
 Each of the five code fixes has a test that was written first and seen to fail. One thing differs from what was asked for the first fix: a word is replaced by the marker only when a sign-up is on record for it, because ordinary words such as "make-sure" and "next-week" have a code's shape and would otherwise be cut out of her texts. After twenty different code-shaped words in one text, the rest are replaced without a lookup. No second model has read these fixes.
+
+## Tool arguments from the real model (15 November 2026)
+
+Fable wrote the branch `tool-args` after the first run of the test conversations on the real models: optional tool arguments declared as required and allowed to be null, one step that reads null, a blank and the all-zeros id as absent, a fixed line for a run that told her nothing, and the model's rules about what is not built. Sol at `xhigh` read commit `bce4df6` in one job, read-only, after `main` with the model tiers had been merged in.
+
+### What it confirmed
+
+- All 19 optional arguments reached their handlers the same whether left out, null, blank or all zeros, over 63 calls. The zeros in a free-text argument stay text.
+- A required id that is all zeros is refused in fixed words before any handler, action record, approval or notice.
+- Every declaration is flat, both models are sent the same declarations, and the tools' own schemas are unchanged.
+- Rules 10, 11 and 13 are untouched: stored targets, the checks of her words and the grants are as they were.
+- Whether a tool acts is decided from its declaration before any argument is read, and the calls of an answer that was set aside are dropped whole.
+- Taking the reader out of `executeTool` failed all six tests built from the real model's argument objects.
+
+### What it reproduced, and what was done
+
+| Finding                                                                                                                                                    | When                                                          | Done                                                                                         |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| On a first text over iMessage with contact cards on, a model that saved her name and stopped got her the fixed line and then the contact card's line       | Ordinary use                                                  | Fixed. The card is not shared in a run that needed a fixed line, and her next text brings it |
+| A run that saved her name or a note and said nothing told her "Sorry, I could not do that", which was not true                                             | Ordinary use (the lead's finding, from the same reproduction) | Fixed. When the run called tools and every one worked, the line is "Got it, that is done."   |
+| The fixed line's send failed after it was recorded, the event was tried again and the model answered, and housekeeping then sent the line after the answer | Needs a fault at the send                                     | Listed in the README                                                                         |
+| A booking result sent again at the start of a run is not seen by the check for whether anything was said, so a silent run sent the line straight after it  | Needs a failed confirmation text first                        | Listed in the README                                                                         |
+| The fixed line does not count against the run's three texts                                                                                                | Ordinary use                                                  | Listed in the README                                                                         |
+| Four of the five tests added at the merge with the model tiers do not fail when the argument reader is removed                                             | A later change                                                | Answered below                                                                               |
+
+The four tests are in `test/tool-args.test.ts` under "reading arguments and moving between two models", and none of them is about the reader:
+
+- "neither reads nor carries out the calls of an answer that was set aside", "sends the fixed line once when a run moved to the acting model and then said nothing" and "sends no fixed line when the first answer was set aside and the second replied" guard the runner's set-aside. With the test `toolActs(...)` in `runModel` replaced by `false`, all three fail.
+- "declares the tools the same way whichever model is asked" guards `declareForStrictMode` in the OpenAI client. With that call taken out, it fails.
+
+The fifth, "decides whether a tool acts from its declaration alone", is the one that fails without the reader. Both changes were tried on this branch after the review, and the tests failed as described.
+
+Each of the two fixes has a test that was written first and seen to fail. No second model has read the two fixes.
