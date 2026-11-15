@@ -20,7 +20,7 @@ import { checkPicture } from "../src/pictures/check.js";
 import { DEFAULT_TIMEZONE, mustWait, timerSettingsFrom } from "../src/timers/settings.js";
 
 const config = loadConfig({
-  METIS_ENV: "development",
+  TIRWEN_ENV: "development",
   // The demo's customer is made by her first text, with no website in front of it.
   SIGNUP_REQUIRED: "off",
 } as NodeJS.ProcessEnv);

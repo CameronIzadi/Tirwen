@@ -14,12 +14,12 @@ afterAll(async () => {
 });
 
 const devConfig = () =>
-  loadConfig({ METIS_ENV: "development", SIGNUP_REQUIRED: "off" } as NodeJS.ProcessEnv);
+  loadConfig({ TIRWEN_ENV: "development", SIGNUP_REQUIRED: "off" } as NodeJS.ProcessEnv);
 const productionConfig = () =>
   loadConfig({
-    METIS_ENV: "production",
+    TIRWEN_ENV: "production",
     DATABASE_URL: "postgres://unused",
-    METIS_VAULT_KEY: Buffer.alloc(32, 7).toString("base64"),
+    TIRWEN_VAULT_KEY: Buffer.alloc(32, 7).toString("base64"),
     OPENAI_API_KEY: "unused",
     PUBLIC_BASE_URL: "https://metis.test",
   } as NodeJS.ProcessEnv);

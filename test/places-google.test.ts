@@ -472,7 +472,7 @@ describe("wiring", () => {
   it("uses Google and no stand-in when the key is set", async () => {
     const { fn, calls } = fakeFetch(() => json({ places: [place("wired")] }));
     const config = loadConfig({
-      METIS_ENV: "development",
+      TIRWEN_ENV: "development",
       GOOGLE_PLACES_API_KEY: API_KEY,
     } as NodeJS.ProcessEnv);
     const metis = createMetis(config, { database, fetch: fn });
@@ -482,12 +482,12 @@ describe("wiring", () => {
   });
 
   it("keeps the stand-in when no key is set, and when providers are given by hand", () => {
-    const none = createMetis(loadConfig({ METIS_ENV: "development" } as NodeJS.ProcessEnv), {
+    const none = createMetis(loadConfig({ TIRWEN_ENV: "development" } as NodeJS.ProcessEnv), {
       database,
     });
     expect(none.fakePlaces).toBeDefined();
     const config = loadConfig({
-      METIS_ENV: "development",
+      TIRWEN_ENV: "development",
       GOOGLE_PLACES_API_KEY: API_KEY,
     } as NodeJS.ProcessEnv);
     const byHand = createMetis(config, { database, placeProviders: [] });

@@ -204,7 +204,7 @@ Read by research helpers on 15 November 2026. Nothing was tried: no account was 
 - **The result of a request is told by code in the step that settles it,** the way a booking's result is, and not by a new event. A call's result comes back as an event because it comes from outside. A picture's result is made inside, and writing its text in the settling step means a crash cannot lose it.
 - **Product lines carry no numbers and nothing can be bought.** A line holds the product's page address, which she opens herself.
 - **Linq's copy of an incoming picture is deleted** once Metis has kept the picture.
-- **Blobs are sealed with the vault's key.** With no `METIS_VAULT_KEY` set, the key lasts until the server stops, and pictures kept before a restart cannot be opened after it.
+- **Blobs are sealed with the vault's key.** With no `TIRWEN_VAULT_KEY` set, the key lasts until the server stops, and pictures kept before a restart cannot be opened after it.
 - **`delete_my_pictures` deletes all of them at once** and needs no tap.
 - **Three pictures of a request are asked for at the same moment** (`PICTURES_AT_ONCE`), each with three minutes (`PICTURE_MAKE_TIMEOUT_SECONDS`), and the whole request with eight.
 - **The lines of the text that carries her pictures have no numbers,** so that her next "2" cannot be read against them. Each line is a dash and the label.

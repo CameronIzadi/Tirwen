@@ -1224,11 +1224,11 @@ describe("what never leaves, and what her switch changes", () => {
 });
 
 describe("the settings for making pictures", () => {
-  const base = { METIS_ENV: "test", PUBLIC_BASE_URL: "https://metis.test" };
+  const base = { TIRWEN_ENV: "test", PUBLIC_BASE_URL: "https://metis.test" };
   const production = {
-    METIS_ENV: "production",
+    TIRWEN_ENV: "production",
     DATABASE_URL: "postgres://example.invalid/metis",
-    METIS_VAULT_KEY: Buffer.alloc(32, 3).toString("base64"),
+    TIRWEN_VAULT_KEY: Buffer.alloc(32, 3).toString("base64"),
     OPENAI_API_KEY: "sk-test-not-a-real-key",
     // Production takes only an https address for the website.
     PUBLIC_BASE_URL: "https://metis.test",
@@ -1237,7 +1237,7 @@ describe("the settings for making pictures", () => {
 
   it("uses the stand-in outside production and nobody in production, unless told", () => {
     expect(load(base).PICTURE_MAKER).toBe("stand-in");
-    expect(load({ ...base, METIS_ENV: "development" }).PICTURE_MAKER).toBe("stand-in");
+    expect(load({ ...base, TIRWEN_ENV: "development" }).PICTURE_MAKER).toBe("stand-in");
     expect(load(production).PICTURE_MAKER).toBe("off");
     // A key for the language model does not turn paid pictures on.
     expect(load({ ...base, OPENAI_API_KEY: "sk-test-not-a-real-key" }).PICTURE_MAKER).toBe(

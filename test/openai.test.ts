@@ -334,7 +334,7 @@ function bookingAnswers(sent: Sent): Json {
 
 function appOn(fetchFn: typeof fetch, settings: Record<string, string> = {}): Metis {
   const config = loadConfig({
-    METIS_ENV: "test",
+    TIRWEN_ENV: "test",
     PUBLIC_BASE_URL: "https://metis.test",
     SIGNUP_REQUIRED: "off",
     OPENAI_API_KEY: DUMMY_KEY,
@@ -657,7 +657,7 @@ describe("errors from the transport and the parser", () => {
   it("keeps the key out of the stored event through the whole app", async () => {
     const { fn, tried } = headerCheckingFetch();
     const config = loadConfig({
-      METIS_ENV: "test",
+      TIRWEN_ENV: "test",
       PUBLIC_BASE_URL: "https://metis.test",
       SIGNUP_REQUIRED: "off",
     } as NodeJS.ProcessEnv);
@@ -869,7 +869,7 @@ describe("the token counts of a completed response", () => {
       );
     }) as typeof fetch;
     const config = loadConfig({
-      METIS_ENV: "test",
+      TIRWEN_ENV: "test",
       PUBLIC_BASE_URL: "https://metis.test",
       SIGNUP_REQUIRED: "off",
       OPENAI_API_KEY: KEY_PART,

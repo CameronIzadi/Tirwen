@@ -145,7 +145,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
 
   const vault =
     overrides.vault ??
-    (config.METIS_VAULT_KEY ? Vault.fromBase64(config.METIS_VAULT_KEY) : Vault.ephemeral());
+    (config.TIRWEN_VAULT_KEY ? Vault.fromBase64(config.TIRWEN_VAULT_KEY) : Vault.ephemeral());
 
   // loadConfig lets the three Linq settings through only together.
   const linq =
@@ -162,7 +162,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
 
   // No voice provider is connected yet. The stand-ins report success and do nothing, so
   // production must never fall back to one.
-  if (!overrides.adapters && config.METIS_ENV === "production") {
+  if (!overrides.adapters && config.TIRWEN_ENV === "production") {
     throw new SettingsError(
       linq
         ? "production needs a real voice provider, and none is connected yet (texting goes through Linq)"
@@ -204,7 +204,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
   // so the flow can be seen working. Production gets no stand-in: with nothing wired in,
   // looking simply finds no connected business.
   const fakeBooking =
-    overrides.bookingAdapters || config.METIS_ENV === "production" ? undefined : new FakeBooking();
+    overrides.bookingAdapters || config.TIRWEN_ENV === "production" ? undefined : new FakeBooking();
   const bookingAdapters: BookingAdapters =
     overrides.bookingAdapters ?? (fakeBooking ? { [fakeBooking.platform]: fakeBooking } : {});
   const booking = new BookingDesk({
@@ -229,7 +229,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
         })
       : undefined;
   const fakePlaces =
-    overrides.placeProviders || googlePlaces || config.METIS_ENV === "production"
+    overrides.placeProviders || googlePlaces || config.TIRWEN_ENV === "production"
       ? undefined
       : new FakePlaces();
   const places = new PlaceDesk({
@@ -244,7 +244,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
   // products, so the flow can be seen working. Production gets no stand-in: with nothing
   // wired in, a search says that product search is not connected.
   const fakeCatalogue =
-    overrides.productProviders || config.METIS_ENV === "production"
+    overrides.productProviders || config.TIRWEN_ENV === "production"
       ? undefined
       : new FakeCatalogue();
   const products = new ProductDesk({
@@ -271,7 +271,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
         })
       : config.PICTURES_DIR
         ? new DiskBlobs({ dir: config.PICTURES_DIR })
-        : config.METIS_ENV === "production"
+        : config.TIRWEN_ENV === "production"
           ? undefined
           : new MemoryBlobs(() => clock.now()));
   const blobs = rawBlobs ? new SealedBlobs(rawBlobs, vault) : undefined;
@@ -449,7 +449,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
       },
       {
         // Only production talks to Inngest's cloud, and there every request is signed.
-        isDev: config.METIS_ENV !== "production",
+        isDev: config.TIRWEN_ENV !== "production",
         eventKey: config.INNGEST_EVENT_KEY,
         signingKey: config.INNGEST_SIGNING_KEY,
       },
@@ -477,12 +477,12 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     // With a real texting provider there is no way to pose as a customer: a posed first
     // text would make Metis send a real text to a stranger's number.
     dev:
-      config.METIS_ENV !== "production" && fakes
+      config.TIRWEN_ENV !== "production" && fakes
         ? { messaging: linq ? undefined : fakes.messaging, voice: fakes.voice }
         : undefined,
     // Reading every customer's conversations is for the developer's own machine. The
     // server listens on localhost in development and nowhere else is this registered.
-    devViewer: config.METIS_ENV === "development" ? { db } : undefined,
+    devViewer: config.TIRWEN_ENV === "development" ? { db } : undefined,
     linq: linq ? { webhookSecret: linq.webhookSecret, ourNumber: linq.fromNumber } : undefined,
     account: {
       account,

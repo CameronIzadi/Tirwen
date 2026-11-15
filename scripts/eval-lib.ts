@@ -370,7 +370,7 @@ export function readProfiles(json: unknown, wanted: readonly string[] | undefine
 /** The settings of one profile's app. Nothing comes from the environment but the key. */
 export function profileConfig(profile: Profile, apiKey: string | undefined): Config {
   const config = loadConfig({
-    METIS_ENV: "development",
+    TIRWEN_ENV: "development",
     // One customer per scenario, made by her first text, as the test helpers do it. With
     // sign-up required, the app's default, that first text would be turned away.
     SIGNUP_REQUIRED: "off",

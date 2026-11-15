@@ -240,9 +240,9 @@ describe("a number that has not signed up (rules 20 and 21)", () => {
     expect(loadConfig({ SIGNUP_REQUIRED: "off" } as NodeJS.ProcessEnv).SIGNUP_REQUIRED).toBe("off");
     expect(() => loadConfig({ SIGNUP_REQUIRED: "no" } as NodeJS.ProcessEnv)).toThrow(SettingsError);
     const production = {
-      METIS_ENV: "production",
+      TIRWEN_ENV: "production",
       DATABASE_URL: "postgres://unused",
-      METIS_VAULT_KEY: Buffer.alloc(32, 7).toString("base64"),
+      TIRWEN_VAULT_KEY: Buffer.alloc(32, 7).toString("base64"),
       OPENAI_API_KEY: "unused",
       PUBLIC_BASE_URL: "https://metis.test",
     };

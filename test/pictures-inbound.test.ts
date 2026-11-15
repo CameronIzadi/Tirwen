@@ -102,7 +102,7 @@ afterAll(async () => {
 const SECRET = `whsec_${Buffer.alloc(32, 7).toString("base64")}`;
 const OUR_NUMBER = "+15550108888";
 const linqEnv = {
-  METIS_ENV: "development",
+  TIRWEN_ENV: "development",
   PUBLIC_BASE_URL: "https://metis.test",
   LINQ_API_KEY: "linq-test-key-that-must-not-leak",
   LINQ_WEBHOOK_SECRET: SECRET,
@@ -486,9 +486,9 @@ describe("where pictures cannot be kept", () => {
     const model = new ScriptedModel(replyOnce("I could not read that."));
     const metis = createMetis(
       loadConfig({
-        METIS_ENV: "production",
+        TIRWEN_ENV: "production",
         DATABASE_URL: "postgres://not-used.invalid/metis",
-        METIS_VAULT_KEY: Buffer.alloc(32, 3).toString("base64"),
+        TIRWEN_VAULT_KEY: Buffer.alloc(32, 3).toString("base64"),
         OPENAI_API_KEY: "test-key-not-real",
         PUBLIC_BASE_URL: "https://metis.test",
       } as NodeJS.ProcessEnv),

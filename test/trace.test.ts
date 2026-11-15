@@ -537,7 +537,7 @@ describe("what a run was for", () => {
 
 describe("the development pages for reading conversations", () => {
   const devEnv = {
-    METIS_ENV: "development",
+    TIRWEN_ENV: "development",
     PUBLIC_BASE_URL: "https://metis.test",
     SIGNUP_REQUIRED: "off",
   };
@@ -675,9 +675,9 @@ describe("the development pages for reading conversations", () => {
   it("is not registered in production or in the test setting", async () => {
     const production = createMetis(
       loadConfig({
-        METIS_ENV: "production",
+        TIRWEN_ENV: "production",
         DATABASE_URL: "postgres://unused",
-        METIS_VAULT_KEY: Buffer.alloc(32, 7).toString("base64"),
+        TIRWEN_VAULT_KEY: Buffer.alloc(32, 7).toString("base64"),
         OPENAI_API_KEY: "unused",
         PUBLIC_BASE_URL: "https://metis.test",
       } as NodeJS.ProcessEnv),
@@ -808,7 +808,7 @@ describe("an answer that was set aside", () => {
   it("is shown on the development page with the model that gave each answer", async () => {
     const metis = createMetis(
       loadConfig({
-        METIS_ENV: "development",
+        TIRWEN_ENV: "development",
         PUBLIC_BASE_URL: "https://metis.test",
         // Her number has not signed up on the website: this test is about the page.
         SIGNUP_REQUIRED: "off",

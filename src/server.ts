@@ -9,7 +9,7 @@ await runEntryPoint("Starting the server", async () => {
   loadEnvFile();
   const config = loadConfig();
   const metis = createMetis(config);
-  const production = config.METIS_ENV === "production";
+  const production = config.TIRWEN_ENV === "production";
 
   if (!production) {
     // Locally the database may be brand new, so bring it up to date on start.
@@ -18,8 +18,8 @@ await runEntryPoint("Starting the server", async () => {
     if (!config.OPENAI_API_KEY) {
       console.log("No OPENAI_API_KEY set: using the scripted demo model.");
     }
-    if (!config.METIS_VAULT_KEY) {
-      console.log("No METIS_VAULT_KEY set: sealed values will not survive a restart.");
+    if (!config.TIRWEN_VAULT_KEY) {
+      console.log("No TIRWEN_VAULT_KEY set: sealed values will not survive a restart.");
     }
     console.log(
       config.LINQ_API_KEY
@@ -43,7 +43,7 @@ await runEntryPoint("Starting the server", async () => {
   // listens on this machine only.
   const hostname = production ? "0.0.0.0" : "127.0.0.1";
   const server = serve({ fetch: metis.http.fetch, port: config.PORT, hostname }, (info) => {
-    console.log(`Metis is listening on http://${hostname}:${info.port} (${config.METIS_ENV})`);
+    console.log(`Metis is listening on http://${hostname}:${info.port} (${config.TIRWEN_ENV})`);
   });
   // serve() returns before the port is taken. A port already in use is reported later,
   // as an event, after the call above has finished. With no listener Node would print

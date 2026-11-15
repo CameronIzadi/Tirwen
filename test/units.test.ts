@@ -1233,8 +1233,8 @@ describe("ids and config", () => {
   });
 
   it("refuses to start in production without its secrets", () => {
-    expect(() => loadConfig({ METIS_ENV: "production" } as NodeJS.ProcessEnv)).toThrow(
-      /DATABASE_URL, METIS_VAULT_KEY, OPENAI_API_KEY/,
+    expect(() => loadConfig({ TIRWEN_ENV: "production" } as NodeJS.ProcessEnv)).toThrow(
+      /DATABASE_URL, TIRWEN_VAULT_KEY, OPENAI_API_KEY/,
     );
     expect(loadConfig({} as NodeJS.ProcessEnv).MODEL_ACT).toBe("gpt-6.1-sol");
   });

@@ -23,7 +23,7 @@ export interface HttpDeps {
    */
   dev?: { messaging?: FakeMessaging | undefined; voice: FakeVoice } | undefined;
   /**
-   * Present only when METIS_ENV is "development": the pages for reading conversations and
+   * Present only when TIRWEN_ENV is "development": the pages for reading conversations and
    * how each reply was reached. Unlike `dev`, it is there with Linq connected too, because
    * it only reads.
    */

@@ -52,6 +52,17 @@ const RETIRED_MODEL_SETTINGS: Readonly<Record<string, string>> = {
 };
 
 /**
+ * The names two settings had before 2026-11-15, when the product was called Metis. These
+ * two old names are fixed values kept so that they can be refused: a server started with
+ * an old settings file would otherwise ignore both in silence, run as "development" and
+ * seal everything with a fresh vault key that is gone at the next restart.
+ */
+const RETIRED_PRODUCT_SETTINGS: Readonly<Record<string, string>> = {
+  METIS_ENV: "TIRWEN_ENV",
+  METIS_VAULT_KEY: "TIRWEN_VAULT_KEY",
+};
+
+/**
  * A key travels in a header. A stray newline, space or other odd character in one makes
  * the request fail with an error that quotes the whole header, key included. So a key must
  * be visible ASCII with nothing else, and a bad one is refused at start, by name.
@@ -69,7 +80,7 @@ export type PictureMakerSetting = (typeof PICTURE_MAKERS)[number];
 const modelName = () => z.string().regex(/^[!-~]+$/);
 
 const Env = z.object({
-  METIS_ENV: z.enum(["development", "test", "production"]).default("development"),
+  TIRWEN_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().int().positive().default(3000),
   /**
    * Where approval pages and the website are reached from her phone. Only http and https
@@ -108,7 +119,7 @@ const Env = z.object({
   /** Folder for PGlite's files. Leave unset to keep the local database in memory. */
   PGLITE_DATA_DIR: z.string().min(1).optional(),
   /** 32 random bytes, base64. Seals health details, payment details and approval links. */
-  METIS_VAULT_KEY: z.string().min(1).optional(),
+  TIRWEN_VAULT_KEY: z.string().min(1).optional(),
   OPENAI_API_KEY: headerSafeKey().optional(),
   OPENAI_BASE_URL: z.url().default("https://api.openai.com/v1"),
   /**
@@ -380,6 +391,14 @@ export function loadEnvFile(
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  // Before anything else is read: with an old name set, no other message would be the
+  // useful one, and the defaults that would apply are the unsafe ones.
+  for (const [retired, replacement] of Object.entries(RETIRED_PRODUCT_SETTINGS)) {
+    if (env[retired]) {
+      // Names only: both are fixed words from the table above. The value may be a key.
+      throw new SettingsError(`${retired}: this setting was renamed. Use ${replacement}`);
+    }
+  }
   const parsed = Env.safeParse(env);
   if (!parsed.success) {
     // Only the names. The parser's own error can repeat what it was given, and a setting's
@@ -390,12 +409,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const config: Config = {
     ...parsed.data,
     PICTURE_MAKER:
-      parsed.data.PICTURE_MAKER ?? (parsed.data.METIS_ENV === "production" ? "off" : "stand-in"),
+      parsed.data.PICTURE_MAKER ?? (parsed.data.TIRWEN_ENV === "production" ? "off" : "stand-in"),
   };
   if (config.PICTURE_MAKER === "openai" && !config.OPENAI_API_KEY) {
     throw new SettingsError("PICTURE_MAKER=openai needs OPENAI_API_KEY");
   }
-  if (config.PICTURE_MAKER === "stand-in" && config.METIS_ENV === "production") {
+  if (config.PICTURE_MAKER === "stand-in" && config.TIRWEN_ENV === "production") {
     // The stand-in answers every request with the same test picture and charges nothing.
     throw new SettingsError(
       "PICTURE_MAKER=stand-in is not allowed in production. Use openai or off",
@@ -447,8 +466,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       );
     }
   }
-  if (config.METIS_ENV === "production") {
-    const missing = (["DATABASE_URL", "METIS_VAULT_KEY", "OPENAI_API_KEY"] as const).filter(
+  if (config.TIRWEN_ENV === "production") {
+    const missing = (["DATABASE_URL", "TIRWEN_VAULT_KEY", "OPENAI_API_KEY"] as const).filter(
       (name) => !config[name],
     );
     if (missing.length > 0) {

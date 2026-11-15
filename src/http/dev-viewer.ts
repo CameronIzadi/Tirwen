@@ -1,7 +1,7 @@
 // Pages for reading conversations and how each reply was reached, on the developer's own
 // machine. They read across customers, so they use the cross-customer scope: this file is
 // on the short list in test/architecture.test.ts for that reason alone. It is registered
-// only when METIS_ENV is "development" (src/app.ts) and never in production.
+// only when TIRWEN_ENV is "development" (src/app.ts) and never in production.
 //
 // Everything shown is untrusted: her words, a business's words and the model's words. So
 // every value is escaped, the pages carry no script, and the headers forbid any.

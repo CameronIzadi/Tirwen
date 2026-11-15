@@ -176,7 +176,7 @@ describe("the OpenAI client and pictures", () => {
 });
 
 const env = (values: Record<string, string>) =>
-  loadConfig({ METIS_ENV: "test", ...values } as NodeJS.ProcessEnv);
+  loadConfig({ TIRWEN_ENV: "test", ...values } as NodeJS.ProcessEnv);
 
 function settingsError(values: Record<string, string>): string {
   try {

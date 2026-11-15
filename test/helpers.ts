@@ -204,7 +204,7 @@ export function harness(
   const clock = new ManualClock();
   const model = new ScriptedModel(options.script ?? []);
   const config = loadConfig({
-    METIS_ENV: "test",
+    TIRWEN_ENV: "test",
     PUBLIC_BASE_URL: "https://metis.test",
     // Nearly every test makes its customer by texting. The rule that turns away a number
     // that has not signed up is switched on by the tests that are about it.

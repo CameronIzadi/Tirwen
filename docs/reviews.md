@@ -372,7 +372,7 @@ Claude wrote it. A lead session at high effort planned, wrote the briefs and rea
 
 What the real Postgres run found: no difference from PGlite that needed a change in `src/`, and no fault in a migration. Three things about migrating are now in the README's known limits: `db:migrate` from one place at a time, who may grant the role `metis_app`, and why the owner connection sees every row.
 
-What the Inngest run found before any review: the SDK chooses between its dev mode, which checks no signatures, and its cloud mode from the `INNGEST_DEV` environment variable. The mode is now set from `METIS_ENV`. It also found that Inngest does not keep one customer's events in the order they arrived. That is not fixed and is a known limit.
+What the Inngest run found before any review: the SDK chooses between its dev mode, which checks no signatures, and its cloud mode from the `INNGEST_DEV` environment variable. The mode is now set from `TIRWEN_ENV`. It also found that Inngest does not keep one customer's events in the order they arrived. That is not fixed and is a known limit.
 
 2026-11-15: order within a customer is now kept by the runner. Each event gets a number from the database on arrival (`events.arrival`, migration `0005_arrival_order.sql`), and a queue job runs the customer's oldest unfinished event by that number (`Runner.processWaiting`), on the in-process queue and through Inngest. It has run in tests only, not on Inngest's dev server, and no second model has read it. The README's known limits say what it costs.
 

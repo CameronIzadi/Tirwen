@@ -8,9 +8,9 @@ import { createWorkflows, EVENT_RECEIVED, RUN_FAILED } from "../src/workflows/in
 import { freshDatabase } from "./helpers.js";
 
 const production = {
-  METIS_ENV: "production",
+  TIRWEN_ENV: "production",
   DATABASE_URL: "postgres://unused",
-  METIS_VAULT_KEY: Buffer.alloc(32, 7).toString("base64"),
+  TIRWEN_VAULT_KEY: Buffer.alloc(32, 7).toString("base64"),
   OPENAI_API_KEY: "unused",
   PUBLIC_BASE_URL: "https://metis.test",
 };

@@ -606,7 +606,7 @@ describe("the Linq signature check", () => {
 // ---- The route and the whole app ----
 
 const linqEnv = {
-  METIS_ENV: "development",
+  TIRWEN_ENV: "development",
   PUBLIC_BASE_URL: "https://metis.test",
   // These tests make their customer by her first text. The rule that asks for a sign-up
   // is tested on its own, in test/signup-texting.test.ts.
@@ -1397,7 +1397,7 @@ describe("the Linq webhook", () => {
   });
 
   it("does not exist when Linq is not configured", async () => {
-    const metis = createMetis(loadConfig({ METIS_ENV: "development" } as NodeJS.ProcessEnv), {
+    const metis = createMetis(loadConfig({ TIRWEN_ENV: "development" } as NodeJS.ProcessEnv), {
       database,
     });
     expect(metis.fakes?.messaging).toBeInstanceOf(FakeMessaging);
@@ -1709,9 +1709,9 @@ describe("the whole app on Linq", () => {
     const production = loadConfig({
       ...linqEnv,
       SIGNUP_REQUIRED: "on",
-      METIS_ENV: "production",
+      TIRWEN_ENV: "production",
       DATABASE_URL: "postgres://unused",
-      METIS_VAULT_KEY: Buffer.alloc(32, 7).toString("base64"),
+      TIRWEN_VAULT_KEY: Buffer.alloc(32, 7).toString("base64"),
       OPENAI_API_KEY: "unused",
       PUBLIC_BASE_URL: "https://metis.test",
     } as NodeJS.ProcessEnv);

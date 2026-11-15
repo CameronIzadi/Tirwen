@@ -103,7 +103,7 @@ describe("settings", () => {
   it("names a setting that is not valid and never prints its value", () => {
     const cases: [string, string][] = [
       ["PORT", LOOKS_SECRET],
-      ["METIS_ENV", LOOKS_SECRET],
+      ["TIRWEN_ENV", LOOKS_SECRET],
       ["QUEUE", LOOKS_SECRET],
       ["PUBLIC_BASE_URL", LOOKS_SECRET],
       ["APPROVAL_TTL_MINUTES", LOOKS_SECRET],
@@ -274,12 +274,12 @@ describe("what an entry point prints when it fails", () => {
     await runEntryPoint(
       "The migration",
       async () => {
-        loadConfig(env({ METIS_ENV: "production" }));
+        loadConfig(env({ TIRWEN_ENV: "production" }));
       },
       seen.io,
     );
     expect(seen.lines).toEqual([
-      "The migration failed: production needs these settings: DATABASE_URL, METIS_VAULT_KEY, OPENAI_API_KEY",
+      "The migration failed: production needs these settings: DATABASE_URL, TIRWEN_VAULT_KEY, OPENAI_API_KEY",
     ]);
     expect(seen.exits).toEqual([1]);
   });
@@ -401,7 +401,7 @@ describe("what an entry point prints when it fails", () => {
   it("is a SettingsError for every refusal the settings make", () => {
     const refusals = [
       () => loadConfig(env({ PORT: "x" })),
-      () => loadConfig(env({ METIS_ENV: "production" })),
+      () => loadConfig(env({ TIRWEN_ENV: "production" })),
       () => loadConfig(env({ MODEL_ACT_EFFORT: "none" })),
       () => loadConfig(env({ MODEL_MAIN: "gpt-6.1-sol" })),
       () => loadConfig(env({ LINQ_API_KEY: "k" })),
@@ -438,7 +438,7 @@ describe("the migration script, run with a stand-in database", () => {
       // A developer's .env must not reach a test.
       loadEnvFile: () => "missing",
     }));
-    vi.stubEnv("METIS_ENV", "test");
+    vi.stubEnv("TIRWEN_ENV", "test");
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     const logs = vi.spyOn(console, "log").mockImplementation(() => {});
     const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
@@ -517,7 +517,7 @@ describe("the server, started with stand-ins for its parts", () => {
       loadEnvFile: () => "missing",
     }));
     // Inngest's queue, so that the server sets no housekeeping timer of its own.
-    vi.stubEnv("METIS_ENV", "test");
+    vi.stubEnv("TIRWEN_ENV", "test");
     vi.stubEnv("QUEUE", "inngest");
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     vi.spyOn(console, "log").mockImplementation(() => {});
@@ -651,6 +651,30 @@ describe("model effort and output cap", () => {
       // Present and empty is the same as absent, as for every other setting file line.
       expect(() => loadConfig(env({ [name]: "" }))).not.toThrow();
     }
+  });
+
+  it("refuses the environment setting's name from before the product was renamed", () => {
+    // The old name is written here on purpose: it is the thing being refused.
+    const said = whatItSays(() => loadConfig(env({ METIS_ENV: "production" })));
+    expect(said).toContain("METIS_ENV: this setting was renamed. Use TIRWEN_ENV");
+    // Refused first, even when the new name is there too and everything else is in order.
+    expect(
+      whatItSays(() => loadConfig(env({ METIS_ENV: "development", TIRWEN_ENV: "development" }))),
+    ).toContain("METIS_ENV: this setting was renamed. Use TIRWEN_ENV");
+    expect(() => loadConfig(env({ METIS_ENV: "" }))).not.toThrow();
+  });
+
+  it("refuses the vault key's name from before the product was renamed, and never prints the key", () => {
+    // Left alone, the old name would be ignored and the server would seal with a fresh key.
+    const said = whatItSays(() => loadConfig(env({ METIS_VAULT_KEY: LOOKS_SECRET })));
+    expect(said).toContain("METIS_VAULT_KEY: this setting was renamed. Use TIRWEN_VAULT_KEY");
+    expect(said).not.toContain(LOOKS_SECRET);
+    expect(
+      whatItSays(() =>
+        loadConfig(env({ METIS_VAULT_KEY: LOOKS_SECRET, TIRWEN_VAULT_KEY: LOOKS_SECRET })),
+      ),
+    ).toContain("METIS_VAULT_KEY: this setting was renamed. Use TIRWEN_VAULT_KEY");
+    expect(() => loadConfig(env({ METIS_VAULT_KEY: "" }))).not.toThrow();
   });
 
   it("refuses a model name with a control character, a space or anything outside visible ASCII", () => {
@@ -823,9 +847,9 @@ describe("the .env file", () => {
 
 describe("the public address and the website's settings", () => {
   const production = {
-    METIS_ENV: "production",
+    TIRWEN_ENV: "production",
     DATABASE_URL: "postgres://unused",
-    METIS_VAULT_KEY: Buffer.alloc(32, 7).toString("base64"),
+    TIRWEN_VAULT_KEY: Buffer.alloc(32, 7).toString("base64"),
     OPENAI_API_KEY: "unused",
   };
 

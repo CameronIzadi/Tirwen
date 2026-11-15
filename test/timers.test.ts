@@ -532,7 +532,7 @@ describe("through Inngest's wiring", () => {
     const model = new ScriptedModel([]);
     const metis = createMetis(
       loadConfig({
-        METIS_ENV: "test",
+        TIRWEN_ENV: "test",
         PUBLIC_BASE_URL: "https://metis.test",
         QUEUE: "inngest",
         SIGNUP_REQUIRED: "off",
