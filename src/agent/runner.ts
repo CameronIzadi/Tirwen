@@ -11,6 +11,7 @@ import { ClaimLost, customerScope, type Scope, systemRun } from "../db/scope.js"
 import { MAX_ATTEMPTS, STALE_CLAIM_MINUTES } from "../events/router.js";
 import { ApprovalGranted, CallEnded, MessageReceived, TimerFired } from "../events/types.js";
 import { safeErrorText } from "../secrets/redact.js";
+import type { TimerHandlers } from "../timers/handlers.js";
 import { buildContext } from "./context.js";
 import type { ModelClient, ModelMessage, ReasoningEffort } from "./model.js";
 import { allowMessageToCustomer } from "./policy.js";
@@ -34,6 +35,8 @@ export interface RunnerDeps {
   approvals: Approvals;
   /** Asks connected businesses what is open. Tools reach booking platforms only through it. */
   booking: BookingDesk;
+  /** What a timer.fired event does: fixed wording from stored rows, with no model run. */
+  timers: TimerHandlers;
   clock: Clock;
   /** The most model turns one event may take. */
   maxSteps?: number;
@@ -246,23 +249,11 @@ export class Runner {
         });
       }
       case "timer.fired": {
+        // No model here. Code checks the stored rows again and sends fixed wording or
+        // nothing, so the model never decides whether to interrupt her (docs/timers.md).
         const timer = TimerFired.parse(payload);
-        const conversationId = await scope.run((tx) =>
-          ensureCustomerConversation(tx, scope.customerId),
-        );
-        const eventNote = [
-          `[A scheduled check found something: ${timer.kind}. This is not a message from her.]`,
-          JSON.stringify(timer.data),
-        ].join("\n");
-        return this.runModel(scope, {
-          eventId: event.id,
-          trust: event.trust,
-          conversationId,
-          model: this.deps.models.routine,
-          effort: this.deps.efforts?.routine,
-          eventNote,
-          herWords: [],
-        });
+        const outcome = await this.deps.timers.handle(scope, timer);
+        return { status: "done", steps: 0, toolsUsed: [], replied: outcome === "sent" };
       }
       default:
         throw new Error(`no handler for event type ${String(payload.type)}`);

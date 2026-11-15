@@ -1101,6 +1101,7 @@ describe("tools offered by kind of run", () => {
       "remember_observation",
       "reply_to_customer",
       "set_upkeep",
+      "stop_upkeep",
       "update_card",
     ]);
     expect(names("third_party")).toEqual([

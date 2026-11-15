@@ -18,6 +18,9 @@ import { createDatabase, type Database, type Db } from "./db/client.js";
 import { Router } from "./events/router.js";
 import { createHttpApp } from "./http/app.js";
 import { Vault } from "./secrets/vault.js";
+import { TimerHandlers } from "./timers/handlers.js";
+import { timerSettingsFrom } from "./timers/settings.js";
+import { TimerSweep } from "./timers/sweep.js";
 import { createWorkflows } from "./workflows/inngest.js";
 import { type EventQueue, InlineQueue } from "./workflows/queue.js";
 
@@ -58,8 +61,17 @@ export interface Metis {
   /**
    * Recovers what a crash left half done: actions stuck mid-send, actions approved but
    * never sent, and events that never finished. Safe to run at any time, and often.
+   * It runs the timer pass first: the timers that are owed are written and the due ones
+   * are handed to the router.
    */
-  housekeeping(): Promise<{ stuck: number; released: number; requeued: number }>;
+  housekeeping(): Promise<{
+    timers: { planned: number; polled: number; raised: number };
+    stuck: number;
+    released: number;
+    requeued: number;
+  }>;
+  /** The timer pass of housekeeping, by itself. For tests. */
+  timerSweep: TimerSweep;
   migrate(): Promise<void>;
   close(): Promise<void>;
 }
@@ -160,12 +172,26 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     outbox,
     approvals,
     booking,
+    timers: new TimerHandlers({ outbox, clock }),
     clock,
   });
 
   // The router is built after the queue, and housekeeping needs the router, hence the late binding.
   let router: Router | undefined;
+  const timerSweep = new TimerSweep({
+    db,
+    clock,
+    settings: timerSettingsFrom(config),
+    ingest: (event) => {
+      if (!router) {
+        throw new Error("the router is not built yet");
+      }
+      return router.ingest(event);
+    },
+  });
   const housekeeping = async () => ({
+    // First, so that a text a timer wrote down in this pass is seen by the sweeps below.
+    timers: await timerSweep.run(),
     stuck: await outbox.sweepStuck(),
     released: await outbox.sweepApproved(),
     requeued: router ? await router.requeueStale() : 0,
@@ -227,6 +253,7 @@ export function createMetis(config: Config, overrides: Overrides = {}): Metis {
     inlineQueue,
     fakes,
     housekeeping,
+    timerSweep,
     migrate: () => database.migrate(),
     close: () => database.close(),
   };

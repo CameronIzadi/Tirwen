@@ -52,6 +52,7 @@ import { ClaimLost, type Scope } from "../db/scope.js";
 import { MessageReceived } from "../events/types.js";
 import { safeErrorText } from "../secrets/redact.js";
 import { secretPlaceholder } from "../secrets/vault.js";
+import { TIMER_TOOLS } from "../timers/tools.js";
 import type { ToolSpec } from "./model.js";
 import {
   allowMessageToCustomer,
@@ -142,7 +143,7 @@ export type ToolOutput = Record<string, unknown>;
 type BusinessRow = typeof businesses.$inferSelect;
 type OfferRow = typeof offers.$inferSelect;
 
-interface ToolDef<Args> {
+export interface ToolDef<Args> {
   name: string;
   description: string;
   args: z.ZodType<Args>;
@@ -1792,6 +1793,7 @@ const ALL_TOOLS: ToolDef<any>[] = [
   rememberObservation,
   createTask,
   setUpkeep,
+  ...TIMER_TOOLS,
 ];
 
 /** The tools a run of this kind is offered. A run never sees a tool it may not use. */

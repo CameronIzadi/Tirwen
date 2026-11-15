@@ -34,6 +34,7 @@ describe("boundaries in the code", () => {
       "src/booking/directory.ts", // connecting a business: the directory is written by the owner role only
       "src/db/scope.ts", // where it is defined
       "src/events/router.ts", // matching an event to a customer
+      "src/timers/sweep.ts", // finding timers that are due, across customers
     ]);
   });
 
