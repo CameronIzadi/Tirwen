@@ -84,12 +84,16 @@ ${body}
 </html>`;
 }
 
-function send(c: Context, html: string, status: 200 | 404 = 200): Response {
+function guard(c: Context): void {
   // No script, no outside resource and no copy kept by the browser. The inline style is
   // this file's own constant.
   c.header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'");
   c.header("X-Content-Type-Options", "nosniff");
   c.header("Cache-Control", "no-store");
+}
+
+function send(c: Context, html: string, status: 200 | 404 = 200): Response {
+  guard(c);
   return c.html(html, status);
 }
 
@@ -188,6 +192,14 @@ ${steps.length > 0 ? steps.map(renderStep).join("\n") : '<div class="meta">no st
 
 /** Adds the two pages to the app. Call it only in development. */
 export function registerDevViewer(app: Hono, db: Db): void {
+  // Set before a handler runs, so that an answer the app's error handler makes for one
+  // of these pages carries the same headers as the page would have.
+  for (const path of ["/dev/conversations", "/dev/conversations/*"]) {
+    app.use(path, async (c, next) => {
+      guard(c);
+      await next();
+    });
+  }
   app.get("/dev/conversations", async (c) => {
     const rows = await systemRun(db, async (tx) => {
       // A customer who switched the use of her conversations off is not listed. Past the

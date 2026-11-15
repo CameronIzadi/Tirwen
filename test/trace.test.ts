@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { asc, eq } from "drizzle-orm";
+import { Hono } from "hono";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ModelRequest, ModelResponse } from "../src/agent/model.js";
 import { call, ScriptedModel } from "../src/agent/models/scripted.js";
@@ -31,7 +32,7 @@ import {
   sensitiveDetails,
 } from "../src/db/schema.js";
 import { ClaimLost, customerScope, type Scope, systemRun } from "../src/db/scope.js";
-import { maskPhone, runLabel, toolsOfRun } from "../src/http/dev-viewer.js";
+import { maskPhone, registerDevViewer, runLabel, toolsOfRun } from "../src/http/dev-viewer.js";
 import { Vault } from "../src/secrets/vault.js";
 import {
   freshDatabase,
@@ -676,4 +677,28 @@ describe("the folder for the in-process database", () => {
       rmSync(base, { recursive: true, force: true, maxRetries: 5 });
     }
   }, 60_000);
+});
+
+describe("the development pages when the database fails", () => {
+  it("still sends the three headers on the error answer", async () => {
+    const app = new Hono();
+    app.onError((_error, c) => c.json({ error: "internal error" }, 500));
+    const broken = {
+      transaction: () => Promise.reject(new Error("the database is down")),
+    } as unknown as Database["db"];
+    registerDevViewer(app, broken);
+    for (const path of [
+      "/dev/conversations",
+      "/dev/conversations/00000000-0000-4000-8000-000000000000",
+    ]) {
+      const answer = await app.request(path);
+      expect(answer.status).toBe(500);
+      expect(answer.headers.get("content-security-policy")).toBe(
+        "default-src 'none'; style-src 'unsafe-inline'",
+      );
+      expect(answer.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(answer.headers.get("cache-control")).toBe("no-store");
+      expect(await answer.text()).not.toContain("the database is down");
+    }
+  });
 });
