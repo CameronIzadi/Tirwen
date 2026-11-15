@@ -920,7 +920,8 @@ export class Outbox {
         }
         const built = buildCallBrief({
           callId: call.id,
-          business: { name: business.name, phone: payload.toNumber },
+          // A place a search found is called by the name the list showed her.
+          business: { name: payload.placeName ?? business.name, phone: payload.toNumber },
           customerName: name,
           callbackNumber: await customerPhone(tx),
           service: payload.service,

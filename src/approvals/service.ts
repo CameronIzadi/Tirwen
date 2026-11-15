@@ -191,19 +191,20 @@ export class Approvals {
           // A call to a place a search found: her tap is her pick of that place. It is
           // still exactly the place the page named, or nothing is approved. Only now is
           // the place's number written to her list.
-          if (
-            payload.placeId !== undefined &&
-            !(await approvePickAtTap(
+          if (payload.placeId !== undefined) {
+            const pick = await approvePickAtTap(
               tx,
               {
                 placeId: payload.placeId,
                 toNumber: payload.toNumber,
                 businessId: payload.businessId,
+                phoneOnFileWas: payload.phoneOnFileWas,
               },
               now,
-            ))
-          ) {
-            throw new Refused("no_longer_waiting");
+            );
+            if (pick !== "picked") {
+              throw new Refused(pick === "changed" ? "changed" : "no_longer_waiting");
+            }
           }
           // The page named one number. If the business's number has changed since, her tap
           // does not cover the new one, and nothing is approved.

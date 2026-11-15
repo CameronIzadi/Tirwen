@@ -255,6 +255,8 @@ async function placeSubject(
       : await kit.earlierActions(tx, "call.place", asBusiness, now, ctx.eventId);
 
   let businessId: string | undefined = existing?.id;
+  // What her list holds for that business now, before any pick is settled.
+  let phoneOnFile: string | null = existing?.phone ?? null;
   return {
     // Read by `propose` after `decide` has run, which is where the business is made.
     get businessId() {
@@ -286,6 +288,7 @@ async function placeSubject(
       // is approved: now if her own words picked it, or at her tap.
       const business = await businessForPlace(tx, ctx.scope.customerId, place);
       businessId = business.id;
+      phoneOnFile = business.phone;
       if (verdict.decision === "allow") {
         await settlePick(tx, {
           placeId: place.id,
@@ -307,6 +310,8 @@ async function placeSubject(
       shareHealth: false,
       placeId: place.id,
       placeAddress: place.address,
+      placeName: place.name,
+      phoneOnFileWas: phoneOnFile,
       ...(repeat ? { repeatAfterUnknown: true } : {}),
     }),
   };

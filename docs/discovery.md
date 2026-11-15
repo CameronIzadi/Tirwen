@@ -25,14 +25,14 @@ Nothing here changes direct booking (`docs/booking.md`, rule 10) or the call to 
 
 What must hold, each with tests:
 
-- **The model cannot describe a place.** `call_place` takes a place id, the service, the time and optional notes. It takes no name, no address and no phone number. The number called is copied by code from the stored place. The service, the time and the notes are the model's words for what she asked, exactly as in `book_by_phone`.
+- **The model cannot describe a place.** `call_place` takes a place id, the service, the time and optional notes. It takes no name, no address and no phone number. The number called, and the name on the approval page and in the call, are copied by code from the stored place. The service, the time and the notes are the model's words for what she asked, exactly as in `book_by_phone`.
 - **Code writes the list.** The text that shows her the places is built by code from the stored rows, one numbered line each, in fixed wording. Nothing the model wrote is in it: not what it searched for and not where. So what she saw and what is stored cannot differ.
 - **A search result is outside content.** A provider's listing was written by the business or by strangers. Only four fields are taken from it: the provider's id for the place, its name, its address and its phone number. No description, review, website, hours or category text is stored, shown to her or given to the model.
   - The name and the address go through `cleanLabel` (`src/booking/clean.ts`): links, line breaks, control and invisible characters and markup characters are removed, and the length is capped (60 and 120 characters).
   - The phone number is accepted only as a whole field that is one US number: after spaces, dashes, dots and brackets are dropped it must be `+1` and ten digits, or ten digits. Anything else in the field (an extension, words, a second number) and the place has no number. The number must be one in the United States and a line a business answers: Canada, the Caribbean and the US territories share `+1` and are refused, and so is a premium-rate line. Which is which is asked of the library libphonenumber-js, not worked out here. A number that is her own is refused.
   - A place whose name or address is empty after cleaning is dropped.
   - Only `PlaceDesk` (`src/places/desk.ts`) calls a provider, and it cleans everything that comes back.
-- **A place's words can pick nothing.** Her pick is read from her own message, never from a listing. A place called "Yes", "2" or "Option 1" does not make an answer: with such a name on the list, a bare number picks nothing and she taps.
+- **A place's words can pick nothing.** Her pick is read from her own message, never from a listing. A place called "2" or "Option 1" does not make an answer: with such a name on the list, a bare number picks nothing and she taps. A place called "Yes" is not picked by her "yes" unless it was the only place shown. A listing can still be named after something she might say for another reason, such as "Thank You": her "thank you" is then that place's name, and with the model naming the same place it is a pick. The model's choice is the other key.
 - **The place must be live.** It is hers. Its text is recorded as sent. It has not been picked already, and no newer list of places has replaced it. It has not run out: a list stands for 24 hours after it was shown. The message that started this run arrived after the list was sent, and no later message of hers has arrived since.
 - **Her words must pick it, and code and the model must agree.** Code reads the one message that started the run with `readHerPick`, the same small reader that reads her pick of an open time, and it must single out the same place the model named. For a place the reader accepts:
   - the option's number as the whole message ("2", "#2", "option 2");
@@ -41,7 +41,7 @@ What must hold, each with tests:
 
   The reader never reads a time, a date, an address or a phone number out of her words.
 - **When code cannot single the place out, she taps.** The call waits for an approval link, and the page names the place, its address, the number to be called, the service and the time asked for. Her tap covers that number and no other. She also taps when:
-  - a newer list of any kind (places or open times) was written after this one, so her words may be about the other list;
+  - a newer list of any kind (places or open times) was written after this one and may have reached her, so her words may be about the other list. A newer list whose text clearly failed never reached her and does not count;
   - the provider reported the list's text as not delivered;
   - an earlier call to the same number could not be confirmed (rule 4).
 - **One pick, one call.** A place is picked once. When its call is approved, by her words or by her tap, the place is retired and cannot be picked again. The other places on the list stay live, so "try the second one" still works, as a new message.
@@ -61,7 +61,7 @@ A call needs a business in her own list (`businesses`) to hang on. Code makes th
 
 What a pick does leave behind is the number, on the business's row in her list. If she later names that business in her own message, `book_by_phone` may call it at that number without a new search. So rule 2's number can now come from two places: her own message, or a place she picked from a list code showed her.
 
-If her list already holds a business of that name with a different number, the picked number replaces it once the pick is approved, and any approval to share health details with the old number is withdrawn, as when she gives a new number herself.
+If her list already holds a business of that name with a different number, the picked number replaces it once the pick is approved, and any approval to share health details with the old number is withdrawn, as when she gives a new number herself. If she gives that business another number after a call was recorded and before she taps, her newer word stands: the tap releases nothing.
 
 ## Where she is
 

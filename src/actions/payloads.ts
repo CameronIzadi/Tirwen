@@ -67,6 +67,18 @@ export const CallPayload = z.object({
   placeId: z.uuid().optional(),
   /** That place's address, as the list showed it. Shown on the approval page. */
   placeAddress: z.string().min(1).optional(),
+  /**
+   * That place's name, as the list showed it. The approval page and the call use this name
+   * and not the name of the business in her list that the call hangs on: the two can
+   * differ when her list already holds that number under another name.
+   */
+  placeName: z.string().min(1).optional(),
+  /**
+   * The number her list held for that business when the call was recorded, or null when it
+   * held none. If she has given the business another number by the time she taps, her tap
+   * does not put the place's number back over it.
+   */
+  phoneOnFileWas: z.string().nullable().optional(),
 });
 export type CallPayload = z.infer<typeof CallPayload>;
 

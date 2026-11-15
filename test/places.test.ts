@@ -1496,6 +1496,61 @@ describe("call_place", () => {
     expect(await callActions(scope)).toEqual([]);
   });
 
+  it("names the place as the list showed it, on the page and in the call, when her list holds that number under another name", async () => {
+    const { h, phone, scope } = await start(shared, { [FIND]: search(), [VAGUE]: callOption(1) });
+    // Her list already holds Halo's number, under a name of her own.
+    await scope.run((tx) =>
+      tx.insert(businesses).values({
+        customerId: scope.customerId,
+        name: "Glow",
+        kind: "salon",
+        phone: HALO,
+        namedByCustomerAt: h.clock.now(),
+      }),
+    );
+    await h.text(phone, FIND);
+    await h.text(phone, VAGUE);
+
+    const token = h.lastApprovalToken();
+    const view = await h.metis.approvals.view(token);
+    expect(view?.summary.title).toBe("Call Halo Nails?");
+    expect(view?.summary.lines[0]).toBe(
+      `Metis will phone Halo Nails at ${HALO} to book gel manicure.`,
+    );
+    expect(h.messaging.bodies(phone).at(-1)).not.toContain("Glow");
+
+    expect((await tap(h, token)).status).toBe(200);
+    expect(h.voice.calls.map((placed) => placed.brief.businessName)).toEqual(["Halo Nails"]);
+    expect(h.voice.calls[0]?.brief.goal).toContain("Halo Nails");
+    // The call hangs on the business that already held the number. No second row is made.
+    expect((await herBusinesses(scope)).map((row) => [row.name, row.phone])).toEqual([
+      ["Glow", HALO],
+    ]);
+  });
+
+  it("does not put the place's number back when she gave the business another number before she tapped", async () => {
+    const { h, phone, scope } = await start(shared, { [FIND]: search(), [VAGUE]: callOption(1) });
+    await h.text(phone, FIND);
+    await h.text(phone, VAGUE);
+    const token = h.lastApprovalToken();
+    const [business] = await herBusinesses(scope);
+    expect(business).toMatchObject({ name: "Halo Nails", phone: null });
+
+    // She tells Metis the salon's number herself, as add_business would save it.
+    await scope.run((tx) =>
+      tx
+        .update(businesses)
+        .set({ phone: "+12015550199" })
+        .where(eq(businesses.id, business?.id ?? "")),
+    );
+
+    expect((await tap(h, token)).status).not.toBe(200);
+    expect(h.voice.attempts).toBe(0);
+    expect((await herBusinesses(scope)).map((row) => row.phone)).toEqual(["+12015550199"]);
+    // The place was not used up by a tap that released nothing.
+    expect((await storedPlaces(scope)).every((row) => row.retiredAt === null)).toBe(true);
+  });
+
   it("does not let an approval link outlive the place it was for", async () => {
     const { h, phone, scope } = await start(shared, {
       [FIND]: search(),

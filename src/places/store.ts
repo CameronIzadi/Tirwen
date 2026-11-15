@@ -159,14 +159,22 @@ export async function settlePick(
 /**
  * The tap on a call to a place she was shown. The page named one place and one number.
  * Her tap picks that place if it is still exactly that: hers, shown to her, not picked or
- * replaced since, not run out, and holding the number the call was recorded with. Returns
- * false, and changes nothing, otherwise.
+ * replaced since, not run out, and holding the number the call was recorded with. Changes
+ * nothing unless it says "picked".
+ *
+ * "changed" is the case where she has given that business another number since the call
+ * was recorded. Her newer word stands: the tap does not put the place's number back.
  */
 export async function approvePickAtTap(
   tx: Tx,
-  payload: { placeId: string; toNumber: string; businessId: string },
+  payload: {
+    placeId: string;
+    toNumber: string;
+    businessId: string;
+    phoneOnFileWas?: string | null | undefined;
+  },
   now: Date,
-): Promise<boolean> {
+): Promise<"picked" | "gone" | "changed"> {
   const [place] = await tx.select().from(places).where(eq(places.id, payload.placeId)).limit(1);
   if (
     !place ||
@@ -175,7 +183,18 @@ export async function approvePickAtTap(
     place.shownSeq === null ||
     !(place.expiresAt.getTime() > now.getTime())
   ) {
-    return false;
+    return "gone";
+  }
+  const [business] = await tx
+    .select({ phone: businesses.phone })
+    .from(businesses)
+    .where(eq(businesses.id, payload.businessId))
+    .limit(1);
+  if (
+    !business ||
+    (business.phone !== payload.toNumber && business.phone !== (payload.phoneOnFileWas ?? null))
+  ) {
+    return "changed";
   }
   await settlePick(tx, {
     placeId: place.id,
@@ -183,7 +202,7 @@ export async function approvePickAtTap(
     businessId: payload.businessId,
     now,
   });
-  return true;
+  return "picked";
 }
 
 /**

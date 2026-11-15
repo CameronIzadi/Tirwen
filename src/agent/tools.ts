@@ -460,9 +460,12 @@ function summaryFor(action: ActionRow, business: BusinessRow | undefined): Appro
     const payload = BookingPayload.parse(action.payload);
     return bookingSummary(payload, payload.repeatAfterUnknown === true);
   }
-  const name = business?.name ?? "this business";
+  const listed = business?.name ?? "this business";
   if (action.kind === "call.place") {
     const payload = CallPayload.parse(action.payload);
+    // A place a search found is named as the list named it. Her list may hold that
+    // number under another name, and the page must name what she was shown.
+    const name = payload.placeName ?? listed;
     const firstHealthShare = payload.shareHealth && !business?.healthSharingApprovedAt;
     // The number is on the page because her tap covers this number and no other. The
     // time and notes are there too, since they are what the call will ask for.
@@ -493,6 +496,7 @@ function summaryFor(action: ActionRow, business: BusinessRow | undefined): Appro
         : `Call ${name}?`;
     return { title, lines };
   }
+  const name = listed;
   const payload = PaymentPayload.parse(action.payload);
   const lines = [payload.what];
   if (payload.repeatAfterUnknown) {
