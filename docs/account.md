@@ -16,18 +16,18 @@ Everything else here is the lead's design and is listed again at the end as choi
 
 The same server that takes the webhooks serves them. There is no separate site and no script on any page.
 
-| Path | What it is |
-| --- | --- |
-| `GET /` | The start page: one line on what Metis is, a button to sign up, and a link to sign in. |
-| `GET /signup` | A form with one field, the name she wants Metis to call her. |
-| `POST /signup` | Takes the name and answers with the page that starts the conversation: a button that opens her messages app with a text to Metis ready to send, and the number and the text written out beside it for a phone that will not open the button. |
-| `GET /signin` | A form with one field, her phone number. |
-| `POST /signin` | Takes the number. Always answers with the same page. |
-| `GET /s/:token` | The page a texted link opens. It shows one button, "Sign in". Opening it changes nothing. |
-| `POST /s/:token` | The tap. It uses the link up and starts a session. |
-| `GET /account` | Her settings. Needs a session. |
-| `POST /account/improve` | Turns the use of her conversations to improve Metis off or on. Needs a session. |
-| `POST /signout` | Ends the session. |
+| Path                    | What it is                                                                                                                                                                                                                                   |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /`                 | The start page: one line on what Metis is, a button to sign up, and a link to sign in.                                                                                                                                                       |
+| `GET /signup`           | A form with one field, the name she wants Metis to call her.                                                                                                                                                                                 |
+| `POST /signup`          | Takes the name and answers with the page that starts the conversation: a button that opens her messages app with a text to Metis ready to send, and the number and the text written out beside it for a phone that will not open the button. |
+| `GET /signin`           | A form with one field, her phone number.                                                                                                                                                                                                     |
+| `POST /signin`          | Takes the number. Always answers with the same page.                                                                                                                                                                                         |
+| `GET /s/:token`         | The page a texted link opens. It shows one button, "Sign in". Opening it changes nothing.                                                                                                                                                    |
+| `POST /s/:token`        | The tap. It uses the link up and starts a session.                                                                                                                                                                                           |
+| `GET /account`          | Her settings. Needs a session.                                                                                                                                                                                                               |
+| `POST /account/improve` | Turns the use of her conversations to improve Metis off or on. Needs a session.                                                                                                                                                              |
+| `POST /signout`         | Ends the session.                                                                                                                                                                                                                            |
 
 ## Rules
 

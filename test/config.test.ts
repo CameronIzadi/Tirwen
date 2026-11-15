@@ -724,3 +724,47 @@ describe("the .env file", () => {
     expect(text("src/config.ts").split("loadEnvFile").length - 1).toBe(1);
   });
 });
+
+describe("the public address and the website's settings", () => {
+  const production = {
+    METIS_ENV: "production",
+    DATABASE_URL: "postgres://unused",
+    METIS_VAULT_KEY: Buffer.alloc(32, 7).toString("base64"),
+    OPENAI_API_KEY: "unused",
+  };
+
+  it("refuses production on a plain http address, in fixed words", () => {
+    for (const address of [undefined, "http://metis.example", "http://localhost:3000"]) {
+      const settings = address ? { ...production, PUBLIC_BASE_URL: address } : production;
+      expect(() => loadConfig(env(settings))).toThrow(
+        new SettingsError("production needs PUBLIC_BASE_URL to be an https address"),
+      );
+    }
+    expect(
+      loadConfig(env({ ...production, PUBLIC_BASE_URL: "https://metis.example" })).PUBLIC_BASE_URL,
+    ).toBe("https://metis.example");
+  });
+
+  it("takes only an http or https address, and names the setting without its value", () => {
+    for (const address of ["ftp://metis.example", "javascript:alert(1)", "metis.example"]) {
+      let said = "";
+      try {
+        loadConfig(env({ PUBLIC_BASE_URL: address }));
+      } catch (error) {
+        expect(error).toBeInstanceOf(SettingsError);
+        said = String((error as Error).message);
+      }
+      expect(said, address).toBe("these settings are not valid: PUBLIC_BASE_URL");
+    }
+  });
+
+  it("takes a header name for the visitor's address, and refuses anything else", () => {
+    expect(loadConfig(env({})).CLIENT_ADDRESS_HEADER).toBeUndefined();
+    expect(
+      loadConfig(env({ CLIENT_ADDRESS_HEADER: "x-forwarded-for" })).CLIENT_ADDRESS_HEADER,
+    ).toBe("x-forwarded-for");
+    expect(() => loadConfig(env({ CLIENT_ADDRESS_HEADER: "X Forwarded: for" }))).toThrow(
+      new SettingsError("these settings are not valid: CLIENT_ADDRESS_HEADER"),
+    );
+  });
+});

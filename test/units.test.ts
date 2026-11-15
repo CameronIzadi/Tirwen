@@ -128,6 +128,14 @@ describe("removing what must not be stored", () => {
     );
   });
 
+  it("removes sign-in links, and leaves a short path that only looks like one", () => {
+    expect(redactInbound(`see https://metis.test/s/${"x".repeat(43)} now`)).toBe(
+      "see https://metis.test/s/[link removed] now",
+    );
+    const text = `look at example.com/s/shoes and example.com/b/${"x".repeat(43)}`;
+    expect(redactInbound(text)).toBe(text);
+  });
+
   it("scrubs known secret values, and ignores ones too short to be safe to match", () => {
     expect(scrubValues("born 1999-04-02, id AB", ["1999-04-02", "AB"])).toBe(
       "born [removed], id AB",

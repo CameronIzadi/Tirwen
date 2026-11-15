@@ -1666,6 +1666,7 @@ describe("the whole app on Linq", () => {
       DATABASE_URL: "postgres://unused",
       METIS_VAULT_KEY: Buffer.alloc(32, 7).toString("base64"),
       OPENAI_API_KEY: "unused",
+      PUBLIC_BASE_URL: "https://metis.test",
     } as NodeJS.ProcessEnv);
     expect(() => createMetis(production, { database })).toThrow(/needs a real voice provider/);
   });
