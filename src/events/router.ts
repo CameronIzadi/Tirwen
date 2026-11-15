@@ -55,7 +55,9 @@ const ANSWER_TIMEOUT_MS = 60_000;
 /** How many things shaped like a sign-up code may be tried as one in a first text. */
 const MOST_CODES_TRIED = 3;
 /** What stands in a stored text where a sign-up code was written. */
-export const SIGNUP_CODE_REMOVED = "[sign-up code removed]";
+// Nine characters, the length of a code, so that putting it in never makes a text longer:
+// a text at the length limit with a code in it would otherwise be refused by the run.
+export const SIGNUP_CODE_REMOVED = "[removed]";
 /**
  * How many different code-shaped words in one text are looked up to see whether each is
  * a code. Past this many, the rest are removed unasked: a text like that is no ordinary

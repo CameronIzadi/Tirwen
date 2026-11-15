@@ -801,3 +801,9 @@ describe("Linq and the contact card", () => {
     }
   });
 });
+
+describe("the marker that takes a sign-up code's place", () => {
+  it("is no longer than a code, so a text never grows when one is removed", () => {
+    expect(SIGNUP_CODE_REMOVED.length).toBeLessThanOrEqual("ABCD-EFGH".length);
+  });
+});
