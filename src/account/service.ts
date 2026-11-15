@@ -54,6 +54,13 @@ export const SIGNUPS_IN_ALL = 2000;
 /** The words of the text that carries the link. Fixed, with the link put in at send time. */
 export const SIGNIN_TEXT = `Your Metis sign-in link: ${secretPlaceholder("signin_link")} It works once and expires in ${LINK_LIFE_MINUTES} minutes. If you did not ask for it, ignore this text.`;
 
+/**
+ * Where a texted sign-in link points. A path of its own that no shop's address has, so
+ * that the filter which removes a pasted sign-in link from her texts (src/secrets/redact.ts,
+ * which spells this path out) can never take a shop's link for one.
+ */
+export const SIGNIN_LINK_PATH = "/sign-in-link";
+
 /** A token or a session's secret as newToken makes it: 32 random bytes, base64url. */
 const SECRET_SHAPE = /^[A-Za-z0-9_-]{43}$/;
 
@@ -236,7 +243,9 @@ export class Account {
           conversationId,
           body: SIGNIN_TEXT,
           sealed: {
-            signin_link: this.deps.vault.seal(`${this.deps.baseUrl.replace(/\/$/, "")}/s/${token}`),
+            signin_link: this.deps.vault.seal(
+              `${this.deps.baseUrl.replace(/\/$/, "")}${SIGNIN_LINK_PATH}/${token}`,
+            ),
           },
           sendBy: new Date(now.getTime() + LINK_SEND_WITHIN_MS).toISOString(),
         },

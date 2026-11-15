@@ -1,5 +1,5 @@
 import { and, eq, inArray, lt, or, sql } from "drizzle-orm";
-import { claimSignUp, SIGNUP_CODE_SHAPE } from "../account/signups.js";
+import { claimSignUp, isSignUpCode, SIGNUP_CODE_SHAPE } from "../account/signups.js";
 import { DefiniteFailure, type MessagingAdapter } from "../channels/types.js";
 import type { Clock } from "../core/clock.js";
 import { idempotencyKey } from "../core/ids.js";
@@ -52,10 +52,27 @@ export const TURNED_AWAY_ANSWER_EVERY_MS = 24 * 60 * 60_000;
 export const TURNED_AWAY_KEPT_MS = 30 * 24 * 60 * 60_000;
 /** How long the provider may take over that answer before its outcome is called unknown. */
 const ANSWER_TIMEOUT_MS = 60_000;
-/** How many things shaped like a sign-up code are looked up in one text. */
+/** How many things shaped like a sign-up code may be tried as one in a first text. */
 const MOST_CODES_TRIED = 3;
-// A code standing alone: the one shape a code has, with no letter or digit against it.
-const CODE_IN_TEXT = new RegExp(`(?<![A-Z0-9])${SIGNUP_CODE_SHAPE.source}(?![A-Z0-9])`, "g");
+/** What stands in a stored text where a sign-up code was written. */
+export const SIGNUP_CODE_REMOVED = "[sign-up code removed]";
+/**
+ * How many different code-shaped words in one text are looked up to see whether each is
+ * a code. Past this many, the rest are removed unasked: a text like that is no ordinary
+ * text, and no code may be stored for want of a lookup.
+ */
+const MOST_CODES_CHECKED = 20;
+// A code standing alone, in the text as she wrote it. The shape is the one a code has
+// and nothing looser, with each of its letters allowed in lower case too: the text is
+// never upper-cased whole, because that turns other characters (the long s, U+017F)
+// into a code's letters. No letter or digit of any script may stand against it.
+const CODE_IN_TEXT = new RegExp(
+  `(?<![\\p{L}\\p{N}])${SIGNUP_CODE_SHAPE.source.replace(
+    /\[([^\]]+)\]/g,
+    (_class, inside: string) => `[${inside}${inside.toLowerCase()}]`,
+  )}(?![\\p{L}\\p{N}])`,
+  "gu",
+);
 
 export interface RouterDeps {
   db: Db;
@@ -128,7 +145,12 @@ export class Router {
         }
       }
       // Cleaned before anything is written, so the stored event never holds these.
-      const event = await this.cleaned(tx, input);
+      const event = await this.cleaned(
+        tx,
+        input.type === "message.received"
+          ? { ...input, body: await this.withoutSignUpCodes(tx, input.body) }
+          : input,
+      );
       const [stored] = await tx
         .insert(events)
         .values({
@@ -218,14 +240,15 @@ export class Router {
   /**
    * Looks in a first text for a live sign-up code and uses it up. Only the one shape a
    * code has is looked for, standing alone, in either case of letter, and only the first
-   * few such things in a text are looked up. A wrong, stale or used code finds nothing.
+   * few such things in a text are tried. A wrong, stale or used code finds nothing.
    */
   private async claimCodeIn(
     tx: Tx,
     body: string,
     now: Date,
   ): Promise<{ name: string } | undefined> {
-    const candidates = body.toUpperCase().match(CODE_IN_TEXT) ?? [];
+    // Only what matched is upper-cased, and it holds ASCII letters and digits only.
+    const candidates = body.match(CODE_IN_TEXT) ?? [];
     for (const candidate of candidates.slice(0, MOST_CODES_TRIED)) {
       const claimed = await claimSignUp(tx, candidate, now);
       if (claimed) {
@@ -233,6 +256,34 @@ export class Router {
       }
     }
     return undefined;
+  }
+
+  /**
+   * Her text with a fixed marker in the place of every sign-up code, so that a code is
+   * never stored and never reaches the model: only its hash is kept, with the sign-up.
+   * This runs after any code in the text has been used, for a new customer and for one
+   * who already exists. A word is a code when a sign-up is on record for it, used or not.
+   * Words that only have a code's shape ("make-sure") are left as she wrote them.
+   */
+  private async withoutSignUpCodes(tx: Tx, body: string): Promise<string> {
+    const written = [
+      ...new Set((body.match(CODE_IN_TEXT) ?? []).map((code) => code.toUpperCase())),
+    ];
+    if (written.length === 0) {
+      return body;
+    }
+    const codes = new Set<string>();
+    for (const candidate of written.slice(0, MOST_CODES_CHECKED)) {
+      if (await isSignUpCode(tx, candidate)) {
+        codes.add(candidate);
+      }
+    }
+    const unchecked = new Set(written.slice(MOST_CODES_CHECKED));
+    return body.replace(CODE_IN_TEXT, (word) =>
+      codes.has(word.toUpperCase()) || unchecked.has(word.toUpperCase())
+        ? SIGNUP_CODE_REMOVED
+        : word,
+    );
   }
 
   /**

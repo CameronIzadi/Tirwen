@@ -96,6 +96,24 @@ export async function claimSignUp(
   return claimed ? { name: claimed.name } : undefined;
 }
 
+/**
+ * Whether these characters are a sign-up code that is on record: live, used, or stale and
+ * not yet swept. Changes nothing. The router asks this to know which code-shaped words in
+ * a text are codes, so that it stores none of them. Owner role only.
+ */
+export async function isSignUpCode(tx: Tx, codeAsWritten: string): Promise<boolean> {
+  const code = codeAsWritten.trim().toUpperCase();
+  if (!WHOLE_CODE.test(code)) {
+    return false;
+  }
+  const [found] = await tx
+    .select({ id: signups.id })
+    .from(signups)
+    .where(eq(signups.codeHash, hashOf(code)))
+    .limit(1);
+  return found !== undefined;
+}
+
 /** Removes sign-ups whose day is over. Owner role only. */
 export async function sweepSignUps(tx: Tx, now: Date): Promise<void> {
   await tx.delete(signups).where(lt(signups.expiresAt, now));

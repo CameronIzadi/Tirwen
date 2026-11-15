@@ -4,7 +4,7 @@
 
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { claimSignUp, SIGNUP_LIFE_MS } from "../src/account/signups.js";
+import { claimSignUp, SIGNUP_CODE_SHAPE, SIGNUP_LIFE_MS } from "../src/account/signups.js";
 import { CONTACT_CARD_LINE } from "../src/actions/outbox.js";
 import { call } from "../src/agent/models/scripted.js";
 import { allowContactCard } from "../src/agent/policy.js";
@@ -19,12 +19,14 @@ import {
   customerIdentities,
   events,
   messages,
+  runSteps,
   turnedAway,
 } from "../src/db/schema.js";
 import { systemRun } from "../src/db/scope.js";
-import { TURNED_AWAY_TEXT } from "../src/events/router.js";
+import { SIGNUP_CODE_REMOVED, TURNED_AWAY_TEXT } from "../src/events/router.js";
 import { MessageReceived } from "../src/events/types.js";
 import {
+  everythingTheModelSaw,
   freshDatabase,
   type Harness,
   harness,
@@ -330,6 +332,113 @@ describe("a sign-up code in her first text (rule 15)", () => {
     }
     // One run only, for the one text that carried a live code: a reply and its end.
     expect(h.model.requests).toHaveLength(2);
+  });
+
+  /** Everything stored that could hold her words, as one string. */
+  async function everythingStored(h: Harness): Promise<string> {
+    return systemRun(h.metis.db, async (tx) =>
+      JSON.stringify([
+        await tx.select().from(events),
+        await tx.select().from(messages),
+        await tx.select().from(runSteps),
+        await tx.select().from(actions),
+      ]),
+    );
+  }
+
+  it("stores her code nowhere: a fixed marker stands where it was written", async () => {
+    const h = strict("Welcome!");
+    const code = await signUp(h, "Maya");
+    const phone = newPhone();
+    await h.text(phone, `Hi Metis! My sign-up code is ${code}`);
+    expect(await cardOf(h, phone)).toEqual({ name: "Maya" });
+
+    const scope = await h.scopeFor(phone);
+    const stored = await scope.run((tx) => tx.select({ body: messages.body }).from(messages));
+    expect(stored[0]?.body).toBe(`Hi Metis! My sign-up code is ${SIGNUP_CODE_REMOVED}`);
+    // The trace is on for her, so the run's steps were written.
+    expect(await systemRun(h.metis.db, (tx) => tx.$count(runSteps))).toBeGreaterThan(0);
+    for (const written of [code, code.toLowerCase()]) {
+      expect(await everythingStored(h)).not.toContain(written);
+      expect(everythingTheModelSaw(h.model)).not.toContain(written);
+    }
+    expect(everythingTheModelSaw(h.model)).toContain(SIGNUP_CODE_REMOVED);
+  });
+
+  it("removes a code from a customer's later text as well, claimed or not, in either case", async () => {
+    const h = strict();
+    const phone = newPhone();
+    const own = await signUp(h, "Maya");
+    await h.text(phone, own);
+    // Her own code again, now used, and someone else's that is still live.
+    const live = await signUp(h, "Somebody Else");
+    await h.text(phone, `is ${own.toLowerCase()} mine? and whose is ${live}? (${live})`);
+    const stored = await everythingStored(h);
+    for (const code of [own, own.toLowerCase(), live]) {
+      expect(stored).not.toContain(code);
+      expect(everythingTheModelSaw(h.model)).not.toContain(code);
+    }
+    expect(stored).toContain(
+      `is ${SIGNUP_CODE_REMOVED} mine? and whose is ${SIGNUP_CODE_REMOVED}? (${SIGNUP_CODE_REMOVED})`,
+    );
+    // Reading it did not use the other code up.
+    expect(await systemRun(h.metis.db, (tx) => claimSignUp(tx, live, h.clock.now()))).toEqual({
+      name: "Somebody Else",
+    });
+  });
+
+  it("leaves ordinary words that only have a code's shape as she wrote them", async () => {
+    const h = strict();
+    const phone = newPhone();
+    await h.text(phone, await signUp(h, "Maya"));
+    const said = "make-sure it is next-week, same-time, at the west-side salon";
+    await h.text(phone, said);
+    const scope = await h.scopeFor(phone);
+    const stored = await scope.run((tx) => tx.select({ body: messages.body }).from(messages));
+    expect(stored.map((row) => row.body)).toContain(said);
+  });
+
+  it("reads the text as written: a letter that only becomes a code's letter in upper case is not one", async () => {
+    const h = strict();
+    // A code with an S in it. U+017F, the long s, turns into S when a text is upper-cased.
+    let code = "";
+    for (let i = 0; i < 400 && !code.includes("S"); i += 1) {
+      code = await signUp(h, "Maya");
+    }
+    expect(code).toContain("S");
+    const disguised = code.replace("S", "\u017f");
+    const phone = newPhone();
+    expect((await h.text(phone, disguised)).status).toBe("turned_away");
+    expect((await h.text(newPhone(), code.toLowerCase())).status).toBe("accepted");
+  });
+
+  it("takes a letter or digit of any script as part of a word, so it cannot use up the tries", async () => {
+    const h = strict();
+    const code = await signUp(h, "Maya");
+    const e = "\u00e9";
+    const text = `${e}AAAA-AAAA${e} ${e}BBBB-BBBB${e} \u0661CCCC-CCCC\u0434 ${code}`;
+    expect((await h.text(newPhone(), text)).status).toBe("accepted");
+    // And a code with such a letter against it is not a code.
+    const other = await signUp(h, "Maya");
+    for (const written of [`${e}${other}`, `${other}${e}`, `\u0661${other}`, `${other}\u0434`]) {
+      expect((await h.text(newPhone(), written)).status, written).toBe("turned_away");
+    }
+  });
+
+  it("looks only for the code's own alphabet: strings of a wider shape are not tries", async () => {
+    // Each fits "four letters or digits, a dash, four more" and uses a letter or digit a
+    // code never has (I, L, O, 0, 1). If SIGNUP_CODE_SHAPE were widened to take them,
+    // they would use up the three tries and the live code after them would be missed.
+    const wider = ["IIII-AAAA", "LOLO-2345", "0101-ABCD"];
+    for (const written of wider) {
+      expect(new RegExp(`^${SIGNUP_CODE_SHAPE.source}$`).test(written), written).toBe(false);
+      expect(/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(written), written).toBe(true);
+    }
+    const h = strict();
+    const code = await signUp(h, "Maya");
+    const phone = newPhone();
+    expect((await h.text(phone, `${wider.join(" ")} ${code}`)).status).toBe("accepted");
+    expect(await cardOf(h, phone)).toEqual({ name: "Maya" });
   });
 
   it("looks up only the first few things shaped like a code in one text", async () => {

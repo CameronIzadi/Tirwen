@@ -87,7 +87,7 @@ async function askForLink(h: Harness, typed: string): Promise<Response> {
 function linkTokens(h: Harness, phone: string): string[] {
   return h.messaging
     .bodies(phone)
-    .flatMap((body) => [...body.matchAll(/https:\/\/metis\.test\/s\/([A-Za-z0-9_-]+)/g)])
+    .flatMap((body) => [...body.matchAll(/https:\/\/metis\.test\/sign-in-link\/([A-Za-z0-9_-]+)/g)])
     .map((match) => String(match[1]));
 }
 
@@ -95,7 +95,7 @@ function linkTokens(h: Harness, phone: string): string[] {
 async function signIn(h: Harness, phone: string): Promise<string> {
   await askForLink(h, phone);
   const token = linkTokens(h, phone).at(-1);
-  const tapped = await h.metis.http.request(`/s/${token}`, { method: "POST" });
+  const tapped = await h.metis.http.request(`/sign-in-link/${token}`, { method: "POST" });
   expect(tapped.status).toBe(303);
   const set = tapped.headers.get("set-cookie") ?? "";
   const value = new RegExp(`${COOKIE}=([^;]+)`).exec(set)?.[1];
@@ -217,7 +217,7 @@ describe("the typed phone number", () => {
 describe("the pages' headers (rules 11 and 12)", () => {
   it("sends the fixed headers on every page, and no-store on all but the start page", async () => {
     const h = harness(database);
-    for (const path of ["/", "/signup", "/signin", `/s/${"x".repeat(43)}`, "/account"]) {
+    for (const path of ["/", "/signup", "/signin", `/sign-in-link/${"x".repeat(43)}`, "/account"]) {
       const response = await h.metis.http.request(path);
       expect(response.headers.get("content-security-policy"), path).toBe(PAGE_CSP);
       expect(response.headers.get("x-content-type-options"), path).toBe("nosniff");
@@ -238,9 +238,9 @@ describe("the pages' headers (rules 11 and 12)", () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const token = "t".repeat(43);
     vi.spyOn(h.metis.account, "linkIsLive").mockRejectedValue(
-      new Error(`could not look up /s/${token} for +15551000001`),
+      new Error(`could not look up /sign-in-link/${token} for +15551000001`),
     );
-    const response = await h.metis.http.request(`/s/${token}`);
+    const response = await h.metis.http.request(`/sign-in-link/${token}`);
     expect(response.status).toBe(500);
     expect(response.headers.get("content-security-policy")).toBe(PAGE_CSP);
     expect(response.headers.get("x-content-type-options")).toBe("nosniff");
@@ -497,7 +497,7 @@ describe("asking for a sign-in link (rules 1, 2, 3 and 5)", () => {
     const [token] = linkTokens(h, phone);
     expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(texts.at(-1)).toBe(
-      `Your Metis sign-in link: https://metis.test/s/${token} It works once and expires in 10 minutes. If you did not ask for it, ignore this text.`,
+      `Your Metis sign-in link: https://metis.test/sign-in-link/${token} It works once and expires in 10 minutes. If you did not ask for it, ignore this text.`,
     );
 
     const recorded = await systemRun(h.metis.db, (tx) =>
@@ -539,17 +539,17 @@ describe("asking for a sign-in link (rules 1, 2, 3 and 5)", () => {
     expect(everythingTheModelSaw(h.model)).not.toContain(String(token));
     const stored = await storedText(h);
     expect(stored).not.toContain(String(token));
-    expect(stored).not.toContain("metis.test/s/");
+    expect(stored).not.toContain("metis.test/sign-in-link/");
   });
 
   it("removes a sign-in link she pastes into the chat before it is stored", async () => {
     const { h, phone } = await withCustomer();
     await askForLink(h, phone);
     const [token] = linkTokens(h, phone);
-    await h.text(phone, `is this safe? https://metis.test/s/${token}`);
+    await h.text(phone, `is this safe? https://metis.test/sign-in-link/${token}`);
     expect(await storedText(h)).not.toContain(String(token));
     expect(everythingTheModelSaw(h.model)).not.toContain(String(token));
-    expect(everythingTheModelSaw(h.model)).toContain("/s/[link removed]");
+    expect(everythingTheModelSaw(h.model)).toContain("/sign-in-link/[link removed]");
   });
 
   it("answers every request with the same page, and sends nothing to a number that is not a customer's", async () => {
@@ -694,12 +694,12 @@ describe("asking for a sign-in link (rules 1, 2, 3 and 5)", () => {
     let leaked = "";
     h.messaging.whileSending = async (message) => {
       leaked = message.body;
-      const token = message.body.split("/s/")[1]?.split(" ")[0];
+      const token = message.body.split("/sign-in-link/")[1]?.split(" ")[0];
       throw new Error(`gateway timeout while sending "${message.body}" (token ${token})`);
     };
     await askForLink(h, phone);
     h.messaging.whileSending = undefined;
-    const token = leaked.split("/s/")[1]?.split(" ")[0] ?? "";
+    const token = leaked.split("/sign-in-link/")[1]?.split(" ")[0] ?? "";
     expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
     const attempts = h.messaging.attempts;
     h.clock.advanceMinutes(1);
@@ -727,7 +727,7 @@ describe("the link (rule 4)", () => {
     const [token] = linkTokens(h, phone);
     const sessionsBefore = await systemRun(h.metis.db, (tx) => tx.$count(webSessions));
     for (let i = 0; i < 3; i += 1) {
-      const opened = await h.metis.http.request(`/s/${token}`);
+      const opened = await h.metis.http.request(`/sign-in-link/${token}`);
       expect(opened.status).toBe(200);
       expect(opened.headers.get("set-cookie")).toBe(null);
       const html = await opened.text();
@@ -742,7 +742,7 @@ describe("the link (rule 4)", () => {
     );
     expect(unused?.usedAt).toBe(null);
 
-    const tapped = await h.metis.http.request(`/s/${token}`, { method: "POST" });
+    const tapped = await h.metis.http.request(`/sign-in-link/${token}`, { method: "POST" });
     expect(tapped.status).toBe(303);
     expect(tapped.headers.get("location")).toBe("/account");
     expect(tapped.headers.get("cache-control")).toBe("no-store");
@@ -767,7 +767,9 @@ describe("the link (rule 4)", () => {
     const { h, phone } = await withCustomer();
     await askForLink(h, phone);
     const [used] = linkTokens(h, phone);
-    expect((await h.metis.http.request(`/s/${used}`, { method: "POST" })).status).toBe(303);
+    expect((await h.metis.http.request(`/sign-in-link/${used}`, { method: "POST" })).status).toBe(
+      303,
+    );
 
     h.clock.advanceMinutes(61);
     await askForLink(h, phone);
@@ -778,7 +780,7 @@ describe("the link (rule 4)", () => {
     const pages = new Set<string>();
     for (const token of [used, expired, "u".repeat(43), "short", "x".repeat(300), "%3Cb%3E"]) {
       for (const method of ["GET", "POST"]) {
-        const response = await h.metis.http.request(`/s/${token}`, { method });
+        const response = await h.metis.http.request(`/sign-in-link/${token}`, { method });
         expect(response.status, `${method} ${token}`).toBe(404);
         expect(response.headers.get("set-cookie")).toBe(null);
         pages.add(await response.text());
@@ -794,8 +796,10 @@ describe("the link (rule 4)", () => {
     await askForLink(h, phone);
     const [token] = linkTokens(h, phone);
     h.clock.advanceMinutes(9);
-    expect((await h.metis.http.request(`/s/${token}`)).status).toBe(200);
-    expect((await h.metis.http.request(`/s/${token}`, { method: "POST" })).status).toBe(303);
+    expect((await h.metis.http.request(`/sign-in-link/${token}`)).status).toBe(200);
+    expect((await h.metis.http.request(`/sign-in-link/${token}`, { method: "POST" })).status).toBe(
+      303,
+    );
   });
 
   it("lets only one of two taps at once start a session", async () => {
@@ -803,7 +807,7 @@ describe("the link (rule 4)", () => {
     await askForLink(h, phone);
     const [token] = linkTokens(h, phone);
     const taps = await Promise.all(
-      [1, 2, 3].map(() => h.metis.http.request(`/s/${token}`, { method: "POST" })),
+      [1, 2, 3].map(() => h.metis.http.request(`/sign-in-link/${token}`, { method: "POST" })),
     );
     expect(taps.map((tap) => tap.status).sort()).toEqual([303, 404, 404]);
     expect(
@@ -844,7 +848,9 @@ describe("sessions (rule 6)", () => {
     const app = new Hono();
     registerAccount(app, { account: h.metis.account, baseUrl: "http://localhost:3000" });
     await askForLink(h, phone);
-    const tapped = await app.request(`/s/${linkTokens(h, phone).at(-1)}`, { method: "POST" });
+    const tapped = await app.request(`/sign-in-link/${linkTokens(h, phone).at(-1)}`, {
+      method: "POST",
+    });
     const cookie = tapped.headers.get("set-cookie") ?? "";
     expect(cookie).toMatch(/^metis_session=/);
     expect(cookie).toContain("HttpOnly");
@@ -896,6 +902,36 @@ describe("sessions (rule 6)", () => {
         tx.$count(webSessions, eq(webSessions.customerId, customerId)),
       ),
     ).toBe(1);
+  });
+});
+
+describe("a form that is too large (rule 11)", () => {
+  it("is refused with the same headers as any page, on every form route", async () => {
+    const { h, phone } = await withCustomer();
+    const cookie = await signIn(h, phone);
+    for (const path of [
+      "/signup",
+      "/signin",
+      `/sign-in-link/${"x".repeat(43)}`,
+      "/account/improve",
+      "/signout",
+    ]) {
+      const response = await h.metis.http.request(
+        path,
+        form(
+          { name: "n".repeat(9000), phone: "2".repeat(9000), form: "f".repeat(9000) },
+          { cookie },
+        ),
+      );
+      expect(response.status, path).toBe(413);
+      expect(response.headers.get("content-security-policy"), path).toBe(PAGE_CSP);
+      expect(response.headers.get("x-content-type-options"), path).toBe("nosniff");
+      expect(response.headers.get("referrer-policy"), path).toBe("no-referrer");
+      expect(response.headers.get("cache-control"), path).toBe("no-store");
+      expect(await response.text(), path).toBe("That form is too large.");
+    }
+    // Nothing was done with any of them: she is still signed in.
+    expect((await h.metis.http.request("/account", { headers: { cookie } })).status).toBe(200);
   });
 });
 
@@ -992,7 +1028,7 @@ describe("forms that change something (rules 7, 8 and 9)", () => {
     // A link cannot be used up, or a browser signed in, from another site either.
     await askForLink(h, phone);
     const link = linkTokens(h, phone).at(-1);
-    const crossSite = await h.metis.http.request(`/s/${link}`, {
+    const crossSite = await h.metis.http.request(`/sign-in-link/${link}`, {
       method: "POST",
       headers: { "sec-fetch-site": "cross-site" },
     });

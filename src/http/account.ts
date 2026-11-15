@@ -18,7 +18,12 @@ import {
   startPage,
 } from "../account/pages.js";
 import { normaliseUsPhone } from "../account/phone.js";
-import { type Account, SESSION_LIFE_MS, type Session } from "../account/service.js";
+import {
+  type Account,
+  SESSION_LIFE_MS,
+  type Session,
+  SIGNIN_LINK_PATH,
+} from "../account/service.js";
 import { cleanSignUpName, signUpText } from "../account/signups.js";
 
 export interface AccountHttpDeps {
@@ -35,10 +40,21 @@ export const PAGE_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
 /** Every path the website answers on. The headers below are set for all of them. */
-const PATHS = ["/", "/signup", "/signin", "/s/*", "/account", "/account/*", "/signout"];
+const PATHS = [
+  "/",
+  "/signup",
+  "/signin",
+  `${SIGNIN_LINK_PATH}/*`,
+  "/account",
+  "/account/*",
+  "/signout",
+];
 
 /** A form here is a few short fields. Anything larger is turned away before it is read. */
 const MAX_FORM_BYTES = 8 * 1024;
+
+/** The whole answer to a form that is larger than that. Fixed words. */
+const FORM_TOO_LARGE = "That form is too large.";
 
 /**
  * The visitor's network address, for the sign-up limit only. From the header a proxy
@@ -113,7 +129,15 @@ export function registerAccount(app: Hono, deps: AccountHttpDeps): void {
       }
       await next();
     });
-    app.post(path, bodyLimit({ maxSize: MAX_FORM_BYTES }));
+    app.post(
+      path,
+      bodyLimit({
+        maxSize: MAX_FORM_BYTES,
+        // An answer made here goes out through this request's own context, so it carries
+        // the headers set above. The limit's own answer is a bare response without them.
+        onError: (c) => c.text(FORM_TOO_LARGE, 413),
+      }),
+    );
   }
 
   app.get("/", (c) => c.html(startPage()));
@@ -155,13 +179,13 @@ export function registerAccount(app: Hono, deps: AccountHttpDeps): void {
     return c.html(signInAskedPage());
   });
 
-  app.get("/s/:token", async (c) =>
+  app.get(`${SIGNIN_LINK_PATH}/:token`, async (c) =>
     (await deps.account.linkIsLive(c.req.param("token")))
       ? c.html(linkPage())
       : c.html(deadLinkPage(), 404),
   );
 
-  app.post("/s/:token", async (c) => {
+  app.post(`${SIGNIN_LINK_PATH}/:token`, async (c) => {
     const secret = await deps.account.redeemLink(c.req.param("token"));
     if (secret === undefined) {
       return c.html(deadLinkPage(), 404);

@@ -80,8 +80,13 @@ describe("boundaries in the code", () => {
     // customer table further down, and to "no grant" here as well.
     // turned_away is the same kind of table: a number that texted without signing up is
     // nobody's, and only the router, as the owner role, keeps count of it.
+    //
+    // A table with a customer's data must never be put on `closed`: that list takes a
+    // table out of the rule that it has a customer id and a policy. Whatever is on it is
+    // held to "no grant" as well, because that list is made from this one, so a table
+    // cannot be closed here and still be handed to the run role.
     const closed = ["signups", "turned_away"];
-    const noGrant = ["signups", "signin_links", "web_sessions", "turned_away"];
+    const noGrant = [...closed, "signin_links", "web_sessions"];
     const created = [...migrations.matchAll(/CREATE TABLE "(\w+)" \(([\s\S]*?)\n\);/g)];
     expect(created.length).toBeGreaterThan(10);
     expect(created.map(([, table]) => table)).toEqual(expect.arrayContaining(shared));
