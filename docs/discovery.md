@@ -29,7 +29,7 @@ What must hold, each with tests:
 - **Code writes the list.** The text that shows her the places is built by code from the stored rows, one numbered line each, in fixed wording. Nothing the model wrote is in it: not what it searched for and not where. So what she saw and what is stored cannot differ.
 - **A search result is outside content.** A provider's listing was written by the business or by strangers. Only four fields are taken from it: the provider's id for the place, its name, its address and its phone number. No description, review, website, hours or category text is stored, shown to her or given to the model.
   - The name and the address go through `cleanLabel` (`src/booking/clean.ts`): links, line breaks, control and invisible characters and markup characters are removed, and the length is capped (60 and 120 characters).
-  - The phone number is accepted only as a whole field that is one US number: after spaces, dashes, dots and brackets are dropped it must be `+1` and ten digits, or ten digits. Anything else in the field (an extension, words, a second number) and the place has no number. Area codes 900 and 976 are refused. A number that is her own is refused.
+  - The phone number is accepted only as a whole field that is one US number: after spaces, dashes, dots and brackets are dropped it must be `+1` and ten digits, or ten digits. Anything else in the field (an extension, words, a second number) and the place has no number. The number must be one in the United States and a line a business answers: Canada, the Caribbean and the US territories share `+1` and are refused, and so is a premium-rate line. Which is which is asked of the library libphonenumber-js, not worked out here. A number that is her own is refused.
   - A place whose name or address is empty after cleaning is dropped.
   - Only `PlaceDesk` (`src/places/desk.ts`) calls a provider, and it cleans everything that comes back.
 - **A place's words can pick nothing.** Her pick is read from her own message, never from a listing. A place called "Yes", "2" or "Option 1" does not make an answer: with such a name on the list, a bare number picks nothing and she taps.
@@ -94,7 +94,7 @@ No provider is connected. `FakePlaces` stands behind the interface the way `Fake
 - **A picked number stays in her list,** and a later call there needs her to name the business, not to pick again.
 - **A place is picked once.** Calling it a second time needs her to name it, or a new search.
 - **Lists stand for 24 hours.**
-- **US numbers only,** with 900 and 976 refused.
+- **US numbers only,** with premium-rate lines refused. Puerto Rico and the other territories are refused with the rest of `+1` outside the fifty states.
 - **No ratings, hours or reviews are shown.** A provider's terms on showing them, and on how long results may be kept, differ by provider (see the README).
 - **Her area is the card field `home_area`,** asked for once and reused.
 - **Saving a number without a call is not built.** A number is kept when she picks a place for a call.

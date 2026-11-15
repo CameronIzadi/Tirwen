@@ -164,11 +164,46 @@ describe("reading Google's answer", () => {
     ]);
   });
 
-  it("gives no results for {} and for a places field that is not a list", async () => {
-    for (const body of [{}, { places: null }, { places: "none" }, { places: { id: "x" } }]) {
+  it("gives no results for {} and for an empty list", async () => {
+    for (const body of [{}, { places: [] }]) {
       const { fn } = fakeFetch(() => json(body));
       expect(await google(fn).search(QUERY)).toEqual([]);
     }
+  });
+
+  it("takes a places field that is not a list for a broken answer, not an empty one", async () => {
+    for (const body of [{ places: null }, { places: "outage" }, { places: { id: "x" } }]) {
+      const { fn } = fakeFetch(() => json(body));
+      const error = await google(fn)
+        .search(QUERY)
+        .then(
+          () => undefined,
+          (thrown: unknown) => thrown,
+        );
+      expect(error, JSON.stringify(body)).toBeInstanceOf(PlaceSearchError);
+      expect((error as Error).message).toBe("the place search's answer could not be read");
+    }
+  });
+
+  it("closes the body of an answer it will not read", async () => {
+    let cancelled = false;
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array([32]));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const { fn } = fakeFetch(() => new Response(endless, { status: 503 }));
+    const error = await google(fn)
+      .search(QUERY)
+      .then(
+        () => undefined,
+        (thrown: unknown) => thrown,
+      );
+    expect((error as Error).message).toBe("the place search failed (HTTP 503)");
+    expect(cancelled).toBe(true);
   });
 
   it("skips a place that is not operational and keeps one with no status", async () => {

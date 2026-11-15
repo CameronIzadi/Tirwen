@@ -44,6 +44,29 @@ function deskWith(fake: FakePlaces, readTimeoutMs?: number): PlaceDesk {
   return new PlaceDesk({ providers: [fake], ...(readTimeoutMs ? { readTimeoutMs } : {}) });
 }
 
+const US_AREA_CODES = [
+  "201",
+  "212",
+  "305",
+  "312",
+  "415",
+  "551",
+  "609",
+  "617",
+  "646",
+  "702",
+  "718",
+  "732",
+  "808",
+  "856",
+  "862",
+  "907",
+  "908",
+  "917",
+  "929",
+  "973",
+] as const;
+
 describe("cleanPhone, for the phone field of a listing", () => {
   it("accepts one US number in the layouts providers use", () => {
     for (const written of [
@@ -59,6 +82,25 @@ describe("cleanPhone, for the phone field of a listing", () => {
     ]) {
       expect(cleanPhone(written), written).toBe("+12015550142");
     }
+  });
+
+  it("refuses a +1 number outside the United States, and a premium-rate line", () => {
+    // Canada, the Bahamas, Jamaica, Puerto Rico and Guam share +1 with the United States.
+    for (const written of [
+      "+1 416 555 0123",
+      "(416) 555-0123",
+      "+1 242 555 0123",
+      "+1 876 555 0123",
+      "+1 787 555 0123",
+      "+1 671 555 0123",
+      "+1 664 900 8010",
+      "+1 900 555 0142",
+    ]) {
+      expect(cleanPhone(written), written).toBeNull();
+    }
+    // A toll-free line in the United States is a line a business answers.
+    expect(cleanPhone("(800) 555-0142")).toBe("+18005550142");
+    expect(cleanPhone("+1 212 555 0142")).toBe("+12125550142");
   });
 
   it("refuses anything that is not a string", () => {
@@ -130,10 +172,9 @@ describe("cleanPhone, for the phone field of a listing", () => {
     const numbers = new Set<string>();
     let cases = 0;
     while (cases < 500) {
-      const area = digit(2) + digit(0) + digit(0);
-      if (area === "900" || area === "976") {
-        continue;
-      }
+      // Area codes in the United States. Any three digits would also draw Canada's and
+      // the Caribbean's, which share +1 and are refused.
+      const area = pick(US_AREA_CODES);
       const exchange = digit(2) + digit(0) + digit(0);
       const line = digit(0) + digit(0) + digit(0) + digit(0);
       const prefix = pick(["", "1", "+1"]);

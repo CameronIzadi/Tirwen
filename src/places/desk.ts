@@ -1,3 +1,4 @@
+import { parsePhoneNumberFromString } from "libphonenumber-js/max";
 import { cleanLabel, cleanRef } from "../booking/clean.js";
 import { type CleanPlace, type PlaceProvider, type PlaceQuery, PlaceSearchError } from "./types.js";
 
@@ -18,6 +19,32 @@ const PHONE_PUNCTUATION = /[ \xa0\t\-.()]/g;
 const US_NUMBER = /^(?:\+1|1)?([2-9][0-9]{2}[2-9][0-9]{6})$/;
 // Numbers that bill the caller by the minute.
 const REFUSED_AREA_CODES = ["900", "976"];
+// The kinds of line a business answers. Anything else, a premium-rate line above all, is
+// not called.
+const CALLABLE_KINDS: readonly (string | undefined)[] = [
+  "FIXED_LINE",
+  "MOBILE",
+  "FIXED_LINE_OR_MOBILE",
+  "TOLL_FREE",
+  "VOIP",
+];
+
+/**
+ * Whether +1 and these ten digits is a number in the United States. Canada, the Caribbean
+ * and the US territories share the +1 code, and a call to some of them is billed as a
+ * call abroad. Which area code belongs to which country is not worked out here: it is
+ * asked of libphonenumber-js, Google's own table of the world's numbering plans.
+ */
+function isUsNumber(number: string): boolean {
+  const read = parsePhoneNumberFromString(number);
+  return (
+    read !== undefined &&
+    read.country === "US" &&
+    read.number === number &&
+    read.isValid() &&
+    CALLABLE_KINDS.includes(read.getType())
+  );
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -28,7 +55,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * free text: the whole field must be one US number and nothing else. An extension, a
  * word or a second number means the place has no number, which costs a call that cannot
  * be placed and never a call to the wrong number. Her own number is refused, so a listing
- * cannot make Metis phone her.
+ * cannot make Metis phone her. So is a +1 number outside the United States.
  */
 export function cleanPhone(value: unknown, herOwn?: string): string | null {
   if (typeof value !== "string" || value.length > PHONE_FIELD_MAX) {
@@ -40,7 +67,7 @@ export function cleanPhone(value: unknown, herOwn?: string): string | null {
     return null;
   }
   const number = `+1${tenDigits}`;
-  return number === herOwn ? null : number;
+  return number === herOwn || !isUsNumber(number) ? null : number;
 }
 
 /**

@@ -316,9 +316,13 @@ describe("places, one customer's each", () => {
       [{ phone: "+12015550142 x5" }, /places_phone_check/],
       [{ phone: "+10015550142" }, /places_phone_check/],
       [{ phone: "(201) 555-0142" }, /places_phone_check/],
-      // "Shown" is a time and a place in her messages, both or neither.
-      [{ shownAt: SHOWN_AT }, /places_shown_together_check/],
-      [{ shownSeq: 1 }, /places_shown_together_check/],
+      // A place is written down before it is shown, and not retired: nothing can be
+      // inserted as already shown, against a made-up place among her messages, or as
+      // already retired.
+      [{ shownAt: SHOWN_AT }, /written down before it is shown/],
+      [{ shownSeq: 1 }, /written down before it is shown/],
+      [{ shownAt: SHOWN_AT, shownSeq: 987654321 }, /written down before it is shown/],
+      [{ retiredAt: SHOWN_AT }, /written down before it is shown/],
     ];
     await asRunAndAsOwner(a, async (write, who) => {
       for (const [change, said] of bad) {

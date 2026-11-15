@@ -27,6 +27,13 @@ CREATE FUNCTION places_lifecycle() RETURNS trigger
   LANGUAGE plpgsql
   AS $$
 BEGIN
+  -- A place starts its life not shown and not retired. Only the updates below say otherwise.
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.shown_at IS NOT NULL OR NEW.shown_seq IS NOT NULL OR NEW.retired_at IS NOT NULL THEN
+      RAISE EXCEPTION 'a place is written down before it is shown, and not retired';
+    END IF;
+    RETURN NEW;
+  END IF;
   IF OLD.retired_at IS NOT NULL AND NEW.retired_at IS DISTINCT FROM OLD.retired_at THEN
     RAISE EXCEPTION 'a place that was retired stays retired, at the time it was retired';
   END IF;
@@ -47,7 +54,7 @@ BEGIN
 END
 $$;
 --> statement-breakpoint
-CREATE TRIGGER places_lifecycle BEFORE UPDATE ON places
+CREATE TRIGGER places_lifecycle BEFORE INSERT OR UPDATE ON places
   FOR EACH ROW EXECUTE FUNCTION places_lifecycle();
 --> statement-breakpoint
 -- Linked rows must belong to the same customer. The plain foreign key in 0005_places.sql

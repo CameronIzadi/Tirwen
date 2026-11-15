@@ -238,7 +238,7 @@ It was run on the local dev server on 14 November 2026. What that showed:
 - **A pick covers one call, and leaves the number on that business in her list.** A later call there needs her to name the business in her own message.
 - **A list of places stands for 24 hours, shows at most five, and a run may search twice.**
 - **A list of places retires her older lists of both kinds when it is recorded as sent,** and a newer list of either kind makes her words about an older list of places need a tap.
-- **Only one whole US number is accepted as a place's number,** and area codes 900 and 976 are refused.
+- **Only one whole US number is accepted as a place's number.** Other countries inside `+1` and premium-rate lines are refused, by the library libphonenumber-js, which is the one new dependency.
 - **Where to look is the model's reading of her message, or the card field `home_area`.** Code does not check it against her words.
 - **A found place is a connected business only when the directory holds the same phone number.** The directory gained an optional phone number for this.
 - **No rating, hours, review or website is taken from a listing.**

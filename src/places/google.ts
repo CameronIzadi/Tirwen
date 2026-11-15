@@ -148,8 +148,13 @@ export class GooglePlaces implements PlaceProvider {
     if (!isRecord(body)) {
       throw new PlaceSearchError(UNREADABLE);
     }
-    // Google may answer {} with no places key when nothing matched.
-    const listed = Array.isArray(body.places) ? body.places : [];
+    // Google may answer {} with no places key when nothing matched. A places key that is
+    // there and is not a list is a broken answer, not an empty one: she must not be told
+    // that nothing was found when the search did not work.
+    if (body.places !== undefined && !Array.isArray(body.places)) {
+      throw new PlaceSearchError(UNREADABLE);
+    }
+    const listed = body.places ?? [];
     const found: FoundPlace[] = [];
     for (const place of listed) {
       if (!isRecord(place) || typeof place.id !== "string") {
@@ -195,7 +200,9 @@ export class GooglePlaces implements PlaceProvider {
     });
     const status = response.status;
     if (!(status >= 200 && status < 300)) {
-      // The error body is not read at all: nothing in it is used.
+      // The error body is not read at all: nothing in it is used. It is closed, so that
+      // a body that never ends does not hold the connection open.
+      await response.body?.cancel().catch(() => {});
       const shown = Number.isInteger(status) ? ` (HTTP ${status})` : "";
       throw new PlaceSearchError(
         status >= 400 && status < 500
