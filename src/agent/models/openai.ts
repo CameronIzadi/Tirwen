@@ -32,7 +32,7 @@ type InputItem =
   | { role: "user" | "assistant" | "developer"; content: string }
   | { role: "user"; content: ContentPart[] }
   | { type: "function_call"; call_id: string; name: string; arguments: string }
-  | { type: "function_call_output"; call_id: string; output: string };
+  | { type: "function_call_output"; call_id: string; output: string | ContentPart[] };
 
 /** The statuses OpenAI documents for a response. Only these are repeated in an error. */
 const KNOWN_STATUSES = ["completed", "failed", "in_progress", "cancelled", "queued", "incomplete"];
@@ -104,6 +104,15 @@ const KNOWN_STATUSES = ["completed", "failed", "in_progress", "cancelled", "queu
  * picture costs. Whether both accept `detail: "original"` is not known either. Read
  * `usage` on the first real call. A user message without pictures is sent exactly as it
  * was on the day of the live run.
+ *
+ * A PICTURE IN A FUNCTION'S OUTPUT HAS NEVER MET THE LIVE API EITHER. The result of
+ * look_at_pictures is sent as a `function_call_output` whose `output` is a list of parts
+ * (`input_text` with the result's JSON, then for each picture an `input_text` line with
+ * its id and an `input_image`), which OpenAI's Responses reference allows as the project
+ * lead read it on 2026-11-16 ("string or array of ResponseInputTextContent or
+ * ResponseInputImageContent or ResponseInputFileContent"). Not known until a real run:
+ * whether `gpt-6.1-sol` and `gpt-6.1-terra` accept it, whether they see the picture, and
+ * what it costs. A tool result without pictures is sent as a plain string, as before.
  */
 export class OpenAIModel implements ModelClient {
   private readonly baseUrl: string;
@@ -360,9 +369,10 @@ function count(value: unknown): number {
 }
 
 /**
- * A user message that names pictures, as a list of parts: her words, then each picture
- * after a line that gives its id, so that the model can name the picture in a tool call.
- * A picture whose bytes are not at hand is a line of text that says so.
+ * A user message, or a tool's result, that names pictures, as a list of parts: the words,
+ * then each picture after a line that gives its id, so that the model can name the
+ * picture in a tool call. A picture whose bytes are not at hand is a line of text that
+ * says so.
  */
 function withPictures(
   content: string,
@@ -417,6 +427,18 @@ function toInputItems(
         arguments: call.arguments,
       }));
     case "tool":
+      // A result that hands the model pictures goes as a list of parts: the result's JSON,
+      // then each picture after a line that gives its id. Any other result goes exactly
+      // as it always has, as a plain string.
+      if (message.pictures && message.pictures.length > 0) {
+        return [
+          {
+            type: "function_call_output",
+            call_id: message.callId,
+            output: withPictures(message.content, message.pictures, pictures, detail),
+          },
+        ];
+      }
       return [{ type: "function_call_output", call_id: message.callId, output: message.content }];
   }
 }

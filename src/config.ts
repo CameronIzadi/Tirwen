@@ -211,10 +211,11 @@ const Env = z.object({
   PICTURE_MAX_BYTES: z.coerce.number().int().min(1000).max(100_000_000).default(15_000_000),
   /** The most pictures taken from one text. The rest are counted as not kept. */
   PICTURES_PER_TEXT_MAX: z.coerce.number().int().min(0).max(20).default(6),
-  /** The most of her recent pictures the model is shown in one run. */
+  /**
+   * The most pictures of the message that started a run that the model is shown with it.
+   * A photo of an earlier message is not shown by itself: the model asks to look at it.
+   */
   PICTURES_SHOWN_MAX: z.coerce.number().int().min(0).max(20).default(8),
-  /** How many hours back a picture of hers is still shown to the model. */
-  PICTURES_SHOWN_HOURS: z.coerce.number().int().min(1).max(2160).default(48),
   /** How closely the model looks at a picture: OpenAI's `detail`. */
   MODEL_PICTURE_DETAIL: z.enum(["low", "high", "auto", "original"]).default("high"),
   /** Whether Linq is asked to delete its own copy of a picture once Tirwen has kept it. */

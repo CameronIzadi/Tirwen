@@ -115,11 +115,18 @@ export class DemoModel implements ModelClient {
     // "Dress me for the week": one picture a day, from the photos she sent. Her own photo
     // is the one she said is her, and every other photo is taken to be clothes.
     if (offered.has("make_pictures") && /\bdress me for the week\b/i.test(text)) {
-      const sent = request.messages.flatMap((message) =>
-        message.role === "user" && message.pictures ? [message] : [],
-      );
-      const her = sent.find((message) => /\bthis is me\b/i.test(message.content))?.pictures?.[0];
-      const clothes = sent.flatMap((message) => message.pictures ?? []).filter((id) => id !== her);
+      // A photo is shown only with the message it came with. On her earlier messages a
+      // line code wrote names the picture by its id, and make_pictures works from ids.
+      const sent = request.messages.flatMap((message) => {
+        if (message.role !== "user") {
+          return [];
+        }
+        const named = [...message.content.matchAll(/\[She sent picture ([0-9a-f-]{36}) here\./g)];
+        const ids = [...(message.pictures ?? []), ...named.flatMap((match) => match[1] ?? [])];
+        return ids.length > 0 ? [{ content: message.content, ids }] : [];
+      });
+      const her = sent.find((message) => /\bthis is me\b/i.test(message.content))?.ids[0];
+      const clothes = sent.flatMap((message) => message.ids).filter((id) => id !== her);
       if (her && clothes.length > 0) {
         return {
           toolCalls: [

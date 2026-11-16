@@ -153,6 +153,14 @@ export interface ToolContext {
    * reads it.
    */
   replyFinished?: boolean | undefined;
+  /**
+   * The ids of her pictures this run has been handed to look at: the ones shown with the
+   * message that started it, and the ones look_at_pictures granted. A picture is handed
+   * over once in a run.
+   */
+  picturesInView?: Set<string> | undefined;
+  /** How many pictures look_at_pictures has granted in this run. Capped: each costs tokens on every later call. */
+  picturesLooked?: number | undefined;
   /** Tool failures, kept for the run's record. The model is told only that the tool failed. */
   toolErrors: string[];
   /** Set by executeTool for the length of one tool call: whether that tool is marked `acts`. */

@@ -36,7 +36,17 @@ export type ModelMessage =
    */
   | { role: "state"; content: string }
   | { role: "assistant_tool_calls"; calls: ToolCall[] }
-  | { role: "tool"; callId: string; content: string };
+  | {
+      role: "tool";
+      callId: string;
+      content: string;
+      /**
+       * Her pictures that this tool result hands the model to look at, each named by the
+       * id of its row, as on a user message. Only look_at_pictures has any. The bytes
+       * travel in ModelRequest.pictures and are never here.
+       */
+      pictures?: string[];
+    };
 
 /**
  * How hard the model is asked to think before it answers. These are the values OpenAI's

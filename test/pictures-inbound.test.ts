@@ -6,7 +6,12 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { attachmentsNotKeptLine, PICTURE_NOT_SHOWN_LINE } from "../src/agent/context.js";
+import {
+  attachmentsNotKeptLine,
+  PICTURE_GONE_LINE,
+  PICTURE_NOT_SHOWN_LINE,
+  pictureNotShownLine,
+} from "../src/agent/context.js";
 import { lastSaid, type ModelRequest, withoutSentLine } from "../src/agent/model.js";
 import { call, type Script, ScriptedModel } from "../src/agent/models/scripted.js";
 import { toolsFor } from "../src/agent/tools.js";
@@ -352,7 +357,12 @@ describe("a text with a photo, through the signed Linq webhook", () => {
       true,
     );
     expect(whatTheModelKnows(request).her_pictures).toEqual([
-      { picture_id: id, from: "her", kept_until: row?.expiresAt.toISOString() },
+      {
+        picture_id: id,
+        from: "her",
+        sent_at: row?.createdAt.toISOString(),
+        kept_until: row?.expiresAt.toISOString(),
+      },
     ]);
     // Every later turn of the run carries them too.
     expect(app.model.requests.length).toBeGreaterThan(1);
@@ -991,7 +1001,7 @@ describe("who is shown a picture", () => {
     expect(spec?.parameters).toMatchObject({ type: "object", properties: {} });
   });
 
-  it("counts the 48 hours from when the photo arrived, not from when its run began", async () => {
+  it("shows a photo in the run of the message it came with, however long that run waited", async () => {
     const h = harness(database, { queueMode: "manual", script: replyOnce("Got it.") });
     const phone = newPhone();
     await h.text(phone, "hi");
@@ -1004,21 +1014,27 @@ describe("who is shown a picture", () => {
     h.clock.advanceMinutes(49 * 60);
     await h.tirwen.inlineQueue?.drain();
     const [request] = requestOf(h, "see this");
-    expect(request).not.toHaveProperty("pictures");
-    expect(request?.messages.some((message) => "pictures" in message)).toBe(false);
-    expect(startedBy(request as ModelRequest)).toBe(`see this\n${PICTURE_NOT_SHOWN_LINE}`);
-    // It is still kept, and listed, for its seven days.
+    // Nothing is worked out from times: the run of that message is shown its photo.
+    expect([...(request?.pictures?.keys() ?? [])]).toEqual(ids);
+    expect(asSaid(lastSaid(request ?? NO_REQUEST))).toEqual({
+      role: "user",
+      content: "see this",
+      pictures: ids,
+    });
     expect(whatTheModelKnows(request as ModelRequest).her_pictures).toMatchObject([
-      { picture_id: ids[0] },
+      { picture_id: ids[0], from: "her" },
     ]);
   });
 
-  it("shows her at most eight of her newest pictures, from the last 48 hours only", async () => {
+  it("shows a run only the photos of the message that started it, and names the earlier ones by id", async () => {
     const { h, phone } = await start(database, {});
     const first = await textWithPictures(h, phone, {
       body: "first five",
       pictures: await Promise.all([1, 2, 3, 4, 5].map((n) => jpeg(10 + n, 10))),
     });
+    const [own] = requestOf(h, "first five");
+    expect([...(own?.pictures?.keys() ?? [])]).toEqual(first.ids);
+
     const second = await textWithPictures(h, phone, {
       body: "four more",
       pictures: await Promise.all([6, 7, 8, 9].map((n) => jpeg(10 + n, 10))),
@@ -1027,21 +1043,30 @@ describe("who is shown a picture", () => {
     const shown = request?.messages.flatMap((message) =>
       message.role === "user" ? (message.pictures ?? []) : [],
     );
-    // The oldest of the nine is left out, and its message says so.
-    expect(shown).toEqual([...first.ids.slice(1), ...second.ids]);
-    expect([...(request?.pictures?.keys() ?? [])].sort()).toEqual([...(shown ?? [])].sort());
+    // The four that came with this text, and none of the five from a minute before.
+    expect(shown).toEqual(second.ids);
+    expect([...(request?.pictures?.keys() ?? [])]).toEqual(second.ids);
+    // The earlier message names each of its photos by id, with how to see it, and holds none.
     expect(
       asSaid(request?.messages.find((message) => wordsOf(message).startsWith("first five"))),
     ).toEqual({
       role: "user",
-      content: `first five\n${PICTURE_NOT_SHOWN_LINE}`,
-      pictures: first.ids.slice(1),
+      content: `first five\n${first.ids.map(pictureNotShownLine).join("\n")}`,
     });
-    // All nine are still kept and listed.
-    expect(whatTheModelKnows(request as ModelRequest).her_pictures).toHaveLength(9);
+    expect(pictureNotShownLine("ID")).toBe(
+      "[She sent picture ID here. It is not shown now: use look_at_pictures to see it.]",
+    );
+    // All nine are still kept and listed, each with when she sent it.
+    const listed = whatTheModelKnows(request as ModelRequest).her_pictures as {
+      picture_id: string;
+      sent_at: string;
+    }[];
+    expect(listed.map((entry) => entry.picture_id).sort()).toEqual(
+      [...first.ids, ...second.ids].sort(),
+    );
+    expect(listed.every((entry) => !Number.isNaN(Date.parse(entry.sent_at)))).toBe(true);
 
-    // Two days on they are still kept, and no longer shown.
-    h.clock.advanceMinutes(49 * 60);
+    // The very next run, a text with no photo, is shown none at all.
     await h.text(phone, "anything new?");
     const [later] = requestOf(h, "anything new?");
     expect(later).not.toHaveProperty("pictures");
@@ -1053,8 +1078,28 @@ describe("who is shown a picture", () => {
           content: "",
         },
       ),
-    ).toBe(`four more\n${Array(4).fill(PICTURE_NOT_SHOWN_LINE).join("\n")}`);
+    ).toBe(`four more\n${second.ids.map(pictureNotShownLine).join("\n")}`);
     expect(whatTheModelKnows(later as ModelRequest).her_pictures).toHaveLength(9);
+  });
+
+  it("shows at most the set number of photos from one text, and names the rest by id", async () => {
+    const h = harness(database, {
+      script: replyOnce("Got them."),
+      env: { PICTURES_SHOWN_MAX: "2" },
+    });
+    const phone = newPhone();
+    await h.text(phone, "hi");
+    const sent = await textWithPictures(h, phone, {
+      body: "four at once",
+      pictures: await Promise.all([1, 2, 3, 4].map((n) => jpeg(30 + n, 10))),
+    });
+    const [request] = requestOf(h, "four at once");
+    expect([...(request?.pictures?.keys() ?? [])]).toEqual(sent.ids.slice(0, 2));
+    expect(asSaid(lastSaid(request ?? NO_REQUEST))).toEqual({
+      role: "user",
+      content: `four at once\n${sent.ids.slice(2).map(pictureNotShownLine).join("\n")}`,
+      pictures: sent.ids.slice(0, 2),
+    });
   });
 
   it("keeps her picture and shows it to the model with her switch off, and writes no trace", async () => {
@@ -1177,8 +1222,11 @@ describe("keeping her pictures", () => {
       asSaid(request?.messages.find((message) => wordsOf(message).startsWith("keep this"))),
     ).toEqual({
       role: "user",
-      content: `keep this\n${PICTURE_NOT_SHOWN_LINE}`,
+      content: `keep this\n${PICTURE_GONE_LINE}`,
     });
+    // The line names no id: there is nothing left to look at.
+    expect(JSON.stringify(request?.messages)).not.toContain(id);
+    expect(PICTURE_GONE_LINE).toBe("[She sent a picture here. It is no longer kept.]");
     expect(await h.tirwen.pictures?.load(scope, [id])).toEqual(new Map());
   });
 
@@ -1317,11 +1365,11 @@ describe("deleting her pictures", () => {
 
   it("sends a deleted photo to the model no more, in the very run that deleted it", async () => {
     const { h, phone } = await start(database, { [DELETE]: deleteThem });
+    // The photo comes with the text that asks, so its run is the one that is shown it.
     const { ids } = await textWithPictures(h, phone, {
-      body: "a photo",
+      body: DELETE,
       pictures: [await jpeg(33, 33)],
     });
-    await h.text(phone, DELETE);
     const [first, second] = requestOf(h, DELETE);
     // The first request of the run carried the photo. The one after the deletion does not.
     expect([...(first?.pictures?.keys() ?? [])]).toEqual(ids);

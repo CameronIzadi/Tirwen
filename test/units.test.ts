@@ -1183,6 +1183,7 @@ describe("tools offered by kind of run", () => {
       "find_places",
       "find_products",
       "her_bookings",
+      "look_at_pictures",
       "make_pictures",
       "propose_payment",
       "remember_observation",

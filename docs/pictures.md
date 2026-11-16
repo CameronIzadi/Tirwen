@@ -21,7 +21,7 @@ No real provider is connected for any of it. The product catalogue, the place pi
 1. She texts a photo, with or without words.
 2. On arrival, before the event is stored, and only for a text the router says it would take, code fetches the photo once from the texting provider's own host, checks that it is an ordinary photo, re-encodes it so that nothing but the picture is left, and puts it in the blob store, sealed.
 3. The stored event and the stored message hold the picture's id. They never hold its address or its bytes.
-4. A run that her own message started shows the model her recent pictures.
+4. The run her message starts shows the model the pictures that came with that message. A later run is shown none by itself: her earlier message carries a line with each picture's id, and the model asks to look at a kept one with `look_at_pictures`.
 
 **Pictures Tirwen makes for her.**
 
@@ -81,7 +81,7 @@ What must hold, each with tests.
 
 Her photos are of her body and her face. After health details they are the most private thing Tirwen holds.
 
-- **The language model's provider** is sent a picture only in a run her own message started, and only her own recent pictures: at most eight, sent in the last 48 hours, counted from when each picture arrived, among the messages that run is shown. They go as part of the request, with `store: false`, and are not uploaded as files. A run started by a business's words or a call's report is shown no picture, only a line that says one was sent.
+- **The language model's provider** is sent a picture only in a run her own message started, and only a photo she sent. A photo goes by itself in one run only: the run of the message it came with, which is shown that message's photos, at most eight of them (`PICTURES_SHOWN_MAX`). Which photos those are is the list the runner claimed for that message, never something worked out from times. After that run a photo goes to the provider only when the model asks to look at it by id, with `look_at_pictures`, in a run her own message started: at most four a call and eight a run, each once. They go as part of the request, with `store: false`, and are not uploaded as files. Inside one run a photo is in every request to the model from the point it was shown, because each request carries the run so far. A run started by a business's words or a call's report is shown no picture and is offered no tool to look at one, only a line that says one was sent.
 - **The image maker's provider** is sent a picture only by a `picture.make` action, which only a run her own message started can record, and only the pictures that request names, each of which must be one she sent herself and still kept. A picture Tirwen made is never handed back to the maker.
 - **The texting provider** is given the bytes of a picture Tirwen made, to deliver it. They go by Linq's upload route, so the picture is never placed at an address of ours. Linq then holds a copy at an address on its own host that is long and unguessable and, by its documentation, not protected by a sign-in. Code keeps Linq's name for that copy on the picture's row and asks Linq to delete it when the picture is deleted or runs out.
 - **Nobody else.** A product's picture is public and is fetched by Linq from the shop's own host.
@@ -89,7 +89,10 @@ Her photos are of her body and her face. After health details they are the most 
 
 ### What the model is shown, and what a picture can do
 
-- The model is shown each of her recent pictures with a line of text before it that gives the picture's id, so that it can name the picture in `make_pictures`.
+- The model is shown each picture with a line of text before it that gives the picture's id, so that it can name the picture in `make_pictures`.
+- **On her other messages a picture is a line of text,** written by code in the model's view only. For a photo that is kept and not shown, in a run her own message started: `[She sent picture <id> here. It is not shown now: use look_at_pictures to see it.]`. In a run that was not started by her message: `[She sent a picture here. It is not shown in this run.]`, with no id. For a photo that was deleted or has run past its time: `[She sent a picture here. It is no longer kept.]`. `her_pictures` in what the model knows lists the pictures kept for her, each photo of hers with when she sent it (`sent_at`).
+- **`look_at_pictures`** takes `picture_ids`, one to four ids, and nothing else: no address, no bytes and no customer. Its handler checks, in her scope, that each id is a picture she sent that is still kept, and answers with the ids that are, and a fixed reason for each that is not: a picture Tirwen made, one that is no longer kept, one that is not hers, one the run has already been handed, and a ninth in one run. It reads no bytes. The runner loads them through the keeper, in her scope, and hands them to the model with that tool's result: the result's JSON, then each picture after a line with its id. It is not a tool that acts, and `make_pictures` does not need a photo to have been looked at: it works from ids.
+- **Why.** Shown on every call for 48 hours, as they were until 16 November 2026, her photos were paid for again with each of her texts: the first real photos doubled the input tokens of a plain question asked afterwards.
 - **Nothing in a picture counts as her words.** Words printed in a photo, on a tag, on a screenshot or in a QR code are outside content (rule 6). Code never reads a picture: there is no text recognition and no QR reader. Every check that rests on her words (`groundInHerWords`, `readHerPick`, `readHerPlacePick`, `readHerCancel`) reads the stored text of her messages, which a picture cannot change. A text that is only a picture has the fixed body `[attachment, no text]`, which names no business, picks nothing and approves nothing.
 - So a photo of a salon's card cannot get that salon phoned, a screenshot of a list cannot pick a time, and a photo that says "cancel my appointment" cancels nothing without her tap. The model may still act on what it sees where the tool itself contacts nobody, such as adding a ticket from a screenshot to her list, which code reads back to her.
 - **Known and accepted:** a note or a card field that a run writes after seeing a picture is marked as hers, as any note from a run her message started is. No call or payment follows from a note.
@@ -140,7 +143,7 @@ Code cannot see who is in a photo. These are the model's rules, the fixed wordin
 ### How she deletes her photos
 
 - She asks in the chat. The model calls `delete_my_pictures`, offered only to a run her own text started. It deletes every picture Tirwen keeps for her, the ones she sent and the ones it made: the bytes go from the blob store, Linq is asked to delete its copies, and each row is marked as deleted. Code tells her in fixed wording how many were deleted.
-- A deleted picture cannot be shown to the model, handed to the maker or sent again. That holds inside the run that deleted it too: its later requests to the model carry no bytes of it.
+- A deleted picture cannot be shown to the model, looked at, handed to the maker or sent again. That holds inside the run that deleted it too: its later requests to the model carry no bytes of it, whether the picture had come with her message or with the result of `look_at_pictures`. The message or the result still names the id, and the provider is sent a line that says the picture is no longer kept.
 - What code cannot delete, and says so in that text: the copies in the message thread on her own phone. What it cannot delete and the README states: what the model's and the maker's provider retains under its own terms (see below).
 - The settings page of the website can call the same function. That page is not built.
 
@@ -197,7 +200,7 @@ Read by research helpers on 15 November 2026. Nothing was tried: no account was 
 
 - **Her photos are kept seven days,** and so are the pictures made for her.
 - **Photos are shrunk to 1,536 pixels** on the longer side before they are kept.
-- **Her pictures are shown to the model for 48 hours,** eight at most.
+- **A photo is shown to the model in the run of the message it came with,** eight at most, and after that only when the model asks to look at it: four a call, eight a run. Until 16 November 2026 her photos of the last 48 hours were shown in every run.
 - **7 pictures a request, 14 a day, 60 in 30 days.**
 - **No tap is asked before pictures are made.** Her message is the request, as it is for a call to a business she named. OpenAI's terms ask for the pictured person's express consent: today that rests on the model's rules and on an agreement the sign-up page must carry.
 - **Swimwear, underwear and lingerie are refused.**

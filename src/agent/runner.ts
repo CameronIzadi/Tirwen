@@ -67,8 +67,8 @@ export interface RunnerDeps {
   timerSettings?: TimerSettings;
   /** Keeps the pictures she sends. Left out, a text's attachments are counted as not kept. */
   pictures?: PictureKeeper | undefined;
-  /** How many of her recent pictures a run of her own is shown, and from how far back. */
-  picturesShown?: { max: number; hours: number } | undefined;
+  /** The most pictures of the message that started a run that the run is shown. */
+  picturesShown?: { max: number } | undefined;
   /**
    * The limits on making pictures, and the way to start making a recorded request in the
    * background. Left out, no image maker is wired and the tool says so.
@@ -138,6 +138,13 @@ export const RETRY_COOLDOWN_SECONDS = 10;
 /** What a job fails with when her oldest event failed too recently to try again. */
 export const RETRY_TOO_SOON =
   "the customer's oldest event failed a moment ago and is not tried again yet";
+
+/** The plain ids in a list a tool wrote into its own result. */
+function idsIn(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((entry): entry is string => typeof entry === "string")
+    : [];
+}
 
 /**
  * One short run per event. Nothing stays awake between events: the run loads what it needs
@@ -401,6 +408,8 @@ export class Runner {
           herWords: thread.herWords,
           firstMessage: thread.first,
           herText: true,
+          // The pictures just claimed for this event's message, and no others.
+          startedPictures: media.flatMap((entry) => ("picture" in entry ? [entry.picture] : [])),
         });
         // After the run, so the reply to her text has gone first: the provider shares a
         // card only into a chat the line has written in. The outbox checks everything
@@ -478,6 +487,8 @@ export class Runner {
       firstMessage?: boolean | undefined;
       /** True when her own text started this run, so it must not end with nothing said. */
       herText?: boolean | undefined;
+      /** The ids of the pictures that came with the message that started this run. */
+      startedPictures?: readonly string[] | undefined;
     },
   ): Promise<RunSummary> {
     const { clock } = this.deps;
@@ -548,12 +559,15 @@ export class Runner {
       firstMessage: input.firstMessage,
       resultsSent: toolContext.resultsSent,
       picturesShown: this.deps.picturesShown,
+      startedPictures: input.startedPictures,
     });
     // The bytes of the pictures those messages name, loaded once and held for this run
     // only. They travel beside the messages to the model and are in no record of the run.
+    // The pictures a tool result hands over later in the run are added to both.
     const named = context.messages.flatMap((message) =>
       message.role === "user" ? (message.pictures ?? []) : [],
     );
+    toolContext.picturesInView = new Set(named);
     let shown =
       named.length > 0 && this.deps.pictures
         ? await this.deps.pictures.load(scope, named)
@@ -674,11 +688,29 @@ export class Runner {
         called.count += 1;
         called.failed ||= output.ok !== true;
         onlySentReplies &&= toolCall.name === "reply_to_customer" && output.ok === true;
-        transcript.push({ role: "tool", callId: toolCall.id, content: JSON.stringify(output) });
+        // The tool said which of her photos may be looked at. The runner, not the tool,
+        // fetches them, through the keeper and in her scope, and hands them to the model
+        // with that result. The transcript and the trace hold the ids and never the bytes.
+        const looked =
+          toolCall.name === "look_at_pictures" && output.ok === true && this.deps.pictures
+            ? idsIn(output.pictures)
+            : [];
+        if (looked.length > 0 && this.deps.pictures) {
+          named.push(...looked);
+          const more = await this.deps.pictures.load(scope, looked);
+          shown = new Map([...(shown ?? []), ...more]);
+        }
+        transcript.push({
+          role: "tool",
+          callId: toolCall.id,
+          content: JSON.stringify(output),
+          ...(looked.length > 0 ? { pictures: looked } : {}),
+        });
         await trace.record("tool_result", { callId: toolCall.id, output }, toolCall.name);
       }
-      // She asked for her photos to be deleted, so the bytes loaded when the run began
-      // must not go to the model again. The keeper hands back nothing for a deleted one.
+      // She asked for her photos to be deleted, so the bytes loaded in this run, with her
+      // message or with a tool's result, must not go to the model again. The keeper hands
+      // back nothing for a deleted one.
       if (deletedHers && shown && this.deps.pictures) {
         shown = await this.deps.pictures.load(scope, named);
       }

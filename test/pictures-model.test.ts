@@ -202,11 +202,13 @@ describe("the settings for pictures", () => {
       PICTURE_MAX_BYTES: 15_000_000,
       PICTURES_PER_TEXT_MAX: 6,
       PICTURES_SHOWN_MAX: 8,
-      PICTURES_SHOWN_HOURS: 48,
       MODEL_PICTURE_DETAIL: "high",
       LINQ_FORGET_MEDIA: true,
     });
     expect(env({}).PICTURES_DIR).toBeUndefined();
+    // How far back a photo is shown is no longer a setting: one is shown only with the
+    // message it came with. The old name is not read.
+    expect(env({ PICTURES_SHOWN_HOURS: "48" })).not.toHaveProperty("PICTURES_SHOWN_HOURS");
     expect(env({ LINQ_FORGET_MEDIA: "false" }).LINQ_FORGET_MEDIA).toBe(false);
     expect(env({ PICTURE_KEEP_DAYS: "90" }).PICTURE_KEEP_DAYS).toBe(90);
   });

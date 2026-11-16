@@ -996,15 +996,21 @@ describe("ids inside a list", () => {
   });
   const entry = (uses: unknown[]) => ({ label: "Monday", description: "A red coat.", uses });
 
-  it("reads the two tools that take a list, so the shared step covers them", () => {
+  it("reads the three tools that take a list, so the shared step covers them", () => {
     const names = ALL.filter((spec) =>
       Object.values(flatShape(spec.parameters)?.properties ?? {}).some(
         (property) => property.type === "array",
       ),
     ).map((spec) => spec.name);
-    expect(names.sort()).toEqual(["make_pictures", "show_products"]);
+    expect(names.sort()).toEqual(["look_at_pictures", "make_pictures", "show_products"]);
     // And the four tools of pictures and products are among the tools every check above walks.
-    for (const name of ["find_products", "show_products", "make_pictures", "delete_my_pictures"]) {
+    for (const name of [
+      "find_products",
+      "show_products",
+      "make_pictures",
+      "delete_my_pictures",
+      "look_at_pictures",
+    ]) {
       expect(ALL.map((spec) => spec.name)).toContain(name);
     }
   });

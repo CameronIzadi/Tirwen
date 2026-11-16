@@ -136,6 +136,23 @@ const firstThen =
   (request, outputs) =>
     request.model === SOL ? acting(request, outputs) : outputs.length === 0 ? first() : undefined;
 
+/**
+ * The same, in a run that is shown no photo by itself: the first model looks at her two
+ * photos first, which is not a tool that acts, and then asks for what `first` says. The
+ * acting model is given the step with the photos in it, and its own turns count from there.
+ */
+const lookThen =
+  (s: Started, first: () => ReturnType<typeof call>[], acting: Turn): Turn =>
+  (request, outputs) => {
+    if (request.model === SOL) {
+      return acting(request, outputs.slice(1));
+    }
+    if (outputs.length === 0) {
+      return [call("look_at_pictures", { picture_ids: [s.her, s.clothes] })];
+    }
+    return outputs.length === 1 ? first() : undefined;
+  };
+
 const inWords =
   (text: string): Turn =>
   (_request, outputs) =>
@@ -217,7 +234,8 @@ describe("which picture and product tools act", () => {
 describe("an answer of the first model that asks for pictures", () => {
   it("is set aside whole: no request is recorded, no picture is made, and the acting model sees the same photos", async () => {
     const s = await start({ two: true });
-    s.turns[DRESS] = firstThen(
+    s.turns[DRESS] = lookThen(
+      s,
       () => [call("make_pictures", { pictures: twoDays(s) })],
       inWords("Tell me more about the week first."),
     );
@@ -229,10 +247,14 @@ describe("an answer of the first model that asks for pictures", () => {
     expect(s.maker.made).toEqual([]);
     expect(s.h.messaging.bodies(s.phone).at(-1)).toBe("Tell me more about the week first.");
 
-    // The first model, then the acting model for the same step and for the one after.
+    // The first model looks at her photos and then asks for pictures. Then the acting
+    // model, for the same step and for the one after.
     const asked = requestsOf(s, DRESS);
-    expect(asked.map((request) => request.model)).toEqual([TERRA, SOL, SOL]);
-    const [first, ...rest] = asked;
+    expect(asked.map((request) => request.model)).toEqual([TERRA, TERRA, SOL, SOL]);
+    const [looking, first, ...rest] = asked;
+    // The photos came with an earlier message, so the run is shown none until it asks.
+    expect(looking?.pictures?.size ?? 0).toBe(0);
+    expect(first?.messages.at(-1)).toMatchObject({ role: "tool", pictures: [s.her, s.clothes] });
     expect([...(first?.pictures?.keys() ?? [])].sort()).toEqual([s.her, s.clothes].sort());
     for (const request of rest) {
       expect([...(request.pictures?.keys() ?? [])]).toEqual([...(first?.pictures?.keys() ?? [])]);
@@ -265,7 +287,8 @@ describe("an answer of the first model that asks for pictures", () => {
 
   it("makes the pictures once when the acting model asks for them too", async () => {
     const s = await start({ two: true });
-    s.turns[DRESS] = firstThen(
+    s.turns[DRESS] = lookThen(
+      s,
       () => [call("make_pictures", { pictures: twoDays(s) })],
       (_request, outputs) =>
         outputs.length === 0
@@ -280,8 +303,8 @@ describe("an answer of the first model that asks for pictures", () => {
     const rows = await s.scope.run((tx) => tx.select().from(pictureMakes));
     expect(rows.map((row) => row.status)).toEqual(["made", "made"]);
     expect(s.maker.made).toHaveLength(2);
-    // Every request of the run carried her photos, whichever model it went to.
-    for (const request of requestsOf(s, DRESS)) {
+    // Every request after the look carried her photos, whichever model it went to.
+    for (const request of requestsOf(s, DRESS).slice(1)) {
       expect([...(request.pictures?.keys() ?? [])].sort()).toEqual([s.her, s.clothes].sort());
     }
   });
@@ -323,7 +346,8 @@ describe("an answer of the first model that asks to delete her pictures", () => 
 
   it("deletes them at the acting model's word, and hands no model her photos afterwards", async () => {
     const s = await start({ two: true });
-    s.turns[DELETE] = firstThen(
+    s.turns[DELETE] = lookThen(
+      s,
       () => [call("delete_my_pictures", {})],
       (_request, outputs) => (outputs.length === 0 ? [call("delete_my_pictures", {})] : undefined),
     );
@@ -331,8 +355,12 @@ describe("an answer of the first model that asks to delete her pictures", () => 
     const rows = await s.scope.run((tx) => tx.select().from(pictures));
     expect(rows.every((row) => row.deletedAt !== null)).toBe(true);
     expect(s.h.messaging.bodies(s.phone).at(-1)).toBe(picturesDeletedText(2));
-    const [first, acting, after] = requestsOf(s, DELETE);
+    const [, first, acting, after] = requestsOf(s, DELETE);
     expect([first?.model, acting?.model, after?.model]).toEqual([TERRA, SOL, SOL]);
+    // The result that handed the photos over still names them. Their bytes are gone.
+    expect(after?.messages.some((message) => message.role === "tool" && message.pictures)).toBe(
+      true,
+    );
     // Both models were shown her photos for the step that decided, and nobody after it.
     expect(first?.pictures?.size).toBe(2);
     expect([...(acting?.pictures?.keys() ?? [])]).toEqual([...(first?.pictures?.keys() ?? [])]);

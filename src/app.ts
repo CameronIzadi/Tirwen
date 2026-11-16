@@ -365,7 +365,7 @@ export function createTirwen(config: Config, overrides: Overrides = {}): Tirwen 
     timers: new TimerHandlers({ outbox, clock, more: watchHandlers({ outbox, clock, booking }) }),
     timerSettings,
     pictures,
-    picturesShown: { max: config.PICTURES_SHOWN_MAX, hours: config.PICTURES_SHOWN_HOURS },
+    picturesShown: { max: config.PICTURES_SHOWN_MAX },
     // Only where there is a maker and somewhere to keep what it makes.
     pictureMaking:
       imageMaker && blobs

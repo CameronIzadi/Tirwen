@@ -53,7 +53,17 @@ const LABEL_TOOLS: [RunLabel, readonly string[]][] = [
     ],
   ],
   // Deleting her kept pictures is about what Tirwen holds for her, so it is counted here.
-  ["remembering", ["update_card", "add_business", "remember_observation", "delete_my_pictures"]],
+  // Looking at a photo she sent is about what Tirwen holds for her too.
+  [
+    "remembering",
+    [
+      "update_card",
+      "add_business",
+      "remember_observation",
+      "delete_my_pictures",
+      "look_at_pictures",
+    ],
+  ],
 ];
 
 /**
