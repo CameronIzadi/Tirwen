@@ -1,7 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import postgres from "postgres";
-import type { ModelRequest, ModelResponse } from "../src/agent/model.js";
+import {
+  lastSaid,
+  type ModelRequest,
+  type ModelResponse,
+  stateNoteOf,
+} from "../src/agent/model.js";
 import { type Script, ScriptedModel } from "../src/agent/models/scripted.js";
 import { decideCall, type Grant } from "../src/agent/policy.js";
 import { createTirwen, type Tirwen } from "../src/app.js";
@@ -345,7 +350,7 @@ export function callGrant(): Grant {
 /** A script for a model that sends one reply per run and then stops, as a real model would. */
 export function replyOnce(text: string): Script {
   return (request) =>
-    request.messages.at(-1)?.role === "tool"
+    lastSaid(request)?.role === "tool"
       ? { toolCalls: [] }
       : {
           toolCalls: [
@@ -367,7 +372,7 @@ export function toolOutputs(request: ModelRequest): Record<string, unknown>[] {
 
 /** The id of the first business listed in what the model was told it knows. */
 export function knownBusinessId(request: ModelRequest): string | undefined {
-  return /"business_id": "([0-9a-f-]{36})"/.exec(request.system)?.[1];
+  return /"business_id": "([0-9a-f-]{36})"/.exec(stateNoteOf(request))?.[1];
 }
 
 /** Everything the model was shown across a whole test, as one string, for "never saw X" checks. */
@@ -375,14 +380,15 @@ export function everythingTheModelSaw(model: ScriptedModel): string {
   return JSON.stringify(model.requests);
 }
 
-/** What a run was told it knows: the JSON that follows "What you know, as JSON:" in its system prompt. */
+/** What a run was told it knows: the JSON that follows "What you know, as JSON:" in the note code wrote for it. */
 export function whatTheModelKnows(request: ModelRequest): Record<string, unknown> {
   const marker = "What you know, as JSON:";
-  const at = request.system.indexOf(marker);
+  const note = stateNoteOf(request);
+  const at = note.indexOf(marker);
   if (at < 0) {
-    throw new Error("the system prompt holds no JSON of what the model knows");
+    throw new Error("the request holds no note with the JSON of what the model knows");
   }
-  return JSON.parse(request.system.slice(at + marker.length)) as Record<string, unknown>;
+  return JSON.parse(note.slice(at + marker.length)) as Record<string, unknown>;
 }
 
 /** One open time as the model is shown it, in a tool's output or in its context. */

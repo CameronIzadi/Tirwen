@@ -565,7 +565,7 @@ export class Runner {
 
     const transcript: ModelMessage[] = [...context.messages];
     const toolsUsed: string[] = [];
-    const usage: Required<RunUsage> = {
+    const usage: RunUsage & Required<Pick<RunUsage, "inputTokens" | "outputTokens" | "byModel">> = {
       inputTokens: 0,
       outputTokens: 0,
       // An object with no prototype, so that every model name is an ordinary key. On a
@@ -593,12 +593,25 @@ export class Runner {
         outputTokens: response.usage?.outputTokens ?? 0,
       };
       const sofar = usage.byModel[answering.model];
-      usage.byModel[answering.model] = {
+      const counts: TokenCounts = {
         inputTokens: (sofar?.inputTokens ?? 0) + spent.inputTokens,
         outputTokens: (sofar?.outputTokens ?? 0) + spent.outputTokens,
       };
       usage.inputTokens += spent.inputTokens;
       usage.outputTokens += spent.outputTokens;
+      // What was read from the provider's prompt cache and written to it, kept only when
+      // an answer said: a model that reports neither leaves no count behind, which is
+      // not the same as a count of zero.
+      for (const part of ["cachedInputTokens", "cacheWriteTokens"] as const) {
+        const said = response.usage?.[part];
+        if (sofar?.[part] !== undefined || said !== undefined) {
+          counts[part] = (sofar?.[part] ?? 0) + (said ?? 0);
+        }
+        if (said !== undefined) {
+          usage[part] = (usage[part] ?? 0) + said;
+        }
+      }
+      usage.byModel[answering.model] = counts;
       return response;
     };
     const maxSteps = this.deps.maxSteps ?? 6;

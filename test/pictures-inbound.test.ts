@@ -7,7 +7,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { attachmentsNotKeptLine, PICTURE_NOT_SHOWN_LINE } from "../src/agent/context.js";
-import type { ModelRequest } from "../src/agent/model.js";
+import { lastSaid, type ModelRequest } from "../src/agent/model.js";
 import { call, type Script, ScriptedModel } from "../src/agent/models/scripted.js";
 import { toolsFor } from "../src/agent/tools.js";
 import { createTirwen, type Tirwen } from "../src/app.js";
@@ -263,6 +263,9 @@ async function everythingStored(tirwen: Tirwen, customerId: string): Promise<str
   return JSON.stringify(rows);
 }
 
+/** Stands in for a request that was never made, so that an assertion on it fails plainly. */
+const NO_REQUEST = { messages: [] };
+
 describe("a text with a photo, through the signed Linq webhook", () => {
   it("keeps the picture sealed, stores its id on the event and the message, and shows it to the model, with no address and no bytes anywhere else", async () => {
     const original = await noisyJpeg();
@@ -321,7 +324,7 @@ describe("a text with a photo, through the signed Linq webhook", () => {
 
     // The model's request carries the bytes beside the messages, and the id on the message.
     const request = app.model.requests[0] as ModelRequest;
-    const last = request.messages.at(-1);
+    const last = lastSaid(request);
     expect(last).toEqual({
       role: "user",
       content: "what goes with this jacket?",
@@ -372,7 +375,7 @@ describe("a text with a photo, through the signed Linq webhook", () => {
     );
     expect(message?.body).toBe(ONLY_A_PICTURE);
     expect(message?.media).toHaveLength(1);
-    expect(app.model.requests[0]?.messages.at(-1)).toMatchObject({
+    expect(lastSaid(app.model.requests[0] ?? NO_REQUEST)).toMatchObject({
       role: "user",
       content: ONLY_A_PICTURE,
     });
@@ -401,7 +404,7 @@ describe("a text with a photo, through the signed Linq webhook", () => {
     // The stored words are hers alone. The line is in the model's view only.
     expect(message?.body).toBe("see these");
     const request = app.model.requests[0] as ModelRequest;
-    expect(request.messages.at(-1)).toEqual({
+    expect(lastSaid(request)).toEqual({
       role: "user",
       content:
         "see these\n[2 attachments came with this message and could not be kept. Only photos (JPEG, PNG, WebP, HEIC or AVIF) up to 15 MB can be read.]",
@@ -545,7 +548,7 @@ describe("where pictures cannot be kept", () => {
         .where(and(eq(messages.direction, "in"), eq(messages.body, "here"))),
     );
     expect(message?.media).toEqual([{ notKept: 3 }]);
-    expect(model.requests[before]?.messages.at(-1)).toEqual({
+    expect(lastSaid(model.requests[before] ?? NO_REQUEST)).toEqual({
       role: "user",
       content: `here\n${attachmentsNotKeptLine(3)}`,
     });
@@ -885,7 +888,7 @@ describe("nothing in a picture counts as her words", () => {
     // A screenshot of the list with "1" circled, say. Code never reads it.
     const { ids } = await textWithPictures(h, phone, { pictures: [await jpeg()] });
     const [request] = requestOf(h, ONLY_A_PICTURE);
-    expect(request?.messages.at(-1)).toMatchObject({ pictures: ids });
+    expect(lastSaid(request ?? NO_REQUEST)).toMatchObject({ pictures: ids });
     expect(calendar.bookings).toEqual([]);
     expect(await appointmentsOf(scope)).toEqual([]);
     expect((await actionsOfKind(scope, "booking.make")).map((row) => row.status)).toEqual([
@@ -936,7 +939,7 @@ describe("who is shown a picture", () => {
     });
     // Her own run was shown it.
     const [own] = requestOf(h, "this is the colour I want");
-    expect(own?.messages.at(-1)).toMatchObject({ pictures: ids });
+    expect(lastSaid(own ?? NO_REQUEST)).toMatchObject({ pictures: ids });
     expect(own?.pictures?.size).toBe(1);
 
     await h.text(phone, CALL_ASK);
@@ -1045,7 +1048,7 @@ describe("who is shown a picture", () => {
     const rows = await scope.run((tx) => tx.select().from(pictures));
     expect(rows.map((row) => row.id)).toEqual(ids);
     const [request] = requestOf(h, "does this suit me?");
-    expect(request?.messages.at(-1)).toMatchObject({ pictures: ids });
+    expect(lastSaid(request ?? NO_REQUEST)).toMatchObject({ pictures: ids });
     expect(request?.pictures?.size).toBe(1);
   });
 });

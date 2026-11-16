@@ -92,7 +92,7 @@ describe("the OpenAI client", () => {
     expect(response).toEqual({
       text: "Hi.",
       toolCalls: [],
-      usage: { inputTokens: 11, outputTokens: 7 },
+      usage: { inputTokens: 11, outputTokens: 7, cachedInputTokens: 0, cacheWriteTokens: 0 },
     });
     expect(sent).toHaveLength(1);
     expect(sent[0]?.url).toBe(URL_DEFAULT);
@@ -194,7 +194,7 @@ describe("the OpenAI client", () => {
     expect(response).toEqual({
       text: undefined,
       toolCalls: [],
-      usage: { inputTokens: 10, outputTokens: 1 },
+      usage: { inputTokens: 10, outputTokens: 1, cachedInputTokens: 0, cacheWriteTokens: 0 },
     });
     expect("text" in response && response.text !== undefined).toBe(false);
   });
@@ -223,7 +223,7 @@ describe("the OpenAI client", () => {
       toolCalls: [
         { id: "call_live_1", name: "reply_to_customer", arguments: '{"text":"Which salon?"}' },
       ],
-      usage: { inputTokens: 900, outputTokens: 40 },
+      usage: { inputTokens: 900, outputTokens: 40, cachedInputTokens: 0, cacheWriteTokens: 0 },
     });
   });
 
@@ -305,7 +305,8 @@ const ASK = "Can you get me a gel mani at Halo Nails this week? Their number is 
  * a call's report it passes the news on. It reads the request the way OpenAI would receive it.
  */
 function bookingAnswers(sent: Sent): Json {
-  const input = sent.json.input as Json[];
+  // The note code writes stands last in a run's first request. It is not what was said.
+  const input = (sent.json.input as Json[]).filter((item) => item.role !== "developer");
   const last = input.at(-1);
   const outputs = input.flatMap((item) =>
     item.type === "function_call_output" ? [JSON.parse(String(item.output)) as Json] : [],
@@ -699,7 +700,8 @@ const completed = (output: unknown, usage?: unknown): Json => ({
   ...(usage === undefined ? {} : { usage }),
 });
 const ITEM_ERROR = "the model's response had an output item that was unfinished or malformed";
-const USAGE_ERROR = "the model's response had token counts that were not whole numbers";
+const USAGE_ERROR =
+  "the model's response had token counts that were not whole numbers or did not add up";
 
 describe("the items of a completed response", () => {
   it("refuses the whole response when one item is unfinished or malformed", async () => {
@@ -813,6 +815,14 @@ describe("the token counts of a completed response", () => {
         { input_tokens: { valueOf: 3 } },
         { input_tokens: true },
         { input_tokens: 3, output_tokens: "PRIVATE42" },
+        // The counts of the prompt cache are held to the same rule, and to the input's size.
+        { input_tokens: 10, input_tokens_details: { cached_tokens: "PRIVATE42" } },
+        { input_tokens: 10, input_tokens_details: { cache_write_tokens: 1.5 } },
+        { input_tokens: 10, input_tokens_details: { cached_tokens: -1 } },
+        { input_tokens: 10, input_tokens_details: "PRIVATE42" },
+        { input_tokens: 10, input_tokens_details: [4] },
+        { input_tokens: 10, input_tokens_details: { cached_tokens: 6, cache_write_tokens: 5 } },
+        { input_tokens_details: { cache_write_tokens: 1 } },
         "PRIVATE42",
         7,
         [3, 4],
@@ -836,19 +846,35 @@ describe("the token counts of a completed response", () => {
     const cases: [unknown, unknown][] = [
       [
         { input_tokens: 0, output_tokens: 0 },
-        { inputTokens: 0, outputTokens: 0 },
+        { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, cacheWriteTokens: 0 },
       ],
-      [{ input_tokens: 5 }, { inputTokens: 5, outputTokens: 0 }],
-      [{}, { inputTokens: 0, outputTokens: 0 }],
+      [
+        { input_tokens: 5 },
+        { inputTokens: 5, outputTokens: 0, cachedInputTokens: 0, cacheWriteTokens: 0 },
+      ],
+      [{}, { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, cacheWriteTokens: 0 }],
       [
         {
           input_tokens: 10,
           output_tokens: 1,
-          input_tokens_details: { cached_tokens: "any" },
+          input_tokens_details: null,
           output_tokens_details: { reasoning_tokens: -1 },
           total_tokens: "11",
         },
-        { inputTokens: 10, outputTokens: 1 },
+        { inputTokens: 10, outputTokens: 1, cachedInputTokens: 0, cacheWriteTokens: 0 },
+      ],
+      // The caching guide's own example: 12,000 in, 4,000 read from the cache, 7,000 written.
+      [
+        {
+          input_tokens: 12_000,
+          output_tokens: 3,
+          input_tokens_details: { cached_tokens: 4000, cache_write_tokens: 7000, other: "x" },
+        },
+        { inputTokens: 12_000, outputTokens: 3, cachedInputTokens: 4000, cacheWriteTokens: 7000 },
+      ],
+      [
+        { input_tokens: 9, input_tokens_details: { cached_tokens: 9 } },
+        { inputTokens: 9, outputTokens: 0, cachedInputTokens: 9, cacheWriteTokens: 0 },
       ],
       [null, undefined],
     ];
@@ -1016,7 +1042,12 @@ describe("the size of a token count", () => {
     const top = 1_000_000_000;
     const { fn } = fakeFetch(() => completed([], { input_tokens: top, output_tokens: top }));
     const response = await new OpenAIModel({ apiKey: DUMMY_KEY, fetch: fn }).respond(request);
-    expect(response.usage).toEqual({ inputTokens: top, outputTokens: top });
+    expect(response.usage).toEqual({
+      inputTokens: top,
+      outputTokens: top,
+      cachedInputTokens: 0,
+      cacheWriteTokens: 0,
+    });
 
     for (const usage of [
       { input_tokens: top + 1 },

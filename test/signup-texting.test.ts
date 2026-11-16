@@ -1,3 +1,4 @@
+import { lastSaid, stateNoteOf } from "../src/agent/model.js";
 // The texting side of the website (docs/account.md, rules 15 and 19 to 21): a sign-up
 // code in her first text, turning away a number that has not signed up, her name, the
 // welcome and the contact card.
@@ -481,9 +482,11 @@ describe("her name and the welcome (rules 17 and 19)", () => {
     await h.text(phone, await signUp(h, "Maya"));
     await h.text(phone, "book me a haircut");
     const [first, second] = [h.model.requests[0], h.model.requests.at(-1)];
-    expect(first?.system).toContain("This is her first message to you.");
-    expect(first?.system).toContain("say in one line who you are");
-    expect(second?.system).not.toContain("This is her first message to you.");
+    const note = (request: typeof first) => stateNoteOf(request ?? { messages: [] });
+    expect(note(first)).toContain("This is her first message to you.");
+    expect(note(first)).toContain("say in one line who you are");
+    expect(note(second)).toContain("What you know, as JSON:");
+    expect(JSON.stringify(second)).not.toContain("This is her first message to you.");
     // No fixed welcome exists: what she got is what the model wrote.
     expect(h.messaging.bodies(phone)[0]).toBe("Welcome, Maya!");
     // The rules on her name are in every run.
@@ -499,7 +502,7 @@ describe("her name and the welcome (rules 17 and 19)", () => {
     const h = harness(database, {
       signUpRequired: true,
       script: (request) => {
-        const last = request.messages.at(-1);
+        const last = lastSaid(request);
         if (last?.role === "tool") {
           return { toolCalls: [] };
         }

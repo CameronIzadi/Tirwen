@@ -169,6 +169,10 @@ export function toolsOfRun(outcome: string | null, steps: readonly StepRow[]): s
   );
 }
 
+/** What stands over the note code wrote for a run, where a run's context is shown. */
+export const STATE_LABEL =
+  "written by code for this run, not a message from her: the time and what the model was told it knows";
+
 function renderStep(step: StepRow): string {
   // Which model answered, where the step says. Steps from before 2026-11-15 do not.
   const by = typeof step.content.model === "string" ? ` by ${escapeHtml(step.content.model)}` : "";
@@ -186,9 +190,22 @@ function renderStep(step: StepRow): string {
     )}</div>`;
   }
   if (step.kind === "context") {
-    return `<div class="step"><details><summary>Context given to the model</summary>${pre(
+    // The note code wrote for the run is set apart, so a reader cannot take it for one of
+    // her messages. A run from before 2026-11-16 has none: its state was in the rules.
+    const given = Array.isArray(step.content.messages) ? step.content.messages : [];
+    const isState = (entry: unknown) => isRecord(entry) && entry.role === "state";
+    const said = given.filter((entry) => !isState(entry));
+    const notes = given
+      .filter(isState)
+      .map(
+        (entry) =>
+          `<div class="meta">${STATE_LABEL}</div>${pre(isRecord(entry) ? entry.content : "")}`,
+      );
+    return `<div class="step"><details><summary>Context given to the model</summary><div class="meta">the rules, the same for every customer</div>${pre(
       step.content.system,
-    )}${pre(step.content.messages)}</details></div>`;
+    )}<div class="meta">the conversation as the model was given it</div>${pre(
+      Array.isArray(step.content.messages) ? said : step.content.messages,
+    )}${notes.join("")}</details></div>`;
   }
   if (step.kind === "model" || setAside) {
     const text =
@@ -214,6 +231,13 @@ function renderRun(run: RunRow, steps: readonly StepRow[]): string {
     `${run.steps} model turns`,
     `${usage.inputTokens ?? 0} tokens in`,
     `${usage.outputTokens ?? 0} tokens out`,
+    // Parts of the tokens in. Left out for a run whose model did not say.
+    ...(usage.cachedInputTokens === undefined
+      ? []
+      : [`${usage.cachedInputTokens} of them read from the prompt cache`]),
+    ...(usage.cacheWriteTokens === undefined
+      ? []
+      : [`${usage.cacheWriteTokens} of them written to it`]),
     // Per model, so the cost of each can be told apart. Older runs have totals only.
     ...Object.entries(usage.byModel ?? {}).map(
       ([model, counts]) => `${model}: ${counts.inputTokens} in, ${counts.outputTokens} out`,

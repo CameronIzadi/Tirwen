@@ -230,6 +230,13 @@ export const events = pgTable(
 export interface TokenCounts {
   inputTokens: number;
   outputTokens: number;
+  /**
+   * Input tokens the provider read from its prompt cache, and input tokens it wrote there.
+   * Both are parts of inputTokens. Left out on runs from before 2026-11-16, and when the
+   * model's answers did not say.
+   */
+  cachedInputTokens?: number;
+  cacheWriteTokens?: number;
 }
 
 export interface RunUsage extends Partial<TokenCounts> {

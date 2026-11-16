@@ -11,7 +11,7 @@ import {
   runEval,
   totalsOf,
 } from "../scripts/eval-lib.js";
-import type { ModelRequest } from "../src/agent/model.js";
+import { type ModelRequest, stateNoteOf } from "../src/agent/model.js";
 import { ScriptedModel } from "../src/agent/models/scripted.js";
 
 // The eval is the one script that may reach the OpenAI API. These tests hold it to its
@@ -746,7 +746,7 @@ describe("the eval's dry run", () => {
       ],
     });
     const offerId = (request: ModelRequest) =>
-      /"offer_id": "([0-9a-f-]{36})"/.exec(request.system)?.[1];
+      /"offer_id": "([0-9a-f-]{36})"/.exec(stateNoteOf(request))?.[1];
     const model = new ScriptedModel((request) => {
       const said = started(request);
       const outputs = tools(request);

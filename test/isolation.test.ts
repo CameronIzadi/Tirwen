@@ -1,5 +1,6 @@
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { lastSaid } from "../src/agent/model.js";
 import { call } from "../src/agent/models/scripted.js";
 import { allowMessageToCustomer } from "../src/agent/policy.js";
 import type { Database } from "../src/db/client.js";
@@ -34,7 +35,7 @@ afterAll(async () => {
 async function twoCustomers() {
   const h = harness(database, {
     script: (request) => {
-      const last = request.messages.at(-1);
+      const last = lastSaid(request);
       if (last?.role !== "user") {
         return { toolCalls: [] };
       }

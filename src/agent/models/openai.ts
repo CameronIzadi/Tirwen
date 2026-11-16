@@ -29,7 +29,7 @@ type ContentPart =
   | { type: "input_image"; image_url: string; detail: PictureDetail };
 
 type InputItem =
-  | { role: "user" | "assistant"; content: string }
+  | { role: "user" | "assistant" | "developer"; content: string }
   | { role: "user"; content: ContentPart[] }
   | { type: "function_call"; call_id: string; name: string; arguments: string }
   | { type: "function_call_output"; call_id: string; output: string };
@@ -77,6 +77,21 @@ const KNOWN_STATUSES = ["completed", "failed", "in_progress", "cancelled", "queu
  * is not the assistant's or has text that is not a string, when an item is not an object
  * with a type, or when a token count is not a whole number from 0 to 1,000,000,000), the
  * app's own server, and any other effort. Items of other types are not checked.
+ *
+ * THE LAYOUT OF A REQUEST SINCE 2026-11-16 HAS NEVER MET THE LIVE API. `instructions` now
+ * holds only the rules, the same for every customer. The time and what is known about her
+ * go as one input message of role `developer`, a plain string, placed after the
+ * conversation and before the run's own tool calls. The counts of cached and
+ * cache-written input are read from `usage.input_tokens_details` (`cached_tokens`,
+ * `cache_write_tokens`). All of this follows OpenAI's prompt-caching guide and Responses
+ * reference as the project lead read them through a fetch tool that day: caching is on by
+ * default for these models, one breakpoint is placed at the end of the latest user
+ * message or tool result, and a developer message later in the input is not one. No
+ * `prompt_cache_key` and no other caching parameter is sent, on purpose: a key for each
+ * customer would stop customers sharing the cached tools and rules. Not known until a
+ * real run: whether the API accepts a developer message in that place, whether the model
+ * reads it as intended, and how much of a run's first request is in fact read from the
+ * cache.
  *
  * The effort and output cap parameters (`reasoning.effort`, `max_output_tokens`) and the
  * `incomplete` status follow OpenAI's reference as read on 2026-11-14.
@@ -306,10 +321,28 @@ function readUsage(usage: unknown): ModelResponse["usage"] {
   if (!isRecord(usage)) {
     throw new Error(MALFORMED_USAGE);
   }
-  return { inputTokens: count(usage.input_tokens), outputTokens: count(usage.output_tokens) };
+  const inputTokens = count(usage.input_tokens);
+  // No details at all means nothing was read from the cache and nothing written to it.
+  const details = usage.input_tokens_details;
+  if (details !== undefined && details !== null && !isRecord(details)) {
+    throw new Error(MALFORMED_USAGE);
+  }
+  const cachedInputTokens = count(details?.cached_tokens);
+  const cacheWriteTokens = count(details?.cache_write_tokens);
+  // Both are parts of the input. Parts larger than the whole are not counts to add up.
+  if (cachedInputTokens + cacheWriteTokens > inputTokens) {
+    throw new Error(MALFORMED_USAGE);
+  }
+  return {
+    inputTokens,
+    outputTokens: count(usage.output_tokens),
+    cachedInputTokens,
+    cacheWriteTokens,
+  };
 }
 
-const MALFORMED_USAGE = "the model's response had token counts that were not whole numbers";
+const MALFORMED_USAGE =
+  "the model's response had token counts that were not whole numbers or did not add up";
 
 function count(value: unknown): number {
   if (value === undefined) {
@@ -373,6 +406,9 @@ function toInputItems(
       return [{ role: "user", content: message.content }];
     case "assistant":
       return [{ role: message.role, content: message.content }];
+    case "state":
+      // Code's note for the run, never her message: a developer message, as a plain string.
+      return [{ role: "developer", content: message.content }];
     case "assistant_tool_calls":
       return message.calls.map((call) => ({
         type: "function_call",

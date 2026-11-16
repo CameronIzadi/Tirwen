@@ -1,4 +1,11 @@
-import type { ModelClient, ModelRequest, ModelResponse, ToolCall } from "../model.js";
+import {
+  lastSaid,
+  type ModelClient,
+  type ModelRequest,
+  type ModelResponse,
+  stateNoteOf,
+  type ToolCall,
+} from "../model.js";
 
 let counter = 0;
 function toolCall(name: string, args: Record<string, unknown>): ToolCall {
@@ -13,7 +20,9 @@ function toolCall(name: string, args: Record<string, unknown>): ToolCall {
  */
 export class DemoModel implements ModelClient {
   async respond(request: ModelRequest): Promise<ModelResponse> {
-    const last = request.messages.at(-1);
+    // The note code wrote stands last in a run's first question. It is not what was said.
+    const last = lastSaid(request);
+    const known = stateNoteOf(request);
     const offered = new Set(request.tools.map((tool) => tool.name));
 
     // After a tool result: decide the next step from what the tool said.
@@ -145,7 +154,7 @@ export class DemoModel implements ModelClient {
       /\bhaircut\b/i.test(text) &&
       /\bsaturday\b/i.test(text)
     ) {
-      const saturday = comingSaturday(nowIn(request.system), timezoneIn(request.system));
+      const saturday = comingSaturday(nowIn(known), timezoneIn(known));
       return {
         toolCalls: [
           toolCall("find_open_times", {
@@ -161,7 +170,7 @@ export class DemoModel implements ModelClient {
     // This only matches words. Code decides for itself whether her words pick that time.
     if (offered.has("book_offer") && !phone) {
       const said = text.toLowerCase();
-      const picked = openTimesIn(request.system).filter((offer) => {
+      const picked = openTimesIn(known).filter((offer) => {
         const place = offer.business.toLowerCase().split(" ")[0] ?? "";
         const person = offer.person.toLowerCase();
         return place !== "" && person !== "" && said.includes(place) && said.includes(person);
@@ -197,7 +206,7 @@ export class DemoModel implements ModelClient {
     // the number. Code decides for itself whether her words pick that place.
     const option = /^\s*#?([1-9]\d?)\s*$/.exec(text);
     if (offered.has("call_place") && option) {
-      const picked = placesIn(request.system).find((place) => place.option === Number(option[1]));
+      const picked = placesIn(known).find((place) => place.option === Number(option[1]));
       const ask = userTexts(request).find((said) => /\bfind me\b/i.test(said)) ?? "";
       if (picked) {
         return {
@@ -276,7 +285,7 @@ export function comingSaturday(now: Date, timezone: string): { from: Date; to: D
   return { from: new Date(midnight), to: new Date(midnight + 86_400_000) };
 }
 
-/** The time on the "Now:" line of the system prompt. */
+/** The time on the "Now:" line of the note code wrote. */
 function nowIn(system: string): Date {
   const stamp = /^Now: (\S+)/m.exec(system)?.[1];
   const now = stamp ? new Date(stamp) : new Date();
@@ -294,7 +303,7 @@ function timezoneIn(system: string): string {
   }
 }
 
-/** The open times the system prompt says she was shown and can still pick from. */
+/** The open times the note code wrote says she was shown and can still pick from. */
 function openTimesIn(system: string): { offer_id: string; business: string; person: string }[] {
   const marker = "What you know, as JSON:";
   const at = system.indexOf(marker);
@@ -318,7 +327,7 @@ function openTimesIn(system: string): { offer_id: string; business: string; pers
   });
 }
 
-/** The places the system prompt says she was shown and can still pick from. */
+/** The places the note code wrote says she was shown and can still pick from. */
 function placesIn(system: string): { place_id: string; option: number }[] {
   const marker = "What you know, as JSON:";
   const at = system.indexOf(marker);

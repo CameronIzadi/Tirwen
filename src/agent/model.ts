@@ -29,6 +29,12 @@ export type ModelMessage =
       pictures?: string[];
     }
   | { role: "assistant"; content: string }
+  /**
+   * The note code writes for a run: the time and what is known, as JSON. It is the last
+   * item of a run's context, after the conversation, and it is never her message. A
+   * provider is sent it as a developer message, not a user one.
+   */
+  | { role: "state"; content: string }
   | { role: "assistant_tool_calls"; calls: ToolCall[] }
   | { role: "tool"; callId: string; content: string };
 
@@ -41,6 +47,7 @@ export type ReasoningEffort = "none" | "minimal" | "low" | "medium" | "high" | "
 
 export interface ModelRequest {
   model: string;
+  /** The rules: the same for every customer and every run of one kind. */
   system: string;
   messages: ModelMessage[];
   tools: ToolSpec[];
@@ -57,7 +64,42 @@ export interface ModelRequest {
 export interface ModelResponse {
   text?: string | undefined;
   toolCalls: ToolCall[];
-  usage?: { inputTokens: number; outputTokens: number } | undefined;
+  usage?:
+    | {
+        inputTokens: number;
+        outputTokens: number;
+        /** Input tokens read from the provider's prompt cache. A part of inputTokens. */
+        cachedInputTokens?: number | undefined;
+        /** Input tokens written to that cache. A part of inputTokens. */
+        cacheWriteTokens?: number | undefined;
+      }
+    | undefined;
+}
+
+/** The note code wrote for the run this request belongs to, or "" when it holds none. */
+export function stateNoteOf(request: Pick<ModelRequest, "messages">): string {
+  for (const message of request.messages) {
+    if (message.role === "state") {
+      return message.content;
+    }
+  }
+  return "";
+}
+
+/**
+ * The last thing said in a request: its last item that is not the note code wrote. On a
+ * run's first question that is the message, or the outside report, that started the run.
+ */
+export function lastSaid(
+  request: Pick<ModelRequest, "messages">,
+): Exclude<ModelMessage, { role: "state" }> | undefined {
+  for (let at = request.messages.length - 1; at >= 0; at -= 1) {
+    const message = request.messages[at];
+    if (message && message.role !== "state") {
+      return message;
+    }
+  }
+  return undefined;
 }
 
 export interface ModelClient {

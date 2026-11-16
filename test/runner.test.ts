@@ -1,7 +1,12 @@
 import { asc, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CONTACT_CARD_LINE } from "../src/actions/outbox.js";
-import type { ModelRequest, ModelResponse } from "../src/agent/model.js";
+import {
+  lastSaid,
+  type ModelRequest,
+  type ModelResponse,
+  stateNoteOf,
+} from "../src/agent/model.js";
 import { call, type Script } from "../src/agent/models/scripted.js";
 import { RETRY_TOO_SOON } from "../src/agent/runner.js";
 import type { Database } from "../src/db/client.js";
@@ -99,7 +104,7 @@ describe("one run per event", () => {
   it("shows the model her own history and card, and nothing of another customer's", async () => {
     const h = harness(database, {
       script: (request) => {
-        const last = request.messages.at(-1);
+        const last = lastSaid(request);
         if (last?.role === "user" && last.content.startsWith("My name is")) {
           return { toolCalls: [call("update_card", { field: "name", value: "Priya" })] };
         }
@@ -260,7 +265,7 @@ describe("one run per event", () => {
 
     h.messaging.mode = "ok";
     await h.text(phone, "hello?");
-    const shown = h.model.requests.at(-1)?.system ?? "";
+    const shown = stateNoteOf(h.model.requests.at(-1) ?? { messages: [] });
     expect(shown).toContain("texts_to_her_that_did_not_go_through");
     expect(shown).toContain("Your appointment is confirmed.");
   });
@@ -1057,7 +1062,8 @@ describe("which model answers", () => {
     expect(h.model.requests.map((request) => request.model)).toEqual([TERRA, TERRA, SOL, SOL, SOL]);
     // Both models are told it is her first message: the acting model gets the same step.
     for (const request of h.model.requests) {
-      expect(request.system).toContain("This is her first message to you.");
+      expect(stateNoteOf(request)).toContain("This is her first message to you.");
+      expect(request.system).not.toContain("This is her first message to you.");
     }
     expect(h.voice.calls).toHaveLength(1);
     // The card goes after the run's reply, once, whichever model the run ended on.

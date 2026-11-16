@@ -1,3 +1,4 @@
+import { lastSaid } from "../src/agent/model.js";
 // The direct-booking flow, end to end, against the contract in docs/booking.md. Each
 // describe block is one bullet under "The rule" there. The tests assert on stored rows and
 // on what the stand-in calendar and the stand-in texting provider received, not on what the
@@ -3107,7 +3108,7 @@ describe("what the review of the merged code found", () => {
     });
     const h = harness(db(), {
       script: (request, turn) => {
-        const last = request.messages.at(-1);
+        const last = lastSaid(request);
         // After the refusal the model answers in plain words, with no tool call.
         return last?.role === "tool" && JSON.stringify(last).includes("inside a sentence")
           ? { toolCalls: [], text: "Give your name at reception." }
