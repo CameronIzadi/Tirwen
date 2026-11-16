@@ -7,7 +7,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { attachmentsNotKeptLine, PICTURE_NOT_SHOWN_LINE } from "../src/agent/context.js";
-import { lastSaid, type ModelRequest } from "../src/agent/model.js";
+import { lastSaid, type ModelRequest, withoutSentLine } from "../src/agent/model.js";
 import { call, type Script, ScriptedModel } from "../src/agent/models/scripted.js";
 import { toolsFor } from "../src/agent/tools.js";
 import { createTirwen, type Tirwen } from "../src/app.js";
@@ -32,6 +32,7 @@ import { PictureKeeper } from "../src/pictures/keeper.js";
 import { NO_PICTURES_TEXT, picturesDeletedText } from "../src/pictures/tools.js";
 import { Vault } from "../src/secrets/vault.js";
 import {
+  asSaid,
   freshDatabase,
   type Harness,
   harness,
@@ -339,7 +340,7 @@ describe("a text with a photo, through the signed Linq webhook", () => {
 
     // The model's request carries the bytes beside the messages, and the id on the message.
     const request = app.model.requests[0] as ModelRequest;
-    const last = lastSaid(request);
+    const last = asSaid(lastSaid(request));
     expect(last).toEqual({
       role: "user",
       content: "what goes with this jacket?",
@@ -390,7 +391,7 @@ describe("a text with a photo, through the signed Linq webhook", () => {
     );
     expect(message?.body).toBe(ONLY_A_PICTURE);
     expect(message?.media).toHaveLength(1);
-    expect(lastSaid(app.model.requests[0] ?? NO_REQUEST)).toMatchObject({
+    expect(asSaid(lastSaid(app.model.requests[0] ?? NO_REQUEST))).toMatchObject({
       role: "user",
       content: ONLY_A_PICTURE,
     });
@@ -419,7 +420,7 @@ describe("a text with a photo, through the signed Linq webhook", () => {
     // The stored words are hers alone. The line is in the model's view only.
     expect(message?.body).toBe("see these");
     const request = app.model.requests[0] as ModelRequest;
-    expect(lastSaid(request)).toEqual({
+    expect(asSaid(lastSaid(request))).toEqual({
       role: "user",
       content:
         "see these\n[2 attachments came with this message and could not be kept. Only photos (JPEG, PNG, WebP, HEIC or AVIF) up to 15 MB can be read.]",
@@ -563,7 +564,7 @@ describe("where pictures cannot be kept", () => {
         .where(and(eq(messages.direction, "in"), eq(messages.body, "here"))),
     );
     expect(message?.media).toEqual([{ notKept: 3 }]);
-    expect(lastSaid(model.requests[before] ?? NO_REQUEST)).toEqual({
+    expect(asSaid(lastSaid(model.requests[before] ?? NO_REQUEST))).toEqual({
       role: "user",
       content: `here\n${attachmentsNotKeptLine(3)}`,
     });
@@ -888,7 +889,7 @@ describe("an answer that is set aside while her photo is in view", () => {
 
 /** The words of a message in a request, or nothing for a tool call. */
 const wordsOf = (message: ModelRequest["messages"][number]): string =>
-  "content" in message ? message.content : "";
+  "content" in message ? withoutSentLine(message.content) : "";
 
 const requestOf = (h: Harness, text: string) => {
   const found = h.model.requests.filter((request) => startedBy(request).startsWith(text));
@@ -972,7 +973,7 @@ describe("who is shown a picture", () => {
       expect(request).not.toHaveProperty("pictures");
       const users = request.messages.filter((message) => message.role === "user");
       expect(users.every((message) => !("pictures" in message))).toBe(true);
-      expect(users.map((message) => message.content)).toContain(
+      expect(users.map((message) => withoutSentLine(message.content))).toContain(
         `this is the colour I want\n${PICTURE_NOT_SHOWN_LINE}`,
       );
     }
@@ -1029,7 +1030,9 @@ describe("who is shown a picture", () => {
     // The oldest of the nine is left out, and its message says so.
     expect(shown).toEqual([...first.ids.slice(1), ...second.ids]);
     expect([...(request?.pictures?.keys() ?? [])].sort()).toEqual([...(shown ?? [])].sort());
-    expect(request?.messages.find((message) => wordsOf(message).startsWith("first five"))).toEqual({
+    expect(
+      asSaid(request?.messages.find((message) => wordsOf(message).startsWith("first five"))),
+    ).toEqual({
       role: "user",
       content: `first five\n${PICTURE_NOT_SHOWN_LINE}`,
       pictures: first.ids.slice(1),
@@ -1170,7 +1173,9 @@ describe("keeping her pictures", () => {
     const [request] = requestOf(h, "and now?");
     expect(request).not.toHaveProperty("pictures");
     expect(whatTheModelKnows(request as ModelRequest).her_pictures).toEqual([]);
-    expect(request?.messages.find((message) => wordsOf(message).startsWith("keep this"))).toEqual({
+    expect(
+      asSaid(request?.messages.find((message) => wordsOf(message).startsWith("keep this"))),
+    ).toEqual({
       role: "user",
       content: `keep this\n${PICTURE_NOT_SHOWN_LINE}`,
     });

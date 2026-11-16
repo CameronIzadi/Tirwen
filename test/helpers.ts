@@ -6,6 +6,7 @@ import {
   type ModelRequest,
   type ModelResponse,
   stateNoteOf,
+  withoutSentLine,
 } from "../src/agent/model.js";
 import { type Script, ScriptedModel } from "../src/agent/models/scripted.js";
 import { decideCall, type Grant } from "../src/agent/policy.js";
@@ -363,6 +364,16 @@ export function replyOnce(text: string): Script {
         };
 }
 
+/**
+ * A message of a request with the line code puts in front of her words taken off, so a
+ * test can say what she said. The line itself is tested in test/context-layout.test.ts.
+ */
+export function asSaid<M extends { role: string }>(message: M | undefined): M | undefined {
+  return message && message.role === "user" && "content" in message
+    ? { ...message, content: withoutSentLine(String(message.content)) }
+    : message;
+}
+
 /** The parsed outputs of the tool calls the model has been shown so far, oldest first. */
 export function toolOutputs(request: ModelRequest): Record<string, unknown>[] {
   return request.messages.flatMap((message) =>
@@ -414,7 +425,7 @@ export function startedBy(request: ModelRequest): string {
   for (let i = request.messages.length - 1; i >= 0; i -= 1) {
     const message = request.messages[i];
     if (message?.role === "user") {
-      return message.content;
+      return withoutSentLine(message.content);
     }
   }
   return "";

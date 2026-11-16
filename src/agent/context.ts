@@ -74,9 +74,68 @@ export function attachmentsNotKeptLine(count: number): string {
 }
 const DAY_MS = 86_400_000;
 
+/**
+ * What stands, in the model's view only, where a numbered list that code wrote can no
+ * longer be picked from. The list's own words would read as times or places still on
+ * offer (one study of stale observations left in a context found models acting on them).
+ */
+export const OPEN_TIMES_GONE_LINE =
+  "[A list of open times was sent here. It can no longer be picked from.]";
+export const PLACES_GONE_LINE =
+  "[A list of places was sent here. It can no longer be picked from.]";
+
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/**
+ * The line code puts in front of each of her messages, in the model's view only: when she
+ * sent it, on her own clock, or in UTC and marked so when her timezone is not known or is
+ * not one the runtime has. Built from numbers alone, so that it reads the same on every
+ * machine and in every run: the formatter is asked only for digits, in a fixed locale, and
+ * the words and their order are this function's own.
+ */
+export function sentLine(sentAt: Date, timezone: string | null | undefined): string {
+  const read = (zone: string) => {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: zone,
+      hourCycle: "h23",
+      year: "numeric",
+      month: "numeric",
+      day: "numeric",
+      hour: "numeric",
+      minute: "numeric",
+    }).formatToParts(sentAt);
+    const of = (type: string) => Number(parts.find((part) => part.type === type)?.value);
+    return {
+      year: of("year"),
+      month: of("month"),
+      day: of("day"),
+      hour: of("hour"),
+      minute: of("minute"),
+    };
+  };
+  let clock: ReturnType<typeof read> | undefined;
+  if (timezone) {
+    try {
+      clock = read(timezone);
+    } catch {
+      // A zone the runtime does not have. The line falls back to UTC and says so.
+    }
+  }
+  const known = clock !== undefined && Object.values(clock).every(Number.isFinite);
+  const at = known && clock ? clock : read("UTC");
+  // The weekday of that calendar date, worked out here so that it cannot disagree with it.
+  const weekday = WEEKDAYS[new Date(Date.UTC(at.year, at.month - 1, at.day)).getUTCDay()];
+  const hour = at.hour % 12 === 0 ? 12 : at.hour % 12;
+  const time = `${hour}:${String(at.minute).padStart(2, "0")} ${at.hour < 12 ? "AM" : "PM"}`;
+  return `[She sent this on ${weekday} ${at.day} ${MONTHS[at.month - 1]} ${at.year} at ${time}${known ? "" : " UTC"}]`;
+}
+
 const RULES = `You are Tirwen, an always-on assistant that a customer texts. You carry her personal tasks through to done: booking appointments, keeping her list of what is coming up, and remembering what she likes.
 
 How you work:
+- The first line of each of her messages, in square brackets, is written by code and gives when she sent it. It is not her words. Never write such a line yourself.
+- Where a list of open times or of places that code sent her can no longer be picked from, a line in square brackets stands in its place. Do not offer anything from such a list.
 - You speak to her only through reply_to_customer. Write short, plain texts, the way a capable friend would.
 - Do the work before the reply, or with it. When her message needs tools, call them first, or in the same answer as the reply. Never tell her you are about to do something in a reply with "finished" true: that reply ends your work on her message, and the thing would never be done. When a reply is all that is needed, send it with "finished" true.
 - Ask a short question when you need a detail. Ask before you plan.
@@ -282,6 +341,36 @@ export async function buildContext(
             .orderBy(desc(messages.seq))
             .limit(shownCount)
         : [];
+    // Which of the texts in view carried a numbered list code wrote, and whether anything
+    // on it can still be picked. Found from the stored rows, which hold the seq of the
+    // message their list went out in, never from the message's words.
+    const outSeqs = recent.flatMap((message) => (message.direction === "out" ? [message.seq] : []));
+    const listedOffers =
+      outSeqs.length > 0
+        ? await tx
+            .select({
+              seq: offers.shownSeq,
+              retiredAt: offers.retiredAt,
+              expiresAt: offers.expiresAt,
+              textStatus: actions.status,
+            })
+            .from(offers)
+            .innerJoin(actions, eq(offers.textActionId, actions.id))
+            .where(inArray(offers.shownSeq, outSeqs))
+        : [];
+    const listedPlaces =
+      outSeqs.length > 0
+        ? await tx
+            .select({
+              seq: places.shownSeq,
+              retiredAt: places.retiredAt,
+              expiresAt: places.expiresAt,
+              textStatus: actions.status,
+            })
+            .from(places)
+            .innerJoin(actions, eq(places.textActionId, actions.id))
+            .where(inArray(places.shownSeq, outSeqs))
+        : [];
     const found = await recentProducts(tx, now, MAX_PRODUCTS);
     // The rows behind the pictures those messages name, and the pictures kept for her.
     const namedPictures = [
@@ -351,6 +440,8 @@ export async function buildContext(
       pictureRows,
       keptPictures,
       beingMade,
+      listedOffers,
+      listedPlaces,
       recent: recent.reverse(),
     };
   });
@@ -516,12 +607,43 @@ export async function buildContext(
     }
   }
 
+  // A list is gone when none of the rows it showed is live, by the test that decides what
+  // is listed under "open_times_she_was_shown" and "places_she_was_shown" above. A message
+  // with no such rows is not a list, as far as code can tell, and is left as it is.
+  const goneLists = new Map<number, string>();
+  for (const [rows, line] of [
+    [state.listedOffers, OPEN_TIMES_GONE_LINE],
+    [state.listedPlaces, PLACES_GONE_LINE],
+  ] as const) {
+    const live = new Set<number>();
+    const listed = new Set<number>();
+    for (const row of rows) {
+      if (row.seq === null) {
+        continue;
+      }
+      listed.add(row.seq);
+      if (!row.retiredAt && row.expiresAt.getTime() > now.getTime() && row.textStatus === "sent") {
+        live.add(row.seq);
+      }
+    }
+    for (const seq of listed) {
+      if (!live.has(seq)) {
+        goneLists.set(seq, line);
+      }
+    }
+  }
+
   const history: ModelMessage[] = state.recent.map((message) => {
     if (message.direction !== "in") {
-      return { role: "assistant", content: message.body };
+      // In the model's view only. The stored text is what she was sent and does not change.
+      return { role: "assistant", content: goneLists.get(message.seq) ?? message.body };
     }
     // Added to the model's view of the message only. The stored message is not changed.
-    const lines = [redactInbound(message.body)];
+    // Tirwen's own messages get no such line: a model copies a prefix it sees on its own.
+    const lines = [
+      sentLine(message.createdAt, state.customer?.timezone),
+      redactInbound(message.body),
+    ];
     const shownHere: string[] = [];
     for (const entry of message.media) {
       if ("picture" in entry) {

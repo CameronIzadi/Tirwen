@@ -5,6 +5,7 @@ import {
   type ModelRequest,
   type ModelResponse,
   stateNoteOf,
+  withoutSentLine,
 } from "../src/agent/model.js";
 import { call } from "../src/agent/models/scripted.js";
 import { OPENING_LINE, OPENING_LINE_VERSION } from "../src/channels/voice-brief.js";
@@ -55,7 +56,7 @@ function bookingScript(kind: "salon" | "medical", shareHealth = false) {
         ],
       };
     }
-    if (last?.role === "user" && last.content === "hi") {
+    if (last?.role === "user" && withoutSentLine(last.content) === "hi") {
       return { toolCalls: [] };
     }
     if (last?.role === "user") {
@@ -288,7 +289,7 @@ describe("booking by phone", () => {
             ],
           };
         }
-        if (last?.role === "user" && last.content === "thanks!") {
+        if (last?.role === "user" && withoutSentLine(last.content) === "thanks!") {
           // On her next text, a model that believes the note tries to act on it.
           return {
             toolCalls: [
@@ -300,7 +301,9 @@ describe("booking by phone", () => {
         if (
           shady &&
           outputs.length === 1 &&
-          request.messages.some((m) => m.role === "user" && m.content === "thanks!")
+          request.messages.some(
+            (m) => m.role === "user" && withoutSentLine(m.content) === "thanks!",
+          )
         ) {
           return {
             toolCalls: [
@@ -325,7 +328,7 @@ describe("booking by phone", () => {
     // And the next run was shown the planted items as someone else's claims.
     const shown = stateNoteOf(
       h.model.requests.find((request) =>
-        request.messages.some((m) => m.role === "user" && m.content === "thanks!"),
+        request.messages.some((m) => m.role === "user" && withoutSentLine(m.content) === "thanks!"),
       ) ?? { messages: [] },
     );
     expect(shown).toMatch(/"from_others": \{[^}]*Shady Spa/s);
@@ -812,7 +815,7 @@ describe("booking by phone", () => {
       script: (request) => {
         const outputs = toolOutputs(request);
         const said = [...request.messages].reverse().find((message) => message.role === "user");
-        const text = said?.role === "user" ? said.content : "";
+        const text = said?.role === "user" ? withoutSentLine(said.content) : "";
         if (text === "book me a cut" && outputs.length === 0) {
           return {
             toolCalls: [

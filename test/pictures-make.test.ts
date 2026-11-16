@@ -1,3 +1,4 @@
+import { withoutSentLine } from "../src/agent/model.js";
 // Pictures Tirwen makes for her, end to end on the stand-ins (docs/pictures.md, "Making
 // pictures"): the tool that records the request, the background work that asks the maker
 // once for each picture, and the one text in fixed wording that carries what was made.
@@ -120,7 +121,7 @@ async function start(
   const asks: Record<string, () => Entry[]> = {};
   const ask: Turn = (request, outputs) => {
     const text = [...request.messages].reverse().find((message) => message.role === "user");
-    const said = text?.role === "user" ? (text.content.split("\n")[0] ?? "") : "";
+    const said = text?.role === "user" ? (withoutSentLine(text.content).split("\n")[0] ?? "") : "";
     if (said === DELETE) {
       return outputs.length === 0 ? [call("delete_my_pictures", {})] : undefined;
     }

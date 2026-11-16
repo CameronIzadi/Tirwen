@@ -6,6 +6,7 @@ import {
   type ModelRequest,
   type ModelResponse,
   stateNoteOf,
+  withoutSentLine,
 } from "../src/agent/model.js";
 import { call, type Script } from "../src/agent/models/scripted.js";
 import { RETRY_TOO_SOON } from "../src/agent/runner.js";
@@ -110,7 +111,7 @@ describe("one run per event", () => {
     const h = harness(database, {
       script: (request) => {
         const last = lastSaid(request);
-        if (last?.role === "user" && last.content.startsWith("My name is")) {
+        if (last?.role === "user" && withoutSentLine(last.content).startsWith("My name is")) {
           return { toolCalls: [call("update_card", { field: "name", value: "Priya" })] };
         }
         return { toolCalls: [] };

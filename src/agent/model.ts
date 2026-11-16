@@ -102,6 +102,15 @@ export function lastSaid(
   return undefined;
 }
 
+/**
+ * Her message as the model is given it, without the line code put in front of it. For a
+ * stand-in model or a test that wants her words: nothing that decides anything for her
+ * reads the model's view, only the stored text.
+ */
+export function withoutSentLine(content: string): string {
+  return content.replace(/^\[She sent this on [^\]\n]*\]\n/, "");
+}
+
 export interface ModelClient {
   respond(request: ModelRequest): Promise<ModelResponse>;
 }

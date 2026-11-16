@@ -1,4 +1,4 @@
-import { lastSaid, stateNoteOf } from "../src/agent/model.js";
+import { lastSaid, stateNoteOf, withoutSentLine } from "../src/agent/model.js";
 // The texting side of the website (docs/account.md, rules 15 and 19 to 21): a sign-up
 // code in her first text, turning away a number that has not signed up, her name, the
 // welcome and the contact card.
@@ -506,7 +506,7 @@ describe("her name and the welcome (rules 17 and 19)", () => {
         if (last?.role === "tool") {
           return { toolCalls: [] };
         }
-        const said = last?.role === "user" ? last.content : "";
+        const said = last?.role === "user" ? withoutSentLine(last.content) : "";
         if (said.startsWith("call me")) {
           return {
             toolCalls: [

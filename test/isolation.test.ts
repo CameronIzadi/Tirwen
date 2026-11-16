@@ -1,6 +1,6 @@
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { lastSaid } from "../src/agent/model.js";
+import { lastSaid, withoutSentLine } from "../src/agent/model.js";
 import { call } from "../src/agent/models/scripted.js";
 import { allowMessageToCustomer } from "../src/agent/policy.js";
 import type { Database } from "../src/db/client.js";
@@ -39,7 +39,9 @@ async function twoCustomers() {
       if (last?.role !== "user") {
         return { toolCalls: [] };
       }
-      return { toolCalls: [call("add_business", { name: last.content, kind: "salon" })] };
+      return {
+        toolCalls: [call("add_business", { name: withoutSentLine(last.content), kind: "salon" })],
+      };
     },
   });
   const [phoneA, phoneB] = [newPhone(), newPhone()];

@@ -7,7 +7,7 @@ import {
   STATE_NOTE_HEAD,
   windowStart,
 } from "../src/agent/context.js";
-import { lastSaid, type ModelMessage, stateNoteOf } from "../src/agent/model.js";
+import { lastSaid, type ModelMessage, stateNoteOf, withoutSentLine } from "../src/agent/model.js";
 import { call } from "../src/agent/models/scripted.js";
 import { createTirwen } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
@@ -19,7 +19,7 @@ import type { Scope } from "../src/db/scope.js";
 import { systemRun } from "../src/db/scope.js";
 import { STATE_LABEL } from "../src/http/dev-viewer.js";
 import { Vault } from "../src/secrets/vault.js";
-import { freshDatabase, harness, newPhone, replyOnce, toolOutputs } from "./helpers.js";
+import { asSaid, freshDatabase, harness, newPhone, replyOnce, toolOutputs } from "./helpers.js";
 
 // The layout of what a run gives the model. The provider's prompt cache matches a request
 // only from its first byte on, so everything that is the same from run to run must come
@@ -76,11 +76,17 @@ describe("what is the same from run to run comes first", () => {
     expect(JSON.stringify(two?.tools)).toBe(JSON.stringify(one?.tools));
 
     const before = beforeState(one?.messages ?? []);
-    expect(before).toEqual([{ role: "user", content: "Hi, can you book me a haircut?" }]);
+    expect(before.map(asSaid)).toEqual([
+      { role: "user", content: "Hi, can you book me a haircut?" },
+    ]);
     // Item for item and byte for byte: everything the first run was given before its note.
     expect(JSON.stringify(two?.messages.slice(0, before.length))).toBe(JSON.stringify(before));
     // And the second run's own conversation goes on from there.
-    expect(beforeState(two?.messages ?? []).slice(before.length)).toEqual([
+    expect(
+      beforeState(two?.messages ?? [])
+        .slice(before.length)
+        .map(asSaid),
+    ).toEqual([
       { role: "assistant", content: "Sure." },
       { role: "user", content: "Saturday if you can" },
     ]);
@@ -177,7 +183,10 @@ describe("the note code writes", () => {
     expect(rules).toContain('Anything listed under "from_others" in that note');
 
     // What was said last is still her message, for anything that asks.
-    expect(lastSaid(request ?? { messages: [] })).toEqual({ role: "user", content: "Hi there" });
+    expect(asSaid(lastSaid(request ?? { messages: [] }))).toEqual({
+      role: "user",
+      content: "Hi there",
+    });
 
     // The provider is sent the note as a developer message, a plain string, last.
     const { OpenAIModel } = await import("../src/agent/models/openai.js");
@@ -314,7 +323,9 @@ describe("the window of messages moves a block at a time", () => {
       conversationId: id,
     });
     return built.messages.flatMap((message) =>
-      message.role === "user" || message.role === "assistant" ? [message.content] : [],
+      message.role === "user" || message.role === "assistant"
+        ? [withoutSentLine(message.content)]
+        : [],
     );
   }
 

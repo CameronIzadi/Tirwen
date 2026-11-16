@@ -5,6 +5,7 @@ import {
   type ModelResponse,
   stateNoteOf,
   type ToolCall,
+  withoutSentLine,
 } from "../model.js";
 
 let counter = 0;
@@ -99,7 +100,8 @@ export class DemoModel implements ModelClient {
       return { toolCalls: [] };
     }
 
-    const text = last?.role === "user" ? last.content : "";
+    // Her words, without the line code puts in front of them to say when she sent them.
+    const text = last?.role === "user" ? withoutSentLine(last.content) : "";
 
     // A report from outside (a call that ended): tell her what happened.
     if (text.startsWith("[A booking call has ended")) {
@@ -360,7 +362,7 @@ function placesIn(system: string): { place_id: string; option: number }[] {
 /** Everything she has said in this thread, newest first. */
 function userTexts(request: ModelRequest): string[] {
   return request.messages
-    .flatMap((message) => (message.role === "user" ? [message.content] : []))
+    .flatMap((message) => (message.role === "user" ? [withoutSentLine(message.content)] : []))
     .reverse();
 }
 
@@ -387,7 +389,7 @@ function lastUserText(request: ModelRequest): string {
   for (let i = request.messages.length - 1; i >= 0; i -= 1) {
     const message = request.messages[i];
     if (message?.role === "user") {
-      return message.content;
+      return withoutSentLine(message.content);
     }
   }
   return "";

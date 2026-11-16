@@ -11,7 +11,7 @@ import {
   runEval,
   totalsOf,
 } from "../scripts/eval-lib.js";
-import { type ModelRequest, stateNoteOf } from "../src/agent/model.js";
+import { type ModelRequest, stateNoteOf, withoutSentLine } from "../src/agent/model.js";
 import { ScriptedModel } from "../src/agent/models/scripted.js";
 
 // The eval is the one script that may reach the OpenAI API. These tests hold it to its
@@ -735,7 +735,9 @@ describe("the eval's dry run", () => {
     // A scripted model that phones the salon she named, books option 1 and sets a watch,
     // so that the steps between her texts have something to act on.
     const started = (request: ModelRequest) =>
-      [...request.messages].reverse().find((message) => message.role === "user")?.content ?? "";
+      withoutSentLine(
+        [...request.messages].reverse().find((message) => message.role === "user")?.content ?? "",
+      );
     const tools = (request: ModelRequest) =>
       request.messages.flatMap((message) =>
         message.role === "tool" ? [JSON.parse(message.content) as Record<string, unknown>] : [],
