@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   buildContext,
@@ -11,7 +11,7 @@ import { call } from "../src/agent/models/scripted.js";
 import { herRecentWords } from "../src/agent/tools.js";
 import type { Database } from "../src/db/client.js";
 import { ensureCustomerConversation } from "../src/db/queries.js";
-import { appointments, customers, messages, offers, places } from "../src/db/schema.js";
+import { actions, appointments, customers, messages, offers, places } from "../src/db/schema.js";
 import { systemRun } from "../src/db/scope.js";
 import {
   byHerText,
@@ -301,6 +301,42 @@ describe("a list of open times that can no longer be picked from", () => {
       ]);
     } finally {
       await s.close();
+    }
+  });
+
+  it("builds the context, and takes the list as gone, when its stored text names something that is no booking id as the booking to move", async () => {
+    for (const moves of ["", "haircut"]) {
+      const s = await withSalons({ [ASK]: look, "anything else?": () => undefined });
+      try {
+        await s.h.text(s.phone, ASK);
+        const list = s.h.messaging.bodies(s.phone).at(-1) ?? "";
+        expect(list).toContain("1. Luna Salon");
+        // A stored payload gone wrong: the list says it is for moving, and names no booking.
+        const changed = await systemRun(s.h.tirwen.db, (tx) =>
+          tx
+            .update(actions)
+            .set({
+              payload: sql`jsonb_set(${actions.payload}, '{options,moves}', ${JSON.stringify(moves)}::jsonb)`,
+            })
+            .where(
+              and(eq(actions.customerId, s.scope.customerId), sql`${actions.payload} ? 'options'`),
+            )
+            .returning({ id: actions.id }),
+        );
+        expect(changed).toHaveLength(1);
+        s.h.clock.advanceMinutes(1);
+        const taken = await s.h.text(s.phone, "anything else?");
+        expect(await s.h.eventStatus("eventId" in taken ? taken.eventId : "")).toBe("done");
+        const request = runOf(s.h, "anything else?");
+        expect(shownOffers(request)).toEqual([]);
+        expect(
+          said(request)
+            .filter((message) => message.role === "assistant")
+            .map((message) => message.content),
+        ).toEqual([OPEN_TIMES_GONE_LINE]);
+      } finally {
+        await s.close();
+      }
     }
   });
 

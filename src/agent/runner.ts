@@ -716,12 +716,13 @@ export class Runner {
       }
       // The reply has gone and the model said it was done, so it is not asked once more
       // only to answer with nothing: that second question was near half of all model
-      // calls. All three must hold for the answer that was carried out: every call in it
-      // was a reply, every one answered as sent, and the last of them was given
-      // `finished: true`, as executeTool checked it. "Answered as sent" is what the reply
-      // tool says in three cases: the text went out now, an earlier run of this event
-      // had sent it, or its action is at this moment being sent by another worker (after
-      // a crash, say), in which case the outbox or housekeeping finishes that send. A
+      // calls. All of this must hold for the answer that was carried out: every call in
+      // it was a reply, the reply tool answered each as sent, and the last of them was
+      // given `finished: true`, as executeTool checked it. The run ends on what the tool
+      // answered. It answers as sent when the text went out, when an earlier run of this
+      // event had sent it, and when its action is in another worker's hands. That last
+      // send can still fail, and then the next run within a day is told of the text that
+      // did not go through ("texts_to_her_that_did_not_go_through" in its context). A
       // reply beside another tool, a reply that was refused, failed, could not be
       // confirmed or was over a cap, and a reply that said more work follows, all go on
       // as before.

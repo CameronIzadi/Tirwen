@@ -37,6 +37,8 @@ import { liveWatches } from "../timers/context.js";
 import type { ModelMessage } from "./model.js";
 import { bookingStands } from "./policy.js";
 
+const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -330,7 +332,9 @@ export async function buildContext(
       if (moves === undefined) {
         return true;
       }
-      if (typeof moves !== "string") {
+      // The id goes into a query on a uuid column, which throws on anything else. A
+      // stored value that is not shaped like one names no booking: nothing to move to.
+      if (typeof moves !== "string" || !UUID_SHAPE.test(moves)) {
         return false;
       }
       let can = movable.get(moves);
