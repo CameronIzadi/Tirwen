@@ -23,6 +23,7 @@ import {
   setCard,
   shownOffers,
   type Turn,
+  whatTheModelKnows,
 } from "./helpers.js";
 
 // What the model is given of the conversation is not always what is stored: code puts the
@@ -81,6 +82,14 @@ describe("the line that says when she sent a message", () => {
     );
     expect(sentLine(new Date("2027-01-01T04:59:00Z"), "America/New_York")).toBe(
       "[She sent this on Thu 31 Dec 2026 at 11:59 PM]",
+    );
+    // A year from 1 to 99 is that year, not one in the 1900s: 1 January of year 1 was a
+    // Monday, and 1 January 1901 a Tuesday.
+    expect(sentLine(new Date("0001-01-01T00:00:00Z"), "UTC")).toBe(
+      "[She sent this on Mon 1 Jan 1 at 12:00 AM]",
+    );
+    expect(sentLine(new Date("0099-12-31T12:00:00Z"), null)).toBe(
+      "[She sent this on Thu 31 Dec 99 at 12:00 PM UTC]",
     );
     // Plain ASCII, whatever the runtime's own formatter would have put before AM and PM.
     expect(/^[\x20-\x7e]+$/.test(sentLine(at, "America/New_York"))).toBe(true);
@@ -196,6 +205,7 @@ async function withSalons(script: Parameters<typeof byHerText>[0]) {
     platform: "fake",
     externalRef: "luna-salon",
     name: "Luna Salon",
+    alsoCalled: "Luna",
   });
   await h.tirwen.directory.connect({
     platform: "fake",
@@ -309,6 +319,74 @@ describe("a list of open times that can no longer be picked from", () => {
         ["Luna Salon", "booked"],
       ]);
       expect(s.h.messaging.bodies(s.phone).at(-1)).toContain("Booked. Sat, Nov 14 at 11:00 AM");
+    } finally {
+      await s.close();
+    }
+  });
+});
+
+describe("a list for moving a booking, once that booking no longer stands", () => {
+  const MOVE = "Can you move my haircut to later on Saturday?";
+  const CANCEL = "Please cancel my haircut at Luna thanks";
+  const hers = (request: ModelRequest) =>
+    (whatTheModelKnows(request).her_appointments ?? []) as { appointment_id: string }[];
+  const lookToMove: Turn = (request, outputs) =>
+    outputs.length === 0
+      ? [
+          call("find_open_times", {
+            service: "haircut",
+            ...WINDOW,
+            moving_appointment_id: hers(request)[0]?.appointment_id,
+          }),
+        ]
+      : undefined;
+  const cancel: Turn = (request, outputs) =>
+    outputs.length === 0
+      ? [call("cancel_booking", { appointment_id: hers(request)[0]?.appointment_id })]
+      : undefined;
+
+  it("lists none of its times and shows the marker in its place, after she cancelled the booking", async () => {
+    const s = await withSalons({
+      [ASK]: look,
+      "1": book(1),
+      [MOVE]: lookToMove,
+      [CANCEL]: cancel,
+      "anything else?": () => undefined,
+    });
+    try {
+      for (const text of [ASK, "1", MOVE]) {
+        await s.h.text(s.phone, text);
+        s.h.clock.advanceMinutes(1);
+      }
+      const moveList = s.h.messaging.bodies(s.phone).at(-1) ?? "";
+      expect(moveList).toMatch(/^\d+\. .*Sat, Nov 14/m);
+
+      await s.h.text(s.phone, CANCEL);
+      // While the booking stood, the run that cancelled it was shown the move's times.
+      const cancelling = runOf(s.h, CANCEL);
+      expect(shownOffers(cancelling).length).toBeGreaterThan(0);
+      expect(said(cancelling).map((message) => message.content)).toContain(moveList);
+      const [booked] = await s.scope.run((tx) => tx.select().from(appointments));
+      expect(booked?.status).toBe("cancelled");
+      // Nothing retired the move's times: only the booking they were for is gone.
+      const rows = await s.scope.run((tx) => tx.select().from(offers));
+      const stillOpen = rows.filter(
+        (row) => !row.retiredAt && row.expiresAt.getTime() > s.h.clock.now().getTime(),
+      );
+      expect(stillOpen.length).toBeGreaterThan(0);
+
+      s.h.clock.advanceMinutes(1);
+      await s.h.text(s.phone, "anything else?");
+      const request = runOf(s.h, "anything else?");
+      expect(shownOffers(request)).toEqual([]);
+      const ours = said(request)
+        .filter((message) => message.role === "assistant")
+        .map((message) => message.content);
+      expect(ours).not.toContain(moveList);
+      expect(ours.filter((body) => body === OPEN_TIMES_GONE_LINE).length).toBeGreaterThan(0);
+      for (const row of stillOpen) {
+        expect(JSON.stringify(request.messages)).not.toContain(row.id);
+      }
     } finally {
       await s.close();
     }

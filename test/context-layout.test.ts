@@ -362,6 +362,61 @@ describe("the window of messages moves a block at a time", () => {
     });
   }
 
+  it("reads the window and the conversation's count in one statement, so that they are of one moment", async () => {
+    // Counted in one statement and read in another, a message stored in between moved
+    // the window's start off its block. That cannot be staged between the two halves of
+    // one statement, so this counts the statements that read the messages table.
+    const { scope, id } = await conversationOf(45);
+    let reads = 0;
+    const counting: Scope = {
+      ...scope,
+      run: (work) =>
+        scope.run((tx) =>
+          work(
+            new Proxy(tx, {
+              get(target, property, receiver) {
+                const value = Reflect.get(target, property, receiver);
+                if (property !== "select" || typeof value !== "function") {
+                  return value;
+                }
+                return (...fields: unknown[]) => {
+                  const builder = value.apply(target, fields);
+                  return new Proxy(builder, {
+                    get(inner, name, self) {
+                      const next = Reflect.get(inner, name, self);
+                      if (name !== "from" || typeof next !== "function") {
+                        return next;
+                      }
+                      return (table: unknown, ...rest: unknown[]) => {
+                        if (table === messages) {
+                          reads += 1;
+                        }
+                        return next.apply(inner, [table, ...rest]);
+                      };
+                    },
+                  });
+                };
+              },
+            }),
+          ),
+        ),
+    };
+    const built = await buildContext(counting, {
+      trust: "customer",
+      clock: new ManualClock(),
+      conversationId: id,
+    });
+    expect(reads).toBe(1);
+    const bodies = built.messages.flatMap((message) =>
+      message.role === "user" || message.role === "assistant"
+        ? [withoutSentLine(message.content)]
+        : [],
+    );
+    expect(bodies).toHaveLength(35);
+    expect(bodies[0]).toBe("m11");
+    expect(bodies.at(-1)).toBe("m45");
+  });
+
   it("keeps the same first message while messages are added inside a block, and another customer's messages do not move it", async () => {
     const { scope, id } = await conversationOf(41);
     const other = await conversationOf(57);
@@ -483,20 +538,27 @@ describe("the counts of the prompt cache", () => {
     });
   });
 
-  it("are stored as zeros when the API's answer carried no details, and a count that does not add up fails the run in fixed words", async () => {
+  it("are stored as zeros when the API's answer carried no details, and never fail a run when they do not add up", async () => {
     const answers: unknown[] = [
       { input_tokens: 10, output_tokens: 2 },
       { input_tokens: 10, output_tokens: 2, input_tokens_details: { cached_tokens: 11 } },
+      { input_tokens: 10, output_tokens: 2, input_tokens_details: "not counts" },
     ];
-    const fn = (async () =>
-      new Response(
+    const replies = ["Hi.", "Still here.", "And again."];
+    const clock = new ManualClock();
+    let asked = 0;
+    const fn = (async () => {
+      const at = asked;
+      asked += 1;
+      return new Response(
         JSON.stringify({
           status: "completed",
-          output: [{ type: "message", content: [{ type: "output_text", text: "Hi." }] }],
-          usage: answers.shift(),
+          output: [{ type: "message", content: [{ type: "output_text", text: replies[at] }] }],
+          usage: answers[at],
         }),
         { status: 200 },
-      )) as typeof fetch;
+      );
+    }) as typeof fetch;
     const tirwen = createTirwen(
       loadConfig({
         TIRWEN_ENV: "test",
@@ -504,11 +566,13 @@ describe("the counts of the prompt cache", () => {
         SIGNUP_REQUIRED: "off",
         OPENAI_API_KEY: "test-key-not-real",
       } as NodeJS.ProcessEnv),
-      { database, clock: new ManualClock(), vault: Vault.ephemeral(), fetch: fn },
+      { database, clock, vault: Vault.ephemeral(), fetch: fn },
     );
     const phone = newPhone();
-    const text = (id: string) =>
-      tirwen.router.ingestExternal({
+    const text = (id: string) => {
+      // So that the newest run is the one this text started.
+      clock.advanceMinutes(1);
+      return tirwen.router.ingestExternal({
         type: "message.received",
         source: "layout-test",
         externalId: id,
@@ -516,6 +580,7 @@ describe("the counts of the prompt cache", () => {
         from: phone,
         body: "hey",
       });
+    };
     await text("counts-1");
     expect(await usageOf(phone, tirwen.db)).toEqual({
       inputTokens: 10,
@@ -531,17 +596,29 @@ describe("the counts of the prompt cache", () => {
         },
       },
     });
-    const taken = await text("counts-2");
-    const eventId = "eventId" in taken ? taken.eventId : undefined;
-    const [failed] = await systemRun(tirwen.db, (tx) =>
-      tx
-        .select({ status: events.status, error: events.error })
-        .from(events)
-        .where(eq(events.id, eventId ?? "")),
-    );
-    expect(failed).toEqual({
-      status: "failed",
-      error: "the model's response had token counts that were not whole numbers or did not add up",
-    });
+    // The provider's bookkeeping is wrong twice. Each run finishes, she is answered, and
+    // the run stores what it was charged for with no cache counts.
+    for (const [id, reply] of [
+      ["counts-2", "Still here."],
+      ["counts-3", "And again."],
+    ] as const) {
+      const taken = await text(id);
+      const eventId = "eventId" in taken ? taken.eventId : undefined;
+      const [event] = await systemRun(tirwen.db, (tx) =>
+        tx
+          .select({ status: events.status, error: events.error, attempts: events.attempts })
+          .from(events)
+          .where(eq(events.id, eventId ?? "")),
+      );
+      expect(event).toEqual({ status: "done", error: null, attempts: 1 });
+      expect(tirwen.fakes?.messaging.bodies(phone).at(-1)).toBe(reply);
+      expect(await usageOf(phone, tirwen.db)).toEqual({
+        inputTokens: 10,
+        outputTokens: 2,
+        byModel: { "gpt-6.1-terra": { inputTokens: 10, outputTokens: 2 } },
+      });
+    }
+    // One request a run: nothing was tried again.
+    expect(asked).toBe(3);
   });
 });

@@ -22,6 +22,12 @@ import {
 import type { Scope } from "../db/scope.js";
 import { entriesNotReadBack } from "../her-bookings/entries.js";
 import { loadHerList, phoneForModel } from "../her-bookings/list.js";
+import {
+  cancellationsOf,
+  cancelState,
+  factsOf,
+  loadAppointment,
+} from "../her-bookings/standing.js";
 import { listWhen } from "../her-bookings/wording.js";
 import { placeForModel } from "../places/wording.js";
 import { recentProducts } from "../products/store.js";
@@ -29,6 +35,11 @@ import { productForModel } from "../products/wording.js";
 import { redactInbound } from "../secrets/redact.js";
 import { liveWatches } from "../timers/context.js";
 import type { ModelMessage } from "./model.js";
+import { bookingStands } from "./policy.js";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 // A run's context stays small. These are the most rows of each kind it is shown.
 /**
@@ -139,7 +150,10 @@ export function sentLine(sentAt: Date, timezone: string | null | undefined): str
   const known = clock !== undefined && Object.values(clock).every(Number.isFinite);
   const at = known && clock ? clock : read("UTC");
   // The weekday of that calendar date, worked out here so that it cannot disagree with it.
-  const weekday = WEEKDAYS[new Date(Date.UTC(at.year, at.month - 1, at.day)).getUTCDay()];
+  // Date.UTC reads a year from 0 to 99 as 1900 to 1999, so the year is set as written.
+  const date = new Date(Date.UTC(2000, at.month - 1, at.day));
+  date.setUTCFullYear(at.year, at.month - 1, at.day);
+  const weekday = WEEKDAYS[date.getUTCDay()];
   const hour = at.hour % 12 === 0 ? 12 : at.hour % 12;
   const time = `${hour}:${String(at.minute).padStart(2, "0")} ${at.hour < 12 ? "AM" : "PM"}`;
   return `[She sent this on ${weekday} ${at.day} ${MONTHS[at.month - 1]} ${at.year} at ${time}${known ? "" : " UTC"}]`;
@@ -305,8 +319,34 @@ export async function buildContext(
     const untold = await untoldBookingResults(tx);
     // The open times she can still pick from: shown in a text that is recorded as sent,
     // not replaced by a newer list and not run out.
-    const liveOffers = await tx
-      .select({ offer: offers })
+    // A list written for moving one of her bookings stops being one she can pick from when
+    // that booking can no longer be moved. Asked of the stored rows the way the booking
+    // step asks it before it books a move (dispatch in src/actions/outbox.ts): the old
+    // booking is there, it stands, and no cancellation of it is under way or unknown.
+    const movable = new Map<string, boolean>();
+    const stillPickable = async (textPayload: unknown): Promise<boolean> => {
+      const options = isRecord(textPayload) ? textPayload.options : undefined;
+      const moves = isRecord(options) ? options.moves : undefined;
+      if (moves === undefined) {
+        return true;
+      }
+      if (typeof moves !== "string") {
+        return false;
+      }
+      let can = movable.get(moves);
+      if (can === undefined) {
+        const old = await loadAppointment(tx, moves);
+        can =
+          old !== undefined &&
+          bookingStands(factsOf(old), now) &&
+          cancelState(await cancellationsOf(tx, old.id)) === "none";
+        movable.set(moves, can);
+      }
+      return can;
+    };
+    const liveOffers: { offer: typeof offers.$inferSelect }[] = [];
+    for (const row of await tx
+      .select({ offer: offers, textPayload: actions.payload })
       .from(offers)
       .innerJoin(actions, eq(offers.textActionId, actions.id))
       .where(
@@ -318,7 +358,12 @@ export async function buildContext(
         ),
       )
       .orderBy(asc(offers.optionNumber))
-      .limit(MAX_OFFERS);
+      // Read past the number shown, since a move's list that is gone is left out below.
+      .limit(MAX_OFFERS * 4)) {
+      if (liveOffers.length < MAX_OFFERS && (await stillPickable(row.textPayload))) {
+        liveOffers.push({ offer: row.offer });
+      }
+    }
     // The places she can still pick from, by the same rule.
     const livePlaces = await tx
       .select({ place: places })
@@ -345,39 +390,47 @@ export async function buildContext(
       )
       .orderBy(asc(appointments.startsAt))
       .limit(MAX_APPOINTMENTS);
-    // Counted in this conversation, not by seq, which is one sequence for every customer.
-    const [counted] = await tx
-      .select({ count: sql<number>`count(*)::int` })
+    // The newest messages and the count of the whole conversation, in one statement, so
+    // that both are of one moment: counted first and read second, a message stored in
+    // between moved the window's start off its block. Counted in this conversation, not
+    // by seq, which is one sequence for every customer.
+    const newest = await tx
+      .select({ message: messages, total: sql<number>`(count(*) over ())::int` })
       .from(messages)
-      .where(eq(messages.conversationId, input.conversationId));
-    const messageCount = counted?.count ?? 0;
-    const shownCount = messageCount - windowStart(messageCount);
-    const recent =
-      shownCount > 0
-        ? await tx
-            .select()
-            .from(messages)
-            .where(eq(messages.conversationId, input.conversationId))
-            .orderBy(desc(messages.seq))
-            .limit(shownCount)
-        : [];
+      .where(eq(messages.conversationId, input.conversationId))
+      .orderBy(desc(messages.seq))
+      .limit(MIN_MESSAGES + MESSAGE_BLOCK - 1);
+    const messageCount = newest[0]?.total ?? 0;
+    const recent = newest
+      .slice(0, Math.max(0, messageCount - windowStart(messageCount)))
+      .map((row) => row.message);
     // Which of the texts in view carried a numbered list code wrote, and whether anything
     // on it can still be picked. Found from the stored rows, which hold the seq of the
     // message their list went out in, never from the message's words.
     const outSeqs = recent.flatMap((message) => (message.direction === "out" ? [message.seq] : []));
-    const listedOffers =
-      outSeqs.length > 0
-        ? await tx
-            .select({
-              seq: offers.shownSeq,
-              retiredAt: offers.retiredAt,
-              expiresAt: offers.expiresAt,
-              textStatus: actions.status,
-            })
-            .from(offers)
-            .innerJoin(actions, eq(offers.textActionId, actions.id))
-            .where(inArray(offers.shownSeq, outSeqs))
-        : [];
+    const listedOffers = [];
+    for (const row of outSeqs.length > 0
+      ? await tx
+          .select({
+            seq: offers.shownSeq,
+            retiredAt: offers.retiredAt,
+            expiresAt: offers.expiresAt,
+            textStatus: actions.status,
+            textPayload: actions.payload,
+          })
+          .from(offers)
+          .innerJoin(actions, eq(offers.textActionId, actions.id))
+          .where(inArray(offers.shownSeq, outSeqs))
+      : []) {
+      listedOffers.push({
+        seq: row.seq,
+        retiredAt: row.retiredAt,
+        expiresAt: row.expiresAt,
+        textStatus: row.textStatus,
+        // False for a time on a move's list whose booking can no longer be moved.
+        pickable: await stillPickable(row.textPayload),
+      });
+    }
     const listedPlaces =
       outSeqs.length > 0
         ? await tx
@@ -386,6 +439,7 @@ export async function buildContext(
               retiredAt: places.retiredAt,
               expiresAt: places.expiresAt,
               textStatus: actions.status,
+              pickable: sql<boolean>`true`,
             })
             .from(places)
             .innerJoin(actions, eq(places.textActionId, actions.id))
@@ -634,7 +688,12 @@ export async function buildContext(
         continue;
       }
       listed.add(row.seq);
-      if (!row.retiredAt && row.expiresAt.getTime() > now.getTime() && row.textStatus === "sent") {
+      if (
+        !row.retiredAt &&
+        row.expiresAt.getTime() > now.getTime() &&
+        row.textStatus === "sent" &&
+        row.pickable
+      ) {
         live.add(row.seq);
       }
     }

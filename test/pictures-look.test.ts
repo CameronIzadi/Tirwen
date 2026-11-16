@@ -385,7 +385,7 @@ describe("look_at_pictures", () => {
     expect(spec?.parameters).toMatchObject({ additionalProperties: false });
   });
 
-  it("cannot be used by a run a call's report started, which is shown no photo and no id", async () => {
+  it("cannot be used by a run a call's report started, which is shown no picture, has no tool to look, and has a line on her message that names no id", async () => {
     const h = harness(database, {
       script: (request) => {
         const outputs = toolOutputs(request);

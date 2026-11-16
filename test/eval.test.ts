@@ -7,6 +7,7 @@ import {
   type EvalDeps,
   MAX_FAILURES_IN_A_ROW,
   Meter,
+  MORE_THAN_IT_COULD_HOLD,
   type ProfileResult,
   runEval,
   totalsOf,
@@ -394,8 +395,9 @@ describe("the eval's spending", () => {
   }, 120_000);
 
   it("stops in the middle of a scenario when the next call could pass the budget, and writes what it has", async () => {
-    // Each answer reports a costly call: 50,000 input and 8,000 output tokens on Sol is 18 cents.
-    const stub = stubApi({ input_tokens: 50_000, output_tokens: 8000 });
+    // Each answer reports a costly call: 20,000 input and 8,000 output tokens on Sol is 12
+    // cents, which is inside what the request could have held (about 16 cents at its worst).
+    const stub = stubApi({ input_tokens: 20_000, output_tokens: 8000 });
     const { out, lines, deps } = setUp(stub, SPEND);
     const outcome = await runEval(
       [
@@ -416,7 +418,7 @@ describe("the eval's spending", () => {
     expect(outcome.stopped).toMatch(/would pass the budget/);
     // The second text's call was refused before it left.
     expect(stub.requests).toHaveLength(1);
-    expect(outcome.spentDollars).toBeCloseTo(0.18, 10);
+    expect(outcome.spentDollars).toBeCloseTo(0.12, 10);
     expect(outcome.spentDollars).toBeLessThanOrEqual(0.25);
 
     const result = readResult(outcome.outDir, "sol-everything");
@@ -672,6 +674,45 @@ describe("the eval's meter and the prompt cache", () => {
       ((bytes + 1000) * 2.5 + 100 * 10) / 1_000_000,
       12,
     );
+  });
+
+  it("records a call at the higher figure and stops when its counts cost more than its request could", async () => {
+    // Sol at an output cap of 100: the request's worst case is about a third of a cent.
+    // The answer reports 2,000 input tokens, all written to the cache, which is half a
+    // cent for input alone and more than the request could have held.
+    const stub = stubApi({
+      input_tokens: 2000,
+      input_tokens_details: { cached_tokens: 0, cache_write_tokens: 2000 },
+      output_tokens: 100,
+    });
+    const meter = new Meter({
+      budgetDollars: 0.004,
+      maxCalls: 5,
+      endpoint: ENDPOINT,
+      fetch: stub.fetch,
+    });
+    const body = { model: "gpt-6.1-sol", max_output_tokens: 100 };
+    const answer = await ask(meter, body);
+    // The answer still reaches the caller: the call was made and paid for.
+    expect(answer.status).toBe(200);
+    const [call] = meter.calls;
+    const reported = (2000 * 2.5 + 100 * 10) / 1_000_000;
+    expect(call?.worstCaseDollars).toBeLessThan(reported);
+    expect(call?.costDollars).toBeCloseTo(reported, 12);
+    expect(meter.spentDollars).toBeGreaterThan(0.004);
+    expect(meter.stopped).toBe(MORE_THAN_IT_COULD_HOLD);
+    expect(MORE_THAN_IT_COULD_HOLD).toBe(
+      "a model call reported more tokens than its request could hold",
+    );
+    // Nothing more is sent.
+    await expect(ask(meter, body)).rejects.toThrow();
+    expect(stub.requests).toHaveLength(1);
+
+    // Counts that cost less than the worst case are taken as they are, and stop nothing.
+    const fine = metered({ input_tokens: 100, output_tokens: 10 });
+    await ask(fine, body);
+    expect(fine.stopped).toBeUndefined();
+    expect(fine.calls[0]?.costDollars).toBeCloseTo((100 * 2 + 10 * 10) / 1_000_000, 12);
   });
 
   it("marks a call as the first of its run when its request holds no tool result", async () => {

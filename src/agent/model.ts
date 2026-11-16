@@ -98,7 +98,9 @@ export function stateNoteOf(request: Pick<ModelRequest, "messages">): string {
 
 /**
  * The last thing said in a request: its last item that is not the note code wrote. On a
- * run's first question that is the message, or the outside report, that started the run.
+ * run's first question that is usually the message, or the outside report, that started
+ * the run. It is not guaranteed to be: the conversation shown is its newest messages, so
+ * an older event that is run again after later messages were stored ends on those.
  */
 export function lastSaid(
   request: Pick<ModelRequest, "messages">,

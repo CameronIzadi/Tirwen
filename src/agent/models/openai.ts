@@ -83,7 +83,7 @@ const KNOWN_STATUSES = ["completed", "failed", "in_progress", "cancelled", "queu
  * go as one input message of role `developer`, a plain string, placed after the
  * conversation and before the run's own tool calls. The counts of cached and
  * cache-written input are read from `usage.input_tokens_details` (`cached_tokens`,
- * `cache_write_tokens`). All of this follows OpenAI's prompt-caching guide and Responses
+ * `cache_write_tokens`), and are left out, never refused, when they cannot be read. All of this follows OpenAI's prompt-caching guide and Responses
  * reference as the project lead read them through a fetch tool that day: caching is on by
  * default for these models, one breakpoint is placed at the end of the latest user
  * message or tool result, and a developer message later in the input is not one. No
@@ -331,27 +331,45 @@ function readUsage(usage: unknown): ModelResponse["usage"] {
     throw new Error(MALFORMED_USAGE);
   }
   const inputTokens = count(usage.input_tokens);
-  // No details at all means nothing was read from the cache and nothing written to it.
-  const details = usage.input_tokens_details;
-  if (details !== undefined && details !== null && !isRecord(details)) {
-    throw new Error(MALFORMED_USAGE);
-  }
-  const cachedInputTokens = count(details?.cached_tokens);
-  const cacheWriteTokens = count(details?.cache_write_tokens);
-  // Both are parts of the input. Parts larger than the whole are not counts to add up.
-  if (cachedInputTokens + cacheWriteTokens > inputTokens) {
-    throw new Error(MALFORMED_USAGE);
-  }
-  return {
-    inputTokens,
-    outputTokens: count(usage.output_tokens),
-    cachedInputTokens,
-    cacheWriteTokens,
-  };
+  const outputTokens = count(usage.output_tokens);
+  return { inputTokens, outputTokens, ...readCacheCounts(usage.input_tokens_details, inputTokens) };
 }
 
-const MALFORMED_USAGE =
-  "the model's response had token counts that were not whole numbers or did not add up";
+/**
+ * How much of the input was read from the provider's prompt cache and written to it. These
+ * two are bookkeeping, so nothing about them may fail a customer's run: when they cannot
+ * be read as two whole numbers that fit inside the input, both are left out, the answer is
+ * used as it is, and the run stores no cache counts. No details at all means nothing was
+ * read and nothing written.
+ */
+function readCacheCounts(
+  details: unknown,
+  inputTokens: number,
+): { cachedInputTokens?: number; cacheWriteTokens?: number } {
+  if (details === undefined || details === null) {
+    return { cachedInputTokens: 0, cacheWriteTokens: 0 };
+  }
+  if (!isRecord(details)) {
+    return {};
+  }
+  const cached = details.cached_tokens === undefined ? 0 : details.cached_tokens;
+  const written = details.cache_write_tokens === undefined ? 0 : details.cache_write_tokens;
+  if (!isCount(cached) || !isCount(written) || cached + written > inputTokens) {
+    return {};
+  }
+  return { cachedInputTokens: cached, cacheWriteTokens: written };
+}
+
+const MALFORMED_USAGE = "the model's response had token counts that were not whole numbers";
+
+function isCount(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isSafeInteger(value) &&
+    value >= 0 &&
+    value <= MAX_TOKEN_COUNT
+  );
+}
 
 function count(value: unknown): number {
   if (value === undefined) {

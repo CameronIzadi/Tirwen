@@ -75,6 +75,26 @@ async function shownTimesToMoveTo(
   return started;
 }
 
+/**
+ * A model that names option 5 by an id it was given earlier. Once the booking to be moved
+ * no longer stands, the run's context lists none of the move's times, so the id cannot be
+ * read from there: these tests are about what code says to a model that names it anyway.
+ */
+function namesOptionFive() {
+  const named = { id: "" };
+  const turn: ReturnType<typeof bookOption> = (_request, outputs) =>
+    outputs.length === 0 ? [call("book_offer", { offer_id: named.id })] : undefined;
+  return { named, turn };
+}
+async function optionFive(scope: Parameters<typeof appointmentsOf>[0]): Promise<string> {
+  const rows = await scope.run((tx) => tx.select().from(offers));
+  const five = rows.find((row) => row.optionNumber === 5);
+  if (!five) {
+    throw new Error("no option 5 was stored");
+  }
+  return five.id;
+}
+
 type Scope = Parameters<typeof appointmentsOf>[0];
 const bookedTimes = async (scope: Scope) =>
   (await appointmentsOf(scope)).map((row) => `${row.staffName}: ${row.status}`);
@@ -437,7 +457,11 @@ describe("only a booking that stands is moved", () => {
   const db = useDatabase();
 
   it("books nothing when the old booking stopped standing between the list and her pick", async () => {
-    const { h, phone, scope, calendar, appointment } = await shownTimesToMoveTo(db());
+    const five = namesOptionFive();
+    const { h, phone, scope, calendar, appointment } = await shownTimesToMoveTo(db(), {
+      "5": five.turn,
+    });
+    five.named.id = await optionFive(scope);
     // As if the business had cancelled it in the meantime.
     await systemRun(h.tirwen.db, (tx) =>
       tx
@@ -460,9 +484,12 @@ describe("only a booking that stands is moved", () => {
   });
 
   it("books nothing when a cancellation of the old booking could not be confirmed in the meantime", async () => {
+    const five = namesOptionFive();
     const { h, phone, scope, calendar } = await shownTimesToMoveTo(db(), {
       [CANCEL]: cancelFirst,
+      "5": five.turn,
     });
+    five.named.id = await optionFive(scope);
     calendar.cancelMode = "unknown";
     await h.text(phone, CANCEL);
     calendar.cancelMode = "ok";

@@ -101,6 +101,10 @@ function wholeCount(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
+/** Why the meter stops when an answer's counts cost more than the request's worst case. */
+export const MORE_THAN_IT_COULD_HOLD =
+  "a model call reported more tokens than its request could hold";
+
 export class Meter {
   readonly calls: CallRecord[] = [];
   /** Why no more calls are made. Once set, it stays set. */
@@ -238,12 +242,20 @@ export class Meter {
       record.cacheWriteTokens = written;
       record.outputTokens = outputTokens;
       record.costIsWorstCase = false;
-      record.costDollars =
+      const counted =
         ((inputTokens - cached - written) * price.input +
           cached * price.cachedInput +
           written * price.cacheWrite +
           outputTokens * price.output) /
         1_000_000;
+      // The worst case is every byte of the request as a token at the dearest rate. Counts
+      // that come to more than that are not counts of this request, so they cannot be
+      // trusted to bound spending: the call is recorded at what they come to, which is
+      // the higher of the two figures, and no further call is made.
+      record.costDollars = counted;
+      if (counted > worst) {
+        this.stopped ??= MORE_THAN_IT_COULD_HOLD;
+      }
     }
     const completed =
       response.ok && (answer as { status?: unknown } | undefined)?.status === "completed";

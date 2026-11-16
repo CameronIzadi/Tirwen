@@ -709,8 +709,7 @@ const completed = (output: unknown, usage?: unknown): Json => ({
   ...(usage === undefined ? {} : { usage }),
 });
 const ITEM_ERROR = "the model's response had an output item that was unfinished or malformed";
-const USAGE_ERROR =
-  "the model's response had token counts that were not whole numbers or did not add up";
+const USAGE_ERROR = "the model's response had token counts that were not whole numbers";
 
 describe("the items of a completed response", () => {
   it("refuses the whole response when one item is unfinished or malformed", async () => {
@@ -824,14 +823,6 @@ describe("the token counts of a completed response", () => {
         { input_tokens: { valueOf: 3 } },
         { input_tokens: true },
         { input_tokens: 3, output_tokens: "PRIVATE42" },
-        // The counts of the prompt cache are held to the same rule, and to the input's size.
-        { input_tokens: 10, input_tokens_details: { cached_tokens: "PRIVATE42" } },
-        { input_tokens: 10, input_tokens_details: { cache_write_tokens: 1.5 } },
-        { input_tokens: 10, input_tokens_details: { cached_tokens: -1 } },
-        { input_tokens: 10, input_tokens_details: "PRIVATE42" },
-        { input_tokens: 10, input_tokens_details: [4] },
-        { input_tokens: 10, input_tokens_details: { cached_tokens: 6, cache_write_tokens: 5 } },
-        { input_tokens_details: { cache_write_tokens: 1 } },
         "PRIVATE42",
         7,
         [3, 4],
@@ -892,6 +883,46 @@ describe("the token counts of a completed response", () => {
       const response = await new OpenAIModel({ apiKey: DUMMY_KEY, fetch: fn }).respond(request);
       expect(response.usage).toEqual(expected);
     }
+  });
+
+  it("uses the answer and leaves both cache counts out when they cannot be read, whatever shape they came in", async () => {
+    const shapes: unknown[] = [
+      { cached_tokens: "PRIVATE42" },
+      { cache_write_tokens: 1.5 },
+      { cached_tokens: -1 },
+      { cached_tokens: 3, cache_write_tokens: "PRIVATE42" },
+      { cached_tokens: 3, cache_write_tokens: null },
+      { cached_tokens: 1_000_000_001 },
+      { cached_tokens: Number.MAX_SAFE_INTEGER, cache_write_tokens: Number.MAX_SAFE_INTEGER },
+      "PRIVATE42",
+      [4],
+      7,
+      true,
+      // Whole numbers that do not fit inside the input.
+      { cached_tokens: 6, cache_write_tokens: 5 },
+      { cached_tokens: 11 },
+      { cache_write_tokens: 11 },
+    ];
+    for (const details of shapes) {
+      const { fn } = fakeFetch(() =>
+        completed([call({})], {
+          input_tokens: 10,
+          output_tokens: 2,
+          input_tokens_details: details,
+        }),
+      );
+      const response = await new OpenAIModel({ apiKey: DUMMY_KEY, fetch: fn }).respond(request);
+      // The answer is used: its tool call is read as any other.
+      expect(response.toolCalls, JSON.stringify(details)).toHaveLength(1);
+      expect(response.usage, JSON.stringify(details)).toEqual({ inputTokens: 10, outputTokens: 2 });
+      expect(JSON.stringify(response)).not.toContain("PRIVATE42");
+    }
+    // A cache count is still read when there is no input count beside it to hold it to.
+    const { fn } = fakeFetch(() =>
+      completed([], { input_tokens_details: { cache_write_tokens: 1 } }),
+    );
+    const response = await new OpenAIModel({ apiKey: DUMMY_KEY, fetch: fn }).respond(request);
+    expect(response.usage).toEqual({ inputTokens: 0, outputTokens: 0 });
   });
 
   it("keeps a count that repeats the request's key out of the stored event", async () => {
