@@ -362,7 +362,11 @@ describe("approval links", () => {
           return { toolCalls: [] };
         }
         if (outputs.length < 3) {
-          return { toolCalls: [call("reply_to_customer", { text: `note ${outputs.length + 1}` })] };
+          return {
+            toolCalls: [
+              call("reply_to_customer", { text: `note ${outputs.length + 1}`, finished: false }),
+            ],
+          };
         }
         if (outputs.length === 3) {
           return {
@@ -397,7 +401,9 @@ describe("approval links", () => {
           return { toolCalls: [] };
         }
         if (outputs.length === 0) {
-          return { toolCalls: [call("reply_to_customer", { text: "One moment." })] };
+          return {
+            toolCalls: [call("reply_to_customer", { text: "One moment.", finished: true })],
+          };
         }
         if (outputs.length === 1) {
           return {

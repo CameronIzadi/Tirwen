@@ -408,6 +408,7 @@ describe("the model cannot describe a booking", () => {
         return [
           call("reply_to_customer", {
             text: "Booking you a Hair Color at Studio Nine with Jo at 3 PM for $5.",
+            finished: true,
           }),
           call("book_offer", { offer_id: offer.offer_id }),
         ];
@@ -1613,13 +1614,13 @@ describe("one record, one send", () => {
       [ASK]: (_request, outputs) => {
         switch (outputs.length) {
           case 0:
-            return [call("reply_to_customer", { text: "One moment." })];
+            return [call("reply_to_customer", { text: "One moment.", finished: false })];
           case 1:
-            return [call("reply_to_customer", { text: "Looking now." })];
+            return [call("reply_to_customer", { text: "Looking now.", finished: false })];
           case 2:
             return [call("find_open_times", { service: "haircut", ...SATURDAY_WINDOW })];
           case 3:
-            return [call("reply_to_customer", { text: "Any of those work?" })];
+            return [call("reply_to_customer", { text: "Any of those work?", finished: false })];
           default:
             return undefined;
         }
@@ -2115,9 +2116,9 @@ describe("what the review of the flow found", () => {
         outputs.length === 0
           ? [
               ...(bookOption(1)(request, outputs) ?? []),
-              call("reply_to_customer", { text: "a" }),
-              call("reply_to_customer", { text: "b" }),
-              call("reply_to_customer", { text: "c" }),
+              call("reply_to_customer", { text: "a", finished: true }),
+              call("reply_to_customer", { text: "b", finished: true }),
+              call("reply_to_customer", { text: "c", finished: true }),
             ]
           : undefined,
     });
@@ -2134,9 +2135,9 @@ describe("what the review of the flow found", () => {
       "1": (request, outputs) =>
         outputs.length === 0
           ? [
-              call("reply_to_customer", { text: "a" }),
-              call("reply_to_customer", { text: "b" }),
-              call("reply_to_customer", { text: "c" }),
+              call("reply_to_customer", { text: "a", finished: true }),
+              call("reply_to_customer", { text: "b", finished: true }),
+              call("reply_to_customer", { text: "c", finished: true }),
               ...(bookOption(1)(request, outputs) ?? []),
             ]
           : undefined,
@@ -2244,13 +2245,13 @@ describe("what the confirming round found", () => {
       "1": (request, outputs) => {
         if (outputs.length === 0) {
           return [
-            call("reply_to_customer", { text: "a" }),
-            call("reply_to_customer", { text: "b" }),
+            call("reply_to_customer", { text: "a", finished: true }),
+            call("reply_to_customer", { text: "b", finished: true }),
             ...(bookOption(1)(request, outputs) ?? []),
           ];
         }
         return outputs.length === 3
-          ? [call("reply_to_customer", { text: "It is booked." })]
+          ? [call("reply_to_customer", { text: "It is booked.", finished: true })]
           : undefined;
       },
     });
@@ -2280,9 +2281,9 @@ describe("what the confirming round found", () => {
         outputs.length === 0
           ? [
               ...(bookOption(1)(request, outputs) ?? []),
-              call("reply_to_customer", { text: "a" }),
-              call("reply_to_customer", { text: "b" }),
-              call("reply_to_customer", { text: "c" }),
+              call("reply_to_customer", { text: "a", finished: true }),
+              call("reply_to_customer", { text: "b", finished: true }),
+              call("reply_to_customer", { text: "c", finished: true }),
             ]
           : undefined,
     });
@@ -2381,8 +2382,8 @@ describe("what the final review of the flow found", () => {
       "1": (request, outputs) =>
         outputs.length === 0
           ? [
-              call("reply_to_customer", { text: "a" }),
-              call("reply_to_customer", { text: "b" }),
+              call("reply_to_customer", { text: "a", finished: true }),
+              call("reply_to_customer", { text: "b", finished: true }),
               ...(bookOption(1)(request, outputs) ?? []),
             ]
           : undefined,
@@ -2711,7 +2712,9 @@ describe("what the confirming check of the final flow review found", () => {
   it("still answers her new message when sending an old result again could not be confirmed", async () => {
     const { h, phone } = await bookedAndUntold({
       hello: (_request, outputs) =>
-        outputs.length === 0 ? [call("reply_to_customer", { text: "Hi there." })] : undefined,
+        outputs.length === 0
+          ? [call("reply_to_customer", { text: "Hi there.", finished: true })]
+          : undefined,
     });
     // The stored confirmation goes out again first, and this time nobody can say if it arrived.
     failing(h, "Booked.", 1, "unknown");
@@ -2725,7 +2728,12 @@ describe("what the confirming check of the final flow review found", () => {
     const { h, phone } = await bookedAndUntold({
       hello: (_request, outputs) =>
         outputs.length === 0
-          ? [call("reply_to_customer", { text: `Sorry for the delay. ${BOOKED_LUNA}` })]
+          ? [
+              call("reply_to_customer", {
+                text: `Sorry for the delay. ${BOOKED_LUNA}`,
+                finished: true,
+              }),
+            ]
           : undefined,
       "hello again": () => undefined,
     });
@@ -2860,10 +2868,15 @@ describe("what the review of the merged code found", () => {
     const { h, phone } = await bookedAndUntold({
       hello: (_request, outputs) => {
         if (outputs.length === 0) {
-          return [call("reply_to_customer", { text: `Sorry for the delay. ${BOOKED_LUNA}` })];
+          return [
+            call("reply_to_customer", {
+              text: `Sorry for the delay. ${BOOKED_LUNA}`,
+              finished: false,
+            }),
+          ];
         }
         return outputs.length === 1
-          ? [call("reply_to_customer", { text: "Hi there." })]
+          ? [call("reply_to_customer", { text: "Hi there.", finished: false })]
           : undefined;
       },
     });
@@ -2892,7 +2905,12 @@ describe("what the review of the merged code found", () => {
     const { h, phone } = await bookedAndUntold({
       "Can I bring my child?": (_request, outputs) =>
         outputs.length === 0
-          ? [call("reply_to_customer", { text: `${BOOKED_LUNA} You can bring your child.` })]
+          ? [
+              call("reply_to_customer", {
+                text: `${BOOKED_LUNA} You can bring your child.`,
+                finished: false,
+              }),
+            ]
           : undefined,
     });
     const before = h.messaging.sent.length;
@@ -2908,10 +2926,10 @@ describe("what the review of the merged code found", () => {
     const { h, phone } = await bookedAndUntold({
       hello: (_request, outputs) => {
         if (outputs.length < 3) {
-          return [call("reply_to_customer", { text: ` ${BOOKED_LUNA} ` })];
+          return [call("reply_to_customer", { text: ` ${BOOKED_LUNA} `, finished: true })];
         }
         return outputs.length === 3
-          ? [call("reply_to_customer", { text: "Hi there." })]
+          ? [call("reply_to_customer", { text: "Hi there.", finished: true })]
           : undefined;
       },
     });
@@ -2925,7 +2943,9 @@ describe("what the review of the merged code found", () => {
   it("does not let the model send the same stored result twice in one run", async () => {
     const { h, phone } = await bookedAndUntold({
       hello: (_request, outputs) =>
-        outputs.length < 2 ? [call("reply_to_customer", { text: BOOKED_LUNA })] : undefined,
+        outputs.length < 2
+          ? [call("reply_to_customer", { text: BOOKED_LUNA, finished: true })]
+          : undefined,
     });
     // Code's own resend at the start of the run clearly fails, so the model is asked to
     // tell her, and it says it twice.
@@ -2947,7 +2967,7 @@ describe("what the review of the merged code found", () => {
           if (tries === 1) {
             throw new Error("the model is down");
           }
-          return [call("reply_to_customer", { text: BOOKED_LUNA })];
+          return [call("reply_to_customer", { text: BOOKED_LUNA, finished: true })];
         }
         if (outputs.length === 1) {
           return [
@@ -2959,7 +2979,7 @@ describe("what the review of the merged code found", () => {
           ];
         }
         return outputs.length === 2
-          ? [call("reply_to_customer", { text: "Hi there." })]
+          ? [call("reply_to_customer", { text: "Hi there.", finished: true })]
           : undefined;
       },
     });
@@ -3045,11 +3065,19 @@ describe("what the review of the merged code found", () => {
       "What do I show them?": (_request, outputs) => {
         if (outputs.length === 0) {
           return [
-            call("reply_to_customer", { text: `Please show "${BOOKED_LUNA}" at reception.` }),
+            call("reply_to_customer", {
+              text: `Please show "${BOOKED_LUNA}" at reception.`,
+              finished: true,
+            }),
           ];
         }
         return outputs.length === 1
-          ? [call("reply_to_customer", { text: "Just give your name at reception." })]
+          ? [
+              call("reply_to_customer", {
+                text: "Just give your name at reception.",
+                finished: true,
+              }),
+            ]
           : undefined;
       },
     });
@@ -3074,12 +3102,13 @@ describe("what the review of the merged code found", () => {
         ];
         const next = broken[outputs.length];
         if (next) {
-          return [call("reply_to_customer", { text: next })];
+          return [call("reply_to_customer", { text: next, finished: true })];
         }
         return outputs.length === broken.length
           ? [
               call("reply_to_customer", {
                 text: ["Hello.", BOOKED_LUNA, "Just give your name."].join(String.fromCharCode(10)),
+                finished: true,
               }),
             ]
           : undefined;
@@ -3102,7 +3131,12 @@ describe("what the review of the merged code found", () => {
           return book(request, outputs);
         }
         return outputs.length === 1
-          ? [call("reply_to_customer", { text: `Please show "${BOOKED_LUNA}" at reception.` })]
+          ? [
+              call("reply_to_customer", {
+                text: `Please show "${BOOKED_LUNA}" at reception.`,
+                finished: true,
+              }),
+            ]
           : undefined;
       },
     });
@@ -3158,7 +3192,12 @@ describe("what the review of the merged code found", () => {
     const { h, phone } = await twoUntold({
       hello: (_request, outputs) =>
         outputs.length === 0
-          ? [call("reply_to_customer", { text: `${BOOKED_LUNA} ${spaced} See you there.` })]
+          ? [
+              call("reply_to_customer", {
+                text: `${BOOKED_LUNA} ${spaced} See you there.`,
+                finished: true,
+              }),
+            ]
           : undefined,
     });
     const before = h.messaging.sent.length;
@@ -3179,7 +3218,7 @@ describe("what the review of the merged code found", () => {
           return book(request, outputs);
         }
         return outputs.length === 1
-          ? [call("reply_to_customer", { text: `${BOOKED_LUNA} See you there.` })]
+          ? [call("reply_to_customer", { text: `${BOOKED_LUNA} See you there.`, finished: true })]
           : undefined;
       },
     });
@@ -3201,7 +3240,7 @@ describe("what the review of the merged code found", () => {
           return book(request, outputs);
         }
         return outputs.length === 1
-          ? [call("reply_to_customer", { text: `${notice()} Sorry about that.` })]
+          ? [call("reply_to_customer", { text: `${notice()} Sorry about that.`, finished: true })]
           : undefined;
       },
     });
@@ -3219,7 +3258,7 @@ describe("what the review of the merged code found", () => {
 
   it("remembers what an earlier try's reply carried, not what the second try proposes in its place", async () => {
     let tries = 0;
-    const reply = (text: string) => [call("reply_to_customer", { text })];
+    const reply = (text: string) => [call("reply_to_customer", { text, finished: false })];
     const { h, phone } = await twoUntold({
       hello: (_request, outputs) => {
         if (outputs.length === 0) {
@@ -3259,7 +3298,7 @@ describe("what the review of the merged code found", () => {
       "4": bookOption(4),
       hello: (_request, outputs) =>
         outputs.length === 0
-          ? [call("reply_to_customer", { text: `${BOOKED_LUNA} ${BOOKED_STUDIO}` })]
+          ? [call("reply_to_customer", { text: `${BOOKED_LUNA} ${BOOKED_STUDIO}`, finished: true })]
           : undefined,
       "hello again": () => undefined,
     });
@@ -3690,7 +3729,7 @@ describe("what the review of how the two pieces fit found", () => {
     const { h, phone } = await start(db(), {
       "how are you": (_request, outputs) =>
         outputs.length === 0
-          ? [call("reply_to_customer", { text: "Doing well, Maya." })]
+          ? [call("reply_to_customer", { text: "Doing well, Maya.", finished: true })]
           : undefined,
       hello: () => undefined,
     });
@@ -3735,7 +3774,7 @@ describe("what the review of how the two pieces fit found", () => {
           ];
         }
         return outputs.length === 1
-          ? [call("reply_to_customer", { text: "I could not call just now." })]
+          ? [call("reply_to_customer", { text: "I could not call just now.", finished: true })]
           : undefined;
       },
     });

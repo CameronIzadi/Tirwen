@@ -659,6 +659,9 @@ export class Runner {
       }
       transcript.push({ role: "assistant_tool_calls", calls: response.toolCalls });
       let deletedHers = false;
+      // Whether this answer was nothing but replies, and every one of them went.
+      let onlySentReplies = true;
+      toolContext.replyFinished = undefined;
       for (const toolCall of response.toolCalls) {
         const output =
           toolsUsed.length >= maxToolCalls
@@ -670,6 +673,7 @@ export class Runner {
         }
         called.count += 1;
         called.failed ||= output.ok !== true;
+        onlySentReplies &&= toolCall.name === "reply_to_customer" && output.ok === true;
         transcript.push({ role: "tool", callId: toolCall.id, content: JSON.stringify(output) });
         await trace.record("tool_result", { callId: toolCall.id, output }, toolCall.name);
       }
@@ -677,6 +681,20 @@ export class Runner {
       // must not go to the model again. The keeper hands back nothing for a deleted one.
       if (deletedHers && shown && this.deps.pictures) {
         shown = await this.deps.pictures.load(scope, named);
+      }
+      // The reply has gone and the model said it was done, so it is not asked once more
+      // only to answer with nothing: that second question was near half of all model
+      // calls. All three must hold for the answer that was carried out: every call in it
+      // was a reply, every one was sent (or had been by an earlier run of this event),
+      // and the last of them was given `finished: true`, as executeTool checked it. A
+      // reply beside another tool, a reply that was refused, failed, could not be
+      // confirmed or was over a cap, and a reply that said more work follows, all go on
+      // as before.
+      // `finished` decides only this: whether the model gets another turn. It does not
+      // reach policy, and it changes nothing about what is sent, the cap on texts, the
+      // fixed lines for a run that said nothing, the contact card or which model answers.
+      if (onlySentReplies && toolContext.replyFinished === true) {
+        break;
       }
     }
 
@@ -690,7 +708,8 @@ export class Runner {
       await executeTool(
         toolContext,
         "reply_to_customer",
-        JSON.stringify({ text: finalText.trim().slice(0, 1200) }),
+        // The run is over either way: nothing asks the model again after this send.
+        JSON.stringify({ text: finalText.trim().slice(0, 1200), finished: true }),
       );
     }
 

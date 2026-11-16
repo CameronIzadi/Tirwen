@@ -269,7 +269,22 @@ const NO_REQUEST = { messages: [] };
 describe("a text with a photo, through the signed Linq webhook", () => {
   it("keeps the picture sealed, stores its id on the event and the message, and shows it to the model, with no address and no bytes anywhere else", async () => {
     const original = await noisyJpeg();
-    const app = linqApp(() => new Response(original, { status: 200 }));
+    // A reply that says more work follows, so that the run has a second turn to look at.
+    const app = linqApp(
+      () => new Response(original, { status: 200 }),
+      (request) =>
+        lastSaid(request)?.role === "tool"
+          ? { toolCalls: [] }
+          : {
+              toolCalls: [
+                {
+                  id: "reply_1",
+                  name: "reply_to_customer",
+                  arguments: JSON.stringify({ text: "Nice photo.", finished: false }),
+                },
+              ],
+            },
+    );
     const attachment = randomUUID();
     const payload = received(app, [
       { type: "text", value: "what goes with this jacket?" },
@@ -779,7 +794,7 @@ describe("an answer that is set aside while her photo is in view", () => {
       return {
         toolCalls:
           outputs.length === 0
-            ? [call("reply_to_customer", { text: "Do you mean all of them?" })]
+            ? [call("reply_to_customer", { text: "Do you mean all of them?", finished: false })]
             : [],
       };
     };
@@ -837,11 +852,16 @@ describe("an answer that is set aside while her photo is in view", () => {
           ? { toolCalls: outputs.length === 0 ? [call("delete_my_pictures", {})] : [] }
           : {
               toolCalls:
-                outputs.length === 0 ? [call("reply_to_customer", { text: "All of them?" })] : [],
+                outputs.length === 0
+                  ? [call("reply_to_customer", { text: "All of them?", finished: false })]
+                  : [],
             };
       }
       return {
-        toolCalls: outputs.length === 0 ? [call("reply_to_customer", { text: "Hello." })] : [],
+        toolCalls:
+          outputs.length === 0
+            ? [call("reply_to_customer", { text: "Hello.", finished: false })]
+            : [],
       };
     };
     const app = linqApp(async () => new Response(await jpeg(), { status: 200 }), script, {
@@ -1322,7 +1342,10 @@ describe("deleting her pictures", () => {
                 ? {
                     id: `reply_${outputs.length}`,
                     name: "reply_to_customer",
-                    arguments: JSON.stringify({ text: `one moment ${outputs.length}` }),
+                    arguments: JSON.stringify({
+                      text: `one moment ${outputs.length}`,
+                      finished: false,
+                    }),
                   }
                 : { id: "delete", name: "delete_my_pictures", arguments: "{}" },
             ]

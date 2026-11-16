@@ -171,7 +171,9 @@ describe("moving a booking", () => {
         if (outputs.length === 0) {
           return bookOption(5)(request, outputs);
         }
-        return outputs.length === 1 ? [call("reply_to_customer", { text: MOVED })] : undefined;
+        return outputs.length === 1
+          ? [call("reply_to_customer", { text: MOVED, finished: true })]
+          : undefined;
       },
     });
     await h.text(phone, "5");

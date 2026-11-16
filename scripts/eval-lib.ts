@@ -1091,7 +1091,7 @@ export function renderReport(results: readonly ProfileResult[], heading: string[
   }
   lines.push(
     "",
-    "Run times are real time for one step of a conversation, from sending it in until its runs finished, for steps that asked the model. Token counts are the ones the app stored on each run. Cached input and cache writes are from the API's own answers, and both are parts of the input tokens: cached input is priced at the cached rate, and input written to the cache at 1.25 times the input rate. A call that only ended a run is one whose answer held no tool call and no text. A switch is an answer of the first model that asked for a tool that acts: it was set aside, not carried out, and the step was asked again of the acting model.",
+    "Run times are real time for one step of a conversation, from sending it in until its runs finished, for steps that asked the model. Token counts are the ones the app stored on each run. Cached input and cache writes are from the API's own answers, and both are parts of the input tokens: cached input is priced at the cached rate, and input written to the cache at 1.25 times the input rate. A call that only ended a run is one whose answer held no tool call and no text: a run ends without one when its last answer was a reply marked finished, so the count is of runs that ended another way. A switch is an answer of the first model that asked for a tool that acts: it was set aside, not carried out, and the step was asked again of the acting model.",
     "",
     "### By model",
     "",

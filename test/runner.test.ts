@@ -42,7 +42,9 @@ afterAll(async () => {
 describe("one run per event", () => {
   it("sends the model's reply and keeps both messages as stored", async () => {
     const h = harness(database, {
-      script: [{ toolCalls: [call("reply_to_customer", { text: "Which salon?" })] }],
+      script: [
+        { toolCalls: [call("reply_to_customer", { text: "Which salon?", finished: true })] },
+      ],
     });
     const phone = newPhone();
     await h.text(phone, "Can you book my nails?");
@@ -82,7 +84,10 @@ describe("one run per event", () => {
       { toolCalls: [], text: "   " },
     ]) {
       const h = harness(database, {
-        script: [{ toolCalls: [call("reply_to_customer", { text: "Which salon?" })] }, closing],
+        script: [
+          { toolCalls: [call("reply_to_customer", { text: "Which salon?", finished: false })] },
+          closing,
+        ],
       });
       const result = await h.text(newPhone(), "Can you book my nails?");
       if (result.status !== "accepted") {
@@ -156,7 +161,9 @@ describe("one run per event", () => {
     const h = harness(database, {
       script: [
         { toolCalls: [call("set_upkeep", { label: "nails", cadence_days: "often" })] },
-        { toolCalls: [call("reply_to_customer", { text: "How often do you go?" })] },
+        {
+          toolCalls: [call("reply_to_customer", { text: "How often do you go?", finished: true })],
+        },
       ],
     });
     await h.text(newPhone(), "remember my nails");
@@ -190,7 +197,9 @@ describe("one run per event", () => {
 
   it("stops a run from sending her more than a few texts", async () => {
     const h = harness(database, {
-      script: () => ({ toolCalls: [call("reply_to_customer", { text: "And another thing." })] }),
+      script: () => ({
+        toolCalls: [call("reply_to_customer", { text: "And another thing.", finished: false })],
+      }),
     });
     await h.text(newPhone(), "hello");
     expect(h.messaging.sent).toHaveLength(3);
@@ -198,7 +207,14 @@ describe("one run per event", () => {
   });
 
   it("does not send twice when the same event is run again", async () => {
-    const h = harness(database, { script: replyOnce("Got it.") });
+    // The reply says more work follows, so the model is asked again and is shown what
+    // became of it.
+    const h = harness(database, {
+      script: (request) =>
+        lastSaid(request)?.role === "tool"
+          ? { toolCalls: [] }
+          : { toolCalls: [call("reply_to_customer", { text: "Got it.", finished: false })] },
+    });
     const result = await h.text(newPhone(), "hello");
     if (result.status !== "accepted") {
       throw new Error("expected the text to be accepted");
@@ -273,7 +289,9 @@ describe("one run per event", () => {
   it("sends no more texts for an event once one could not be confirmed", async () => {
     // The model ignores "do not send it again" and keeps trying.
     const h = harness(database, {
-      script: () => ({ toolCalls: [call("reply_to_customer", { text: "Are you there?" })] }),
+      script: () => ({
+        toolCalls: [call("reply_to_customer", { text: "Are you there?", finished: true })],
+      }),
     });
     h.messaging.mode = "unknown";
     await h.text(newPhone(), "hello");
@@ -283,7 +301,9 @@ describe("one run per event", () => {
 
   it("stops trying to text her after a few tries, even when every try is refused", async () => {
     const h = harness(database, {
-      script: () => ({ toolCalls: [call("reply_to_customer", { text: "Hello?" })] }),
+      script: () => ({
+        toolCalls: [call("reply_to_customer", { text: "Hello?", finished: true })],
+      }),
     });
     h.messaging.mode = "refuse";
     await h.text(newPhone(), "hello");
@@ -704,7 +724,7 @@ function terraThenSol(
     return {
       text: "TERRA TEXT",
       toolCalls: [
-        call("reply_to_customer", { text: "TERRA SAYS IT IS BOOKED" }),
+        call("reply_to_customer", { text: "TERRA SAYS IT IS BOOKED", finished: true }),
         call("remember_observation", { content: "TERRA NOTE" }),
         bookHalo(request),
       ],
@@ -720,7 +740,11 @@ function solBooks(request: ModelRequest): ModelResponse {
     return { toolCalls: [bookHalo(request)] };
   }
   if (outputs.length === 3) {
-    return { toolCalls: [call("reply_to_customer", { text: "On it. Calling Halo Nails now." })] };
+    return {
+      toolCalls: [
+        call("reply_to_customer", { text: "On it. Calling Halo Nails now.", finished: false }),
+      ],
+    };
   }
   return { toolCalls: [] };
 }
@@ -744,7 +768,10 @@ describe("which model answers", () => {
           toolCalls: [call("update_card", { field: "shoe_size", value: "7" })],
           usage: TERRA_TOKENS,
         },
-        { toolCalls: [call("reply_to_customer", { text: "Saved." })], usage: TERRA_TOKENS },
+        {
+          toolCalls: [call("reply_to_customer", { text: "Saved.", finished: false })],
+          usage: TERRA_TOKENS,
+        },
         { toolCalls: [], usage: TERRA_TOKENS },
       ],
     });
@@ -858,7 +885,7 @@ describe("which model answers", () => {
       script: (request) =>
         request.model === TERRA
           ? { text: long, toolCalls: [call("book_offer", { offer_id: crypto.randomUUID() })] }
-          : { toolCalls: [call("reply_to_customer", { text: "Which time?" })] },
+          : { toolCalls: [call("reply_to_customer", { text: "Which time?", finished: true })] },
     });
     const phone = newPhone();
     await h.text(phone, "book it");
@@ -874,7 +901,11 @@ describe("which model answers", () => {
       settings: TWO_MODELS,
       script: terraThenSol((request) =>
         toolOutputs(request).length === 2
-          ? { toolCalls: [call("reply_to_customer", { text: "Which day suits you?" })] }
+          ? {
+              toolCalls: [
+                call("reply_to_customer", { text: "Which day suits you?", finished: false }),
+              ],
+            }
           : { toolCalls: [] },
       ),
     });
@@ -978,7 +1009,12 @@ describe("which model answers", () => {
           // A report that talks the model into booking again. The tool is not offered,
           // and asking for it does not hand the run to the acting model.
           return toolOutputs(request).length === 0
-            ? { toolCalls: [bookHalo(request), call("reply_to_customer", { text: "Booked." })] }
+            ? {
+                toolCalls: [
+                  bookHalo(request),
+                  call("reply_to_customer", { text: "Booked.", finished: true }),
+                ],
+              }
             : { toolCalls: [] };
         }
         return terraThenSol(solBooks)(request);
@@ -1026,7 +1062,7 @@ describe("which model answers", () => {
         settings: { MODEL_TALK: name, MODEL_ACT: SOL },
         script: [
           {
-            toolCalls: [call("reply_to_customer", { text: "Hello." })],
+            toolCalls: [call("reply_to_customer", { text: "Hello.", finished: false })],
             usage: { inputTokens: 10, outputTokens: 3 },
           },
           { toolCalls: [], usage: { inputTokens: 5, outputTokens: 1 } },

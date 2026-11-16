@@ -54,7 +54,7 @@ const COAT = { what: "wool coat", max_price_dollars: 200 };
 const say =
   (text: string): Turn =>
   (_request, outputs) =>
-    outputs.length === 0 ? [call("reply_to_customer", { text })] : undefined;
+    outputs.length === 0 ? [call("reply_to_customer", { text, finished: true })] : undefined;
 
 /** The product ids a find_products output handed the model. */
 function idsIn(output: Record<string, unknown> | undefined): string[] {
@@ -601,7 +601,11 @@ describe("never as the first text of her thread", () => {
         [ASK]: inTurn(
           () => call("find_products", COAT),
           (outputs) => call("show_products", { product_ids: idsIn(outputs[0]).slice(0, 1) }),
-          () => call("reply_to_customer", { text: "I found a couple. Sending them now." }),
+          () =>
+            call("reply_to_customer", {
+              text: "I found a couple. Sending them now.",
+              finished: false,
+            }),
           (outputs) => call("show_products", { product_ids: idsIn(outputs[0]).slice(0, 1) }),
         ),
       },

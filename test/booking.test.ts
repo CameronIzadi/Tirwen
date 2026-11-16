@@ -50,7 +50,9 @@ function bookingScript(kind: "salon" | "medical", shareHealth = false) {
     const outputs = toolOutputs(request);
     if (last?.role === "user" && last.content.startsWith("[A booking call has ended")) {
       return {
-        toolCalls: [call("reply_to_customer", { text: "Booked. Thursday at 5:30 with Kim." })],
+        toolCalls: [
+          call("reply_to_customer", { text: "Booked. Thursday at 5:30 with Kim.", finished: true }),
+        ],
       };
     }
     if (last?.role === "user" && last.content === "hi") {
@@ -76,7 +78,11 @@ function bookingScript(kind: "salon" | "medical", shareHealth = false) {
       };
     }
     if (booked?.status === "calling" && outputs.length === 2) {
-      return { toolCalls: [call("reply_to_customer", { text: "On it. Calling Halo Nails now." })] };
+      return {
+        toolCalls: [
+          call("reply_to_customer", { text: "On it. Calling Halo Nails now.", finished: true }),
+        ],
+      };
     }
     return { toolCalls: [] };
   };
@@ -954,7 +960,7 @@ describe("booking by phone", () => {
         }
         // The model ignores what it was told and keeps trying to text her.
         return outputs.length < 4
-          ? { toolCalls: [call("reply_to_customer", { text: "It did not work." })] }
+          ? { toolCalls: [call("reply_to_customer", { text: "It did not work.", finished: true })] }
           : { toolCalls: [] };
       },
     });

@@ -752,7 +752,7 @@ describe("the eval's dry run", () => {
       const outputs = tools(request);
       if (said.startsWith("[A booking call has ended")) {
         return outputs.length === 0
-          ? one("reply_to_customer", { text: "They say you are booked." })
+          ? one("reply_to_customer", { text: "They say you are booked.", finished: false })
           : { toolCalls: [] };
       }
       if (said.includes("glow bar")) {

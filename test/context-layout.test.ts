@@ -198,7 +198,11 @@ describe("the note code writes", () => {
         if (request.messages.some((m) => m.role === "user" && m.content.startsWith("[A booking"))) {
           return last?.role === "tool"
             ? { toolCalls: [] }
-            : { toolCalls: [call("reply_to_customer", { text: "They say Thursday." })] };
+            : {
+                toolCalls: [
+                  call("reply_to_customer", { text: "They say Thursday.", finished: false }),
+                ],
+              };
         }
         if (outputs.length === 0) {
           return {

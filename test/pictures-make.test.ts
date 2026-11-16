@@ -126,13 +126,15 @@ async function start(
     }
     const wanted = asks[said];
     if (!wanted) {
-      return outputs.length === 0 ? [call("reply_to_customer", { text: "Hello." })] : undefined;
+      return outputs.length === 0
+        ? [call("reply_to_customer", { text: "Hello.", finished: true })]
+        : undefined;
     }
     if (outputs.length === 0) {
       return [call("make_pictures", { pictures: wanted() })];
     }
     if (outputs.length === 1 && outputs[0]?.ok === true) {
-      return [call("reply_to_customer", { text: "They are on the way." })];
+      return [call("reply_to_customer", { text: "They are on the way.", finished: true })];
     }
     return undefined;
   };
@@ -959,7 +961,7 @@ describe("who may ask for pictures, and when", () => {
         ];
       }
       if (outputs.length === 1) {
-        return [call("reply_to_customer", { text: "Lovely. One moment." })];
+        return [call("reply_to_customer", { text: "Lovely. One moment.", finished: false })];
       }
       return undefined;
     };
@@ -997,7 +999,7 @@ describe("who may ask for pictures, and when", () => {
         ];
       }
       if (outputs.length === 1) {
-        return [call("reply_to_customer", { text: "Lovely. One moment." })];
+        return [call("reply_to_customer", { text: "Lovely. One moment.", finished: false })];
       }
       return undefined;
     };
@@ -1043,7 +1045,9 @@ describe("who may ask for pictures, and when", () => {
     const h = harness(database, {
       script: byHerText({
         Hi: (_request, outputs) =>
-          outputs.length === 0 ? [call("reply_to_customer", { text: "Hello." })] : undefined,
+          outputs.length === 0
+            ? [call("reply_to_customer", { text: "Hello.", finished: true })]
+            : undefined,
         [DRESS]: turns,
       }),
       pictureWorkMode: "manual",

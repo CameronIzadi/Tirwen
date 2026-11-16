@@ -331,8 +331,8 @@ describe("a sign-up code in her first text (rule 15)", () => {
       expect(await isCustomer(h, phone)).toBe(false);
       expect(h.messaging.bodies(phone)).toEqual([TURNED_AWAY_TEXT]);
     }
-    // One run only, for the one text that carried a live code: a reply and its end.
-    expect(h.model.requests).toHaveLength(2);
+    // One run only, for the one text that carried a live code: its reply ended it.
+    expect(h.model.requests).toHaveLength(1);
   });
 
   /** Everything stored that could hold her words, as one string. */
@@ -514,7 +514,7 @@ describe("her name and the welcome (rules 17 and 19)", () => {
             ],
           };
         }
-        return { toolCalls: [call("reply_to_customer", { text: "Hi!" })] };
+        return { toolCalls: [call("reply_to_customer", { text: "Hi!", finished: true })] };
       },
     });
     const phone = newPhone();

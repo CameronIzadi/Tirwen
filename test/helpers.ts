@@ -357,7 +357,7 @@ export function replyOnce(text: string): Script {
             {
               id: `reply_${request.messages.length}`,
               name: "reply_to_customer",
-              arguments: JSON.stringify({ text }),
+              arguments: JSON.stringify({ text, finished: true }),
             },
           ],
         };

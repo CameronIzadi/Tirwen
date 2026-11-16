@@ -205,9 +205,9 @@ describe("an entry counts only once it has been read back to her", () => {
       [TELL]: (_request, outputs) =>
         outputs.length === 0
           ? [
-              call("reply_to_customer", { text: "One." }),
-              call("reply_to_customer", { text: "Two." }),
-              call("reply_to_customer", { text: "Three." }),
+              call("reply_to_customer", { text: "One.", finished: true }),
+              call("reply_to_customer", { text: "Two.", finished: true }),
+              call("reply_to_customer", { text: "Three.", finished: true }),
               call("add_own_entry", { title: "Concert", starts_at: CONCERT_AT }),
             ]
           : undefined,

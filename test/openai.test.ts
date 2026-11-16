@@ -165,11 +165,11 @@ describe("the OpenAI client", () => {
   });
 
   it("still reads a tool call from a completed response", async () => {
-    const { fn } = fakeFetch(() => toolBody("reply_to_customer", { text: "Hi" }));
+    const { fn } = fakeFetch(() => toolBody("reply_to_customer", { text: "Hi", finished: true }));
     const response = await new OpenAIModel({ apiKey: DUMMY_KEY, fetch: fn }).respond(request);
     expect(response.toolCalls).toHaveLength(1);
     expect(response.toolCalls[0]?.name).toBe("reply_to_customer");
-    expect(response.toolCalls[0]?.arguments).toBe('{"text":"Hi"}');
+    expect(response.toolCalls[0]?.arguments).toBe('{"text":"Hi","finished":true}');
   });
 
   it("reads the live API's closing turn, a message with an empty text, as nothing said", async () => {
@@ -247,7 +247,7 @@ describe("the OpenAI client", () => {
       },
       {
         // A whole tool call beside the flag is still not acted on.
-        ...toolBody("reply_to_customer", { text: "Hi" }),
+        ...toolBody("reply_to_customer", { text: "Hi", finished: true }),
         status: "incomplete",
         incomplete_details: { reason: "max_output_tokens" },
       },
@@ -281,7 +281,7 @@ describe("the OpenAI client", () => {
     ];
     for (const [extra, expected] of cases) {
       const { fn } = fakeFetch(() => ({
-        ...toolBody("reply_to_customer", { text: "Hi" }),
+        ...toolBody("reply_to_customer", { text: "Hi", finished: true }),
         status: "incomplete",
         ...extra,
       }));
@@ -312,7 +312,10 @@ function bookingAnswers(sent: Sent): Json {
     item.type === "function_call_output" ? [JSON.parse(String(item.output)) as Json] : [],
   );
   if (last?.role === "user" && String(last.content).startsWith("[A booking call has ended")) {
-    return toolBody("reply_to_customer", { text: "Booked. Thursday at 5:30 with Kim." });
+    return toolBody("reply_to_customer", {
+      text: "Booked. Thursday at 5:30 with Kim.",
+      finished: false,
+    });
   }
   if (last?.role === "user") {
     return toolBody("add_business", { name: "Halo Nails", kind: "salon", phone: "+15550100199" });
@@ -328,7 +331,10 @@ function bookingAnswers(sent: Sent): Json {
     });
   }
   if (booked?.status === "calling" && outputs.length === 2) {
-    return toolBody("reply_to_customer", { text: "On it. Calling Halo Nails now." });
+    return toolBody("reply_to_customer", {
+      text: "On it. Calling Halo Nails now.",
+      finished: false,
+    });
   }
   return textBody("Done.");
 }
@@ -456,7 +462,7 @@ describe("effort and cap through the whole app", () => {
 
   it("does not act on a tool call from a response the cap cut off", async () => {
     const { fn, sent } = fakeFetch(() => ({
-      ...toolBody("reply_to_customer", { text: "This must not be sent." }),
+      ...toolBody("reply_to_customer", { text: "This must not be sent.", finished: true }),
       status: "incomplete",
       incomplete_details: { reason: "max_output_tokens" },
     }));
@@ -541,7 +547,10 @@ const FAILED_WITH_TOOL_CALL: Json = {
 
 describe("a response that is not a completed one", () => {
   it("throws with fixed wording and hands back nothing", async () => {
-    const good = toolBody("reply_to_customer", { text: "from a response that must not be used" });
+    const good = toolBody("reply_to_customer", {
+      text: "from a response that must not be used",
+      finished: true,
+    });
     const cases: [Json, string][] = [
       [FAILED_WITH_TOOL_CALL, "not a completed one (status: failed)"],
       [{ status: "failed", output: [] }, "not a completed one (status: failed)"],

@@ -641,7 +641,7 @@ describe("a run her own text started never ends with nothing said to her", () =>
       contactCard: true,
       script: byHerText(
         { [TELL]: inTurn(() => call("update_card", { field: "name", value: "Maya" })) },
-        inTurn(() => call("reply_to_customer", { text: "Hi Maya!" })),
+        inTurn(() => call("reply_to_customer", { text: "Hi Maya!", finished: true })),
       ),
     });
     const phone = newPhone();
@@ -778,7 +778,7 @@ describe("a run her own text started never ends with nothing said to her", () =>
               notes: null,
               share_health_details: false,
             }),
-          () => call("reply_to_customer", { text: "Calling them now." }),
+          () => call("reply_to_customer", { text: "Calling them now.", finished: true }),
         ),
       }),
     });
@@ -834,7 +834,9 @@ describe("reading arguments and moving between two models", () => {
     const acts = harness(database, {
       settings: TWO_MODELS,
       script: firstThen([call("book_offer", { offer_id: ZERO })], (outputs) =>
-        outputs.length === 0 ? [call("reply_to_customer", { text: "Which time?" })] : [],
+        outputs.length === 0
+          ? [call("reply_to_customer", { text: "Which time?", finished: false })]
+          : [],
       ),
     });
     await acts.text(newPhone(), "2");
@@ -845,7 +847,9 @@ describe("reading arguments and moving between two models", () => {
       script: firstThen(
         [{ id: "call_1", name: "book_offer", arguments: "{not json" }],
         (outputs) =>
-          outputs.length === 0 ? [call("reply_to_customer", { text: "Which time?" })] : [],
+          outputs.length === 0
+            ? [call("reply_to_customer", { text: "Which time?", finished: false })]
+            : [],
       ),
     });
     await broken.text(newPhone(), "2");
@@ -872,7 +876,8 @@ describe("reading arguments and moving between two models", () => {
       // and that the shared step would answer with a refusal.
       script: firstThen(
         [call("add_own_entry", DINNER), call("book_offer", { offer_id: ZERO })],
-        (outputs) => (outputs.length === 0 ? [call("reply_to_customer", { text: "Hi." })] : []),
+        (outputs) =>
+          outputs.length === 0 ? [call("reply_to_customer", { text: "Hi.", finished: false })] : [],
       ),
     });
     const phone = newPhone();
@@ -917,11 +922,13 @@ describe("reading arguments and moving between two models", () => {
       script: firstThen(
         // The set-aside answer had a reply of its own, which is not sent and does not count.
         [
-          call("reply_to_customer", { text: "TERRA says booked." }),
+          call("reply_to_customer", { text: "TERRA says booked.", finished: true }),
           call("book_offer", { offer_id: ZERO }),
         ],
         (outputs) =>
-          outputs.length === 0 ? [call("reply_to_customer", { text: "Which time?" })] : [],
+          outputs.length === 0
+            ? [call("reply_to_customer", { text: "Which time?", finished: true })]
+            : [],
       ),
     });
     const phone = newPhone();

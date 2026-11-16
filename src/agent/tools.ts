@@ -146,6 +146,13 @@ export interface ToolContext {
    * though code has already texted her in this run.
    */
   rewriteOwed?: boolean;
+  /**
+   * What the last reply_to_customer call that reached its handler gave as `finished`. The
+   * runner clears it before it carries out an answer and reads it afterwards, to decide
+   * whether the model is asked again. It decides nothing else: no tool and no check
+   * reads it.
+   */
+  replyFinished?: boolean | undefined;
   /** Tool failures, kept for the run's record. The model is told only that the tool failed. */
   toolErrors: string[];
   /** Set by executeTool for the length of one tool call: whether that tool is marked `acts`. */
@@ -902,10 +909,21 @@ async function carryOut(ctx: ToolContext, proposal: Proposal): Promise<ToolOutpu
 
 const replyToCustomer = tool({
   name: "reply_to_customer",
-  description: "Send a text message to the customer. This is the only way to speak to her.",
-  args: z.object({ text: shortText(1200) }),
+  description:
+    "Send a text message to the customer. This is the only way to speak to her. A reply with finished true ends the work on this message at once: you are not asked again. If other tools are still needed, call them in the same answer as the reply, or send the reply with finished false and call them next.",
+  args: z.object({
+    text: shortText(1200),
+    finished: z
+      .boolean()
+      .describe(
+        "True when this text is the last thing you do for this message: the work ends at once and you are not asked again. False when you will call another tool after it.",
+      ),
+  }),
   trust: ANY_RUN,
   async run(ctx, args) {
+    // Noted for the runner, before anything can refuse the reply: it is what this call
+    // said, whatever becomes of the text. It changes nothing about what is sent.
+    ctx.replyFinished = args.finished;
     if (ctx.textUnconfirmed) {
       return {
         ok: false,

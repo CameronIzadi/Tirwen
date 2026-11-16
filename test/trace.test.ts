@@ -70,7 +70,9 @@ function cardThenReply(value = "8", reply = "Saved."): (request: ModelRequest) =
       return { toolCalls: [call("update_card", { field: "shoe size", value }, "call_card")] };
     }
     if (done === 1) {
-      return { toolCalls: [call("reply_to_customer", { text: reply }, "call_reply")] };
+      return {
+        toolCalls: [call("reply_to_customer", { text: reply, finished: false }, "call_reply")],
+      };
     }
     return { text: "", toolCalls: [] };
   };
@@ -747,7 +749,11 @@ describe("an answer that was set aside", () => {
     const outputs = request.messages.filter((message) => message.role === "tool");
     if (request.model === "gpt-6.1-sol") {
       return outputs.length === 1
-        ? { toolCalls: [call("reply_to_customer", { text: "Which day suits you?" })] }
+        ? {
+            toolCalls: [
+              call("reply_to_customer", { text: "Which day suits you?", finished: true }),
+            ],
+          }
         : { toolCalls: [] };
     }
     if (outputs.length === 0) {

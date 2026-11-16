@@ -47,7 +47,11 @@ export class DemoModel implements ModelClient {
         (call) => call.name === "book_by_phone" || call.name === "call_place",
       );
       if (booked && result.status === "calling") {
-        return { toolCalls: [toolCall("reply_to_customer", { text: "On it. Calling now." })] };
+        return {
+          toolCalls: [
+            toolCall("reply_to_customer", { text: "On it. Calling now.", finished: true }),
+          ],
+        };
       }
       // Her name was saved a moment ago: greet her by it.
       const saved = previous.find((call) => call.name === "update_card");
@@ -57,6 +61,7 @@ export class DemoModel implements ModelClient {
           toolCalls: [
             toolCall("reply_to_customer", {
               text: `Nice to meet you, ${typeof name === "string" ? name : "there"}. What can I do for you?`,
+              finished: true,
             }),
           ],
         };
@@ -72,7 +77,9 @@ export class DemoModel implements ModelClient {
           return { toolCalls: [toolCall("show_products", { product_ids: ids.slice(0, 3) })] };
         }
         return {
-          toolCalls: [toolCall("reply_to_customer", { text: "I could not find one. Sorry." })],
+          toolCalls: [
+            toolCall("reply_to_customer", { text: "I could not find one. Sorry.", finished: true }),
+          ],
         };
       }
       // The pictures were recorded and are being made: say so, and never that they are done.
@@ -82,6 +89,7 @@ export class DemoModel implements ModelClient {
           toolCalls: [
             toolCall("reply_to_customer", {
               text: "On it. Your week of outfits is on the way. It will take a few minutes.",
+              finished: true,
             }),
           ],
         };
@@ -97,7 +105,7 @@ export class DemoModel implements ModelClient {
     if (text.startsWith("[A booking call has ended")) {
       const outcome = safeParse(text.slice(text.indexOf("{")));
       const summary = typeof outcome.summary === "string" ? outcome.summary : "The call ended.";
-      return { toolCalls: [toolCall("reply_to_customer", { text: summary })] };
+      return { toolCalls: [toolCall("reply_to_customer", { text: summary, finished: true })] };
     }
 
     const phone = /\+[1-9]\d{6,14}/.exec(text);
@@ -127,6 +135,7 @@ export class DemoModel implements ModelClient {
         toolCalls: [
           toolCall("reply_to_customer", {
             text: "Send me a photo of you and photos of the clothes, and I will.",
+            finished: true,
           }),
         ],
       };
@@ -134,7 +143,7 @@ export class DemoModel implements ModelClient {
 
     // A text that came with photos: say they arrived. Nothing is read from a picture.
     if (last?.role === "user" && last.pictures && offered.has("reply_to_customer")) {
-      return { toolCalls: [toolCall("reply_to_customer", { text: "Got them." })] };
+      return { toolCalls: [toolCall("reply_to_customer", { text: "Got them.", finished: true })] };
     }
 
     // The three patterns below are the direct-booking walk-through. Each needs something
@@ -240,6 +249,7 @@ export class DemoModel implements ModelClient {
         toolCalls: [
           toolCall("reply_to_customer", {
             text: "I can book that. Which place, and what is their phone number?",
+            finished: true,
           }),
         ],
       };

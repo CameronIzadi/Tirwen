@@ -347,9 +347,9 @@ describe("the list is one of the run's texts", () => {
       [LIST]: (_request, outputs) =>
         outputs.length === 0
           ? [
-              call("reply_to_customer", { text: "One." }),
-              call("reply_to_customer", { text: "Two." }),
-              call("reply_to_customer", { text: "Three." }),
+              call("reply_to_customer", { text: "One.", finished: true }),
+              call("reply_to_customer", { text: "Two.", finished: true }),
+              call("reply_to_customer", { text: "Three.", finished: true }),
               call("her_bookings", { send_to_her: true }),
             ]
           : undefined,

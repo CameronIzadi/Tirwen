@@ -98,7 +98,8 @@ async function start(
       return { toolCalls: turn(request, outputs) ?? [] };
     }
     return {
-      toolCalls: outputs.length === 0 ? [call("reply_to_customer", { text: "Hello." })] : [],
+      toolCalls:
+        outputs.length === 0 ? [call("reply_to_customer", { text: "Hello.", finished: true })] : [],
     };
   };
   const h = harness(database, {
@@ -138,7 +139,7 @@ const firstThen =
 const inWords =
   (text: string): Turn =>
   (_request, outputs) =>
-    outputs.length === 0 ? [call("reply_to_customer", { text })] : undefined;
+    outputs.length === 0 ? [call("reply_to_customer", { text, finished: false })] : undefined;
 
 async function sheTexts(s: Started, body: string): Promise<string> {
   s.h.clock.advanceMinutes(1);
@@ -270,7 +271,7 @@ describe("an answer of the first model that asks for pictures", () => {
         outputs.length === 0
           ? [call("make_pictures", { pictures: twoDays(s) })]
           : outputs.length === 1
-            ? [call("reply_to_customer", { text: "They are on the way." })]
+            ? [call("reply_to_customer", { text: "They are on the way.", finished: true })]
             : undefined,
     );
     await sheTexts(s, DRESS);
