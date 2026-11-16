@@ -26,13 +26,15 @@ import { actions, events, type RunUsage, runSteps, runs } from "../src/db/schema
 /**
  * List prices in dollars per million tokens, as the lead gave them on 2026-11-15. A model
  * that is not here is refused: a call that cannot be priced cannot be held to a budget.
+ * Input that is written to the prompt cache costs 1.25 times the input price (OpenAI's
+ * caching guide, as the lead read it on 2026-11-16), and that is what cacheWrite holds.
  */
 export const PRICES: Readonly<
-  Record<string, { input: number; cachedInput: number; output: number }>
+  Record<string, { input: number; cachedInput: number; cacheWrite: number; output: number }>
 > = {
-  "gpt-6.1-sol": { input: 2.0, cachedInput: 0.1, output: 10.0 },
-  "gpt-6.1-terra": { input: 1.0, cachedInput: 0.05, output: 5.0 },
-  "gpt-6-luna": { input: 0.1, cachedInput: 0.01, output: 0.5 },
+  "gpt-6.1-sol": { input: 2.0, cachedInput: 0.1, cacheWrite: 2.5, output: 10.0 },
+  "gpt-6.1-terra": { input: 1.0, cachedInput: 0.05, cacheWrite: 1.25, output: 5.0 },
+  "gpt-6-luna": { input: 0.1, cachedInput: 0.01, cacheWrite: 0.125, output: 0.5 },
 };
 
 /** The owner's cap on API spending is $10 in total, so no one run may be given more. */
@@ -65,12 +67,20 @@ export interface CallRecord {
   scenario: string;
   /** Which of the scenario's steps the call was made for, from 0. */
   step: number;
+  /**
+   * True when the request held no tool result: it was the first question of a run, or the
+   * same question asked again of the acting model after the first answer was set aside.
+   * Read from the request itself, so it is there for a call that failed too.
+   */
+  firstOfRun: boolean;
   model: string;
   effort: string | null;
   httpStatus: number | null;
   /** Null when the API's answer carried no usable counts. */
   inputTokens: number | null;
   cachedInputTokens: number | null;
+  /** Input tokens written to the prompt cache. Like the cached ones, a part of inputTokens. */
+  cacheWriteTokens: number | null;
   outputTokens: number | null;
   /** True when the cost is the worst case, because no usable counts came back. */
   costIsWorstCase: boolean;
@@ -128,7 +138,12 @@ export class Meter {
       this.refuse("a request was made to an address that is not the model's");
     }
     const sent = typeof init?.body === "string" ? init.body : undefined;
-    let body: { model?: unknown; max_output_tokens?: unknown; reasoning?: { effort?: unknown } };
+    let body: {
+      model?: unknown;
+      max_output_tokens?: unknown;
+      reasoning?: { effort?: unknown };
+      input?: unknown;
+    };
     try {
       body = JSON.parse(sent ?? "") as typeof body;
     } catch {
@@ -146,7 +161,9 @@ export class Meter {
     // No token is shorter than one byte, so the bytes of the request are more input
     // tokens than it can hold. Far too high on purpose: the real count is near a quarter.
     const worstInput = Buffer.byteLength(sent ?? "", "utf8") + OVERHEAD_TOKENS;
-    const worst = (worstInput * price.input + outputCap * price.output) / 1_000_000;
+    // Every input token at the dearest input rate, which is a cache write.
+    const worst =
+      (worstInput * Math.max(price.input, price.cacheWrite) + outputCap * price.output) / 1_000_000;
     if (this.calls.length >= this.options.maxCalls) {
       this.refuse(`the cap of ${this.options.maxCalls} model calls was reached`);
     }
@@ -160,11 +177,18 @@ export class Meter {
     // never answers is still counted.
     const record: CallRecord = {
       ...this.at,
+      firstOfRun: !(
+        Array.isArray(body.input) &&
+        body.input.some(
+          (item) => (item as { type?: unknown } | null)?.type === "function_call_output",
+        )
+      ),
       model,
       effort: typeof body.reasoning?.effort === "string" ? body.reasoning.effort : null,
       httpStatus: null,
       inputTokens: null,
       cachedInputTokens: null,
+      cacheWriteTokens: null,
       outputTokens: null,
       costIsWorstCase: true,
       costDollars: worst,
@@ -194,21 +218,30 @@ export class Meter {
         : undefined;
     const inputTokens = wholeCount(usage?.input_tokens);
     const outputTokens = wholeCount(usage?.output_tokens);
-    const details = usage?.input_tokens_details as { cached_tokens?: unknown } | undefined;
+    const details = usage?.input_tokens_details as
+      | { cached_tokens?: unknown; cache_write_tokens?: unknown }
+      | undefined;
     const cached = details?.cached_tokens === undefined ? 0 : wholeCount(details.cached_tokens);
+    const written =
+      details?.cache_write_tokens === undefined ? 0 : wholeCount(details.cache_write_tokens);
+    // Cached and written tokens are both parts of the input. Counts that do not add up are
+    // not priced: the call stays at its worst case.
     if (
       inputTokens !== undefined &&
       outputTokens !== undefined &&
       cached !== undefined &&
-      cached <= inputTokens
+      written !== undefined &&
+      cached + written <= inputTokens
     ) {
       record.inputTokens = inputTokens;
       record.cachedInputTokens = cached;
+      record.cacheWriteTokens = written;
       record.outputTokens = outputTokens;
       record.costIsWorstCase = false;
       record.costDollars =
-        ((inputTokens - cached) * price.input +
+        ((inputTokens - cached - written) * price.input +
           cached * price.cachedInput +
+          written * price.cacheWrite +
           outputTokens * price.output) /
         1_000_000;
     }
@@ -893,6 +926,7 @@ export interface Totals {
   modelCalls: number;
   inputTokens: number;
   cachedInputTokens: number | null;
+  cacheWriteTokens: number | null;
   outputTokens: number;
   costDollars: number;
   worstCaseCalls: number;
@@ -905,11 +939,19 @@ export interface Totals {
   /**
    * For each model that answered: tokens as the app stored them under usage.byModel, and
    * calls and cost from the meter, which prices each request by the model it named. A dry
-   * run has no meter, so its calls are counted from the steps and cost nothing.
+   * run has no meter, so its calls are counted from the steps and cost nothing. Cached
+   * input and cache writes are the meter's too, from the API's own answers.
    */
   byModel: Record<
     string,
-    { calls: number; inputTokens: number; outputTokens: number; costDollars: number }
+    {
+      calls: number;
+      inputTokens: number;
+      cachedInputTokens: number;
+      cacheWriteTokens: number;
+      outputTokens: number;
+      costDollars: number;
+    }
   >;
 }
 
@@ -931,7 +973,14 @@ export function totalsOf(result: ProfileResult): Totals {
   const steps = allRuns.flatMap((run) => run.steps);
   const byModel: Totals["byModel"] = Object.create(null) as Totals["byModel"];
   const of = (model: string) => {
-    byModel[model] ??= { calls: 0, inputTokens: 0, outputTokens: 0, costDollars: 0 };
+    byModel[model] ??= {
+      calls: 0,
+      inputTokens: 0,
+      cachedInputTokens: 0,
+      cacheWriteTokens: 0,
+      outputTokens: 0,
+      costDollars: 0,
+    };
     return byModel[model];
   };
   for (const run of allRuns) {
@@ -950,6 +999,8 @@ export function totalsOf(result: ProfileResult): Totals {
     for (const call of calls) {
       of(call.model).calls += 1;
       of(call.model).costDollars += call.costDollars;
+      of(call.model).cachedInputTokens += call.cachedInputTokens ?? 0;
+      of(call.model).cacheWriteTokens += call.cacheWriteTokens ?? 0;
     }
   }
   return {
@@ -968,6 +1019,9 @@ export function totalsOf(result: ProfileResult): Totals {
     cachedInputTokens: result.dryRun
       ? null
       : calls.reduce((sum, call) => sum + (call.cachedInputTokens ?? 0), 0),
+    cacheWriteTokens: result.dryRun
+      ? null
+      : calls.reduce((sum, call) => sum + (call.cacheWriteTokens ?? 0), 0),
     outputTokens: allRuns.reduce((sum, run) => sum + (run.usage?.outputTokens ?? 0), 0),
     costDollars: calls.reduce((sum, call) => sum + call.costDollars, 0),
     worstCaseCalls: calls.filter((call) => call.costIsWorstCase).length,
@@ -1026,34 +1080,34 @@ export function renderReport(results: readonly ProfileResult[], heading: string[
   }
   lines.push("", "## Totals", "");
   lines.push(
-    "| Profile | Runs | Model calls | Calls that only ended a run | Switches | Input tokens | Cached input | Output tokens | Cost at list | Median run | Slowest run |",
-    "|---|---|---|---|---|---|---|---|---|---|---|",
+    "| Profile | Runs | Model calls | Calls that only ended a run | Switches | Input tokens | Cached input | Cache writes | Output tokens | Cost at list | Median run | Slowest run |",
+    "|---|---|---|---|---|---|---|---|---|---|---|---|",
   );
   for (const result of results) {
     const totals = totalsOf(result);
     lines.push(
-      `| ${result.profile} | ${totals.runs} | ${totals.modelCalls} | ${totals.emptyAnswers} | ${totals.switches} | ${totals.inputTokens} | ${totals.cachedInputTokens ?? "n/a"} | ${totals.outputTokens} | ${dollars(totals.costDollars)}${totals.worstCaseCalls > 0 ? ` (${totals.worstCaseCalls} calls counted at their worst case)` : ""} | ${seconds(totals.medianRunMs)} | ${seconds(totals.slowestRunMs)} |`,
+      `| ${result.profile} | ${totals.runs} | ${totals.modelCalls} | ${totals.emptyAnswers} | ${totals.switches} | ${totals.inputTokens} | ${totals.cachedInputTokens ?? "n/a"} | ${totals.cacheWriteTokens ?? "n/a"} | ${totals.outputTokens} | ${dollars(totals.costDollars)}${totals.worstCaseCalls > 0 ? ` (${totals.worstCaseCalls} calls counted at their worst case)` : ""} | ${seconds(totals.medianRunMs)} | ${seconds(totals.slowestRunMs)} |`,
     );
   }
   lines.push(
     "",
-    "Run times are real time for one step of a conversation, from sending it in until its runs finished, for steps that asked the model. Token counts are the ones the app stored on each run. Cached input is from the API's own answers. A call that only ended a run is one whose answer held no tool call and no text. A switch is an answer of the first model that asked for a tool that acts: it was set aside, not carried out, and the step was asked again of the acting model.",
+    "Run times are real time for one step of a conversation, from sending it in until its runs finished, for steps that asked the model. Token counts are the ones the app stored on each run. Cached input and cache writes are from the API's own answers, and both are parts of the input tokens: cached input is priced at the cached rate, and input written to the cache at 1.25 times the input rate. A call that only ended a run is one whose answer held no tool call and no text. A switch is an answer of the first model that asked for a tool that acts: it was set aside, not carried out, and the step was asked again of the acting model.",
     "",
     "### By model",
     "",
-    "| Profile | Model | Model calls | Input tokens | Output tokens | Cost at list |",
-    "|---|---|---|---|---|---|",
+    "| Profile | Model | Model calls | Input tokens | Cached input | Cache writes | Output tokens | Cost at list |",
+    "|---|---|---|---|---|---|---|---|",
   );
   for (const result of results) {
     for (const [model, counts] of Object.entries(totalsOf(result).byModel)) {
       lines.push(
-        `| ${result.profile} | ${model} | ${counts.calls} | ${counts.inputTokens} | ${counts.outputTokens} | ${result.dryRun ? "n/a" : dollars(counts.costDollars)} |`,
+        `| ${result.profile} | ${model} | ${counts.calls} | ${counts.inputTokens} | ${result.dryRun ? "n/a" : counts.cachedInputTokens} | ${result.dryRun ? "n/a" : counts.cacheWriteTokens} | ${counts.outputTokens} | ${result.dryRun ? "n/a" : dollars(counts.costDollars)} |`,
       );
     }
   }
   lines.push(
     "",
-    "Tokens by model are the app's own counts (usage.byModel on each run). Calls and cost by model are the meter's, which prices each request by the model that request named.",
+    "Tokens by model are the app's own counts (usage.byModel on each run). Calls, cached input, cache writes and cost by model are the meter's, which prices each request by the model that request named.",
     "",
     "## Conversations",
   );

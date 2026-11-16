@@ -30,7 +30,7 @@ interface Stub {
 function stubApi(
   usage: Record<string, unknown> | undefined = {
     input_tokens: 1000,
-    input_tokens_details: { cached_tokens: 400 },
+    input_tokens_details: { cached_tokens: 400, cache_write_tokens: 500 },
     output_tokens: 50,
   },
   status = 200,
@@ -248,9 +248,10 @@ describe("the eval's spending", () => {
       "gpt-6.1-terra",
       "gpt-6.1-terra",
     ]);
-    // 600 fresh input, 400 cached, 50 output: Sol at 2.00, 0.10 and 10.00 a million.
-    const sol = (600 * 2 + 400 * 0.1 + 50 * 10) / 1_000_000;
-    const terra = (600 * 1 + 400 * 0.05 + 50 * 5) / 1_000_000;
+    // 100 ordinary input, 400 read from the cache, 500 written to it, 50 output: Sol at
+    // 2.00, 0.10, 2.50 and 10.00 a million.
+    const sol = (100 * 2 + 400 * 0.1 + 500 * 2.5 + 50 * 10) / 1_000_000;
+    const terra = (100 * 1 + 400 * 0.05 + 500 * 1.25 + 50 * 5) / 1_000_000;
     expect(outcome.spentDollars).toBeCloseTo(3 * sol + 3 * terra, 10);
 
     const result = readResult(outcome.outDir, "sol-everything");
@@ -263,10 +264,16 @@ describe("the eval's spending", () => {
       model: "gpt-6.1-sol",
       effort: "medium",
       cachedInputTokens: 400,
+      cacheWriteTokens: 500,
       costIsWorstCase: false,
+      scenario: "01-hello",
+      step: 0,
+      firstOfRun: true,
     });
     const report = readFileSync(join(outcome.outDir ?? "", "report.md"), "utf8");
-    expect(report).toContain("| sol-everything | 3 | 3 | 0 | 0 | 3000 | 1200 | 150 |");
+    expect(report).toContain("| sol-everything | 3 | 3 | 0 | 0 | 3000 | 1200 | 1500 | 150 |");
+    expect(report).toContain("| sol-everything | gpt-6.1-sol | 3 | 3000 | 1200 | 1500 | 150 |");
+    expect(report).toContain("1.25 times the input rate");
     expect(report).toContain("SIGNUP_REQUIRED=off");
     expect(lines.filter((line) => line.includes("Spent so far"))).toHaveLength(4);
 
@@ -363,12 +370,16 @@ describe("the eval's spending", () => {
     expect(totals.byModel["gpt-6.1-terra"]).toEqual({
       calls: 1,
       inputTokens: 1000,
+      cachedInputTokens: 0,
+      cacheWriteTokens: 0,
       outputTokens: 100,
       costDollars: terra,
     });
     expect(totals.byModel["gpt-6.1-sol"]).toEqual({
       calls: 1,
       inputTokens: 3000,
+      cachedInputTokens: 0,
+      cacheWriteTokens: 0,
       outputTokens: 100,
       costDollars: sol,
     });
@@ -377,9 +388,9 @@ describe("the eval's spending", () => {
       "- gpt-6.1-terra, SET ASIDE and not carried out: asked for `book_by_phone`",
     );
     expect(report).toContain("- gpt-6.1-sol: answers in plain text");
-    expect(report).toContain("| tiered | 1 | 2 | 0 | 1 | 4000 | 0 | 200 |");
-    expect(report).toContain("| tiered | gpt-6.1-terra | 1 | 1000 | 100 | $0.0015 |");
-    expect(report).toContain("| tiered | gpt-6.1-sol | 1 | 3000 | 100 | $0.0070 |");
+    expect(report).toContain("| tiered | 1 | 2 | 0 | 1 | 4000 | 0 | 0 | 200 |");
+    expect(report).toContain("| tiered | gpt-6.1-terra | 1 | 1000 | 0 | 0 | 100 | $0.0015 |");
+    expect(report).toContain("| tiered | gpt-6.1-sol | 1 | 3000 | 0 | 0 | 100 | $0.0070 |");
   }, 120_000);
 
   it("stops in the middle of a scenario when the next call could pass the budget, and writes what it has", async () => {
@@ -580,6 +591,102 @@ describe("the eval's meter", () => {
     ).rejects.toThrow();
     expect(stub.requests).toHaveLength(0);
     expect(meter.stopped).toMatch(/would pass the budget/);
+  });
+});
+
+describe("the eval's meter and the prompt cache", () => {
+  const ask = (meter: Meter, body: Record<string, unknown>) =>
+    meter.fetch(ENDPOINT, {
+      method: "POST",
+      headers: { authorization: `Bearer ${KEY}` },
+      body: JSON.stringify(body),
+    });
+  const metered = (usage: Record<string, unknown>) =>
+    new Meter({ budgetDollars: 1, maxCalls: 5, endpoint: ENDPOINT, fetch: stubApi(usage).fetch });
+
+  it("prices input written to the cache at 1.25 times the input price, apart from cached and ordinary input", async () => {
+    // The caching guide's own example: 12,000 in, 4,000 read, 7,000 written, 1,000 ordinary.
+    const meter = metered({
+      input_tokens: 12_000,
+      input_tokens_details: { cached_tokens: 4000, cache_write_tokens: 7000 },
+      output_tokens: 10,
+    });
+    await ask(meter, { model: "gpt-6.1-terra", max_output_tokens: 100 });
+    expect(meter.calls[0]).toMatchObject({
+      inputTokens: 12_000,
+      cachedInputTokens: 4000,
+      cacheWriteTokens: 7000,
+      costIsWorstCase: false,
+    });
+    expect(meter.spentDollars).toBeCloseTo(
+      (1000 * 1 + 4000 * 0.05 + 7000 * 1.25 + 10 * 5) / 1_000_000,
+      12,
+    );
+  });
+
+  it("reads an answer with no cache counts as none read and none written", async () => {
+    for (const usage of [
+      { input_tokens: 1000, output_tokens: 10 },
+      { input_tokens: 1000, input_tokens_details: {}, output_tokens: 10 },
+    ]) {
+      const meter = metered(usage);
+      await ask(meter, { model: "gpt-6.1-sol", max_output_tokens: 100 });
+      expect(meter.calls[0]).toMatchObject({
+        cachedInputTokens: 0,
+        cacheWriteTokens: 0,
+        costIsWorstCase: false,
+      });
+      expect(meter.spentDollars).toBeCloseTo((1000 * 2 + 10 * 10) / 1_000_000, 12);
+    }
+  });
+
+  it("leaves a call at its worst case when the cache counts do not add up or are not whole numbers", async () => {
+    for (const details of [
+      { cached_tokens: 600, cache_write_tokens: 500 },
+      { cached_tokens: 0, cache_write_tokens: 1001 },
+      { cached_tokens: 10, cache_write_tokens: 2.5 },
+      { cached_tokens: 10, cache_write_tokens: "many" },
+      { cached_tokens: 10, cache_write_tokens: -1 },
+    ]) {
+      const meter = metered({
+        input_tokens: 1000,
+        input_tokens_details: details,
+        output_tokens: 10,
+      });
+      await ask(meter, { model: "gpt-6.1-sol", max_output_tokens: 100 });
+      expect(meter.calls[0]).toMatchObject({
+        costIsWorstCase: true,
+        inputTokens: null,
+        cacheWriteTokens: null,
+      });
+      expect(meter.spentDollars).toBe(meter.calls[0]?.worstCaseDollars);
+    }
+  });
+
+  it("holds the worst case of a request to the price of a cache write", async () => {
+    const meter = metered({ input_tokens: 1, output_tokens: 1 });
+    const body = { model: "gpt-6.1-sol", max_output_tokens: 100 };
+    await ask(meter, body);
+    const bytes = Buffer.byteLength(JSON.stringify(body), "utf8");
+    expect(meter.calls[0]?.worstCaseDollars).toBeCloseTo(
+      ((bytes + 1000) * 2.5 + 100 * 10) / 1_000_000,
+      12,
+    );
+  });
+
+  it("marks a call as the first of its run when its request holds no tool result", async () => {
+    const meter = metered({ input_tokens: 1, output_tokens: 1 });
+    const base = { model: "gpt-6-luna", max_output_tokens: 100 };
+    await ask(meter, { ...base, input: [{ role: "user", content: "hi" }] });
+    await ask(meter, {
+      ...base,
+      input: [
+        { role: "user", content: "hi" },
+        { type: "function_call", call_id: "c1", name: "x", arguments: "{}" },
+        { type: "function_call_output", call_id: "c1", output: "{}" },
+      ],
+    });
+    expect(meter.calls.map((call) => call.firstOfRun)).toEqual([true, false]);
   });
 });
 
